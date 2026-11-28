@@ -2,6 +2,7 @@ package validator
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/meshery/meshkit/errors"
@@ -116,5 +117,42 @@ func TestValidateDeduplicatesErrors(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("expected %q exactly once, got %d times in %q", duplicate, count, meshkitErr.LongDescription)
+	}
+}
+
+func TestValidateKeepsDistinctErrors(t *testing.T) {
+	schema, err := utils.JsonSchemaToCue(`{
+		"type": "object",
+		"properties": {
+			"first": {"type": "string"},
+			"second": {"type": "string"}
+		}
+	}`)
+	if err != nil {
+		t.Fatalf("failed to build schema: %v", err)
+	}
+
+	err = Validate(schema, map[string]interface{}{"first": 1, "second": 2})
+	if err == nil {
+		t.Fatal("expected validation to fail for two non-string fields")
+	}
+
+	meshkitErr, ok := errors.Is(err)
+	if !ok {
+		t.Fatalf("expected a meshkit error, got %T", err)
+	}
+
+	// De-duplication must not drop distinct errors: both field errors survive.
+	var hasFirst, hasSecond bool
+	for _, msg := range meshkitErr.LongDescription {
+		if strings.Contains(msg, "first") {
+			hasFirst = true
+		}
+		if strings.Contains(msg, "second") {
+			hasSecond = true
+		}
+	}
+	if !hasFirst || !hasSecond {
+		t.Errorf("expected distinct errors for both fields to survive de-duplication; got %q", meshkitErr.LongDescription)
 	}
 }
