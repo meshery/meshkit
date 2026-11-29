@@ -37,6 +37,21 @@ func TestGetClusterID(t *testing.T) {
 		}
 	})
 
+	t.Run("typed nil client returns structured error", func(t *testing.T) {
+		var client *kubernetes.Clientset
+		id, err := GetClusterID(context.Background(), client)
+		if err == nil {
+			t.Fatal("expected error for typed nil client, got nil")
+		}
+		if id != "" {
+			t.Fatalf("expected empty cluster ID, got %q", id)
+		}
+		var mkErr *meshkiterrors.ErrorV2
+		if !stderrors.As(err, &mkErr) {
+			t.Fatalf("expected *meshkiterrors.ErrorV2, got %T", err)
+		}
+	})
+
 	t.Run("returns kube-system namespace UID", func(t *testing.T) {
 		const wantUID = "3f6c1a52-kube-system"
 		client := fake.NewSimpleClientset(&corev1.Namespace{

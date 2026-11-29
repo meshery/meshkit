@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	stderrors "errors"
+	"reflect"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -12,7 +13,7 @@ import (
 // cluster identifier. It does not cache the result; callers that probe live
 // reachability should use GetClusterID directly.
 func GetClusterID(ctx context.Context, client kubernetes.Interface) (string, error) {
-	if client == nil {
+	if client == nil || isNilClient(client) {
 		return "", ErrGetClusterID(stderrors.New("kubernetes client is nil"))
 	}
 
@@ -22,6 +23,16 @@ func GetClusterID(ctx context.Context, client kubernetes.Interface) (string, err
 	}
 
 	return string(ns.GetUID()), nil
+}
+
+func isNilClient(client kubernetes.Interface) bool {
+	value := reflect.ValueOf(client)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+		return value.IsNil()
+	default:
+		return false
+	}
 }
 
 // ClusterID returns and caches the cluster's kube-system namespace UID for
