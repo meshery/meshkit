@@ -124,11 +124,21 @@ func TestGetClusterID(t *testing.T) {
 	})
 
 	t.Run("empty kube-system UID returns structured error", func(t *testing.T) {
-		client := fake.NewSimpleClientset(&corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "kube-system",
-			},
-		})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/namespaces/kube-system" {
+				http.NotFound(w, r)
+				return
+			}
+			t.Logf("Kubernetes API request: %s %s", r.Method, r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"kube-system"}}`))
+		}))
+		defer srv.Close()
+
+		client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+		if err != nil {
+			t.Fatalf("NewForConfig: %v", err)
+		}
 
 		id, err := GetClusterID(context.Background(), client)
 		if err == nil {
@@ -141,11 +151,16 @@ func TestGetClusterID(t *testing.T) {
 		if !stderrors.As(err, &mkErr) {
 			t.Fatalf("expected *meshkiterrors.ErrorV2, got %T", err)
 		}
+		t.Logf("GetClusterID rejected namespace with empty UID: id=%q error=%T", id, err)
 	})
 
-	t.Run("cancelled or timed out context preserves cause", func(t *testing.T) {
+	t.Run("cancelled context is forwarded to blocking server", func(t *testing.T) {
+		requestStarted := make(chan struct{})
+		requestCanceled := make(chan struct{})
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(requestStarted)
 			<-r.Context().Done()
+			close(requestCanceled)
 		}))
 		defer srv.Close()
 
@@ -154,16 +169,38 @@ func TestGetClusterID(t *testing.T) {
 			t.Fatalf("NewForConfig: %v", err)
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		_, err = GetClusterID(ctx, client)
-		if !stderrors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("expected context.DeadlineExceeded in error chain, got %v", err)
+		result := make(chan error, 1)
+		go func() {
+			_, requestErr := GetClusterID(ctx, client)
+			result <- requestErr
+		}()
+		select {
+		case <-requestStarted:
+		case <-time.After(time.Second):
+			t.Fatal("Kubernetes API request did not reach blocking server")
+		}
+		cancel()
+
+		select {
+		case err = <-result:
+		case <-time.After(time.Second):
+			t.Fatal("GetClusterID did not return after context cancellation")
+		}
+		if !stderrors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled in error chain, got %v", err)
 		}
 		var mkErr *meshkiterrors.ErrorV2
 		if !stderrors.As(err, &mkErr) {
 			t.Fatalf("expected *meshkiterrors.ErrorV2 in error chain, got %T", err)
+		}
+		select {
+		case <-requestCanceled:
+			t.Log("blocking Kubernetes API handler observed request context cancellation")
+		case <-time.After(time.Second):
+			t.Fatal("Kubernetes API handler did not observe request context cancellation")
 		}
 	})
 }
@@ -214,6 +251,11 @@ func TestClientClusterID(t *testing.T) {
 			if !stderrors.As(err, &mkErr) {
 				t.Fatalf("expected *meshkiterrors.ErrorV2 in error chain, got %T", err)
 			}
+			const wantShortDescription = "Failed to resolve Kubernetes cluster ID"
+			if len(mkErr.ShortDescription) != 1 || mkErr.ShortDescription[0] != wantShortDescription {
+				t.Fatalf("StatusError ShortDescription = %v, want [%q]", mkErr.ShortDescription, wantShortDescription)
+			}
+			t.Logf("StatusError retained default ShortDescription: %q", mkErr.ShortDescription[0])
 			var statusErr *apierrors.StatusError
 			if !stderrors.As(err, &statusErr) {
 				t.Fatalf("expected Kubernetes StatusError in error chain, got %T: %v", err, err)
