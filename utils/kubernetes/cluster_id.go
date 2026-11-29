@@ -22,7 +22,12 @@ func GetClusterID(ctx context.Context, client kubernetes.Interface) (string, err
 		return "", stderrors.Join(ErrGetClusterID(err), err)
 	}
 
-	return string(ns.GetUID()), nil
+	uid := string(ns.GetUID())
+	if uid == "" {
+		return "", ErrGetClusterID(stderrors.New("kube-system namespace has an empty UID"))
+	}
+
+	return uid, nil
 }
 
 func isNilClient(client kubernetes.Interface) bool {

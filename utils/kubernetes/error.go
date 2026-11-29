@@ -265,10 +265,18 @@ func ErrGetClusterID(err error) error {
 		if utils.IsErrKubeStatusErr(err) {
 			statusErr := err.(*kubeerror.StatusError)
 			short, long, probable, remedy := utils.ParseKubeStatusErr(statusErr)
-			e.ShortDescription = short
-			e.LongDescription = long
-			e.ProbableCause = probable
-			e.SuggestedRemediation = remedy
+			if len(short) > 0 {
+				e.ShortDescription = short
+			}
+			if len(long) > 0 {
+				e.LongDescription = long
+			}
+			if len(probable) > 0 {
+				e.ProbableCause = probable
+			}
+			if len(remedy) > 0 {
+				e.SuggestedRemediation = remedy
+			}
 		} else {
 			e.LongDescription = append(e.LongDescription, err.Error())
 		}

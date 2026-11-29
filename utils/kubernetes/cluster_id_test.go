@@ -14,12 +14,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
-	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestGetClusterID(t *testing.T) {
@@ -125,16 +123,41 @@ func TestGetClusterID(t *testing.T) {
 		}
 	})
 
-	t.Run("cancelled or timed out context preserves cause", func(t *testing.T) {
-		client := fake.NewSimpleClientset()
-		client.PrependReactor("get", "namespaces", func(action k8stesting.Action) (bool, runtime.Object, error) {
-			return true, nil, context.DeadlineExceeded
+	t.Run("empty kube-system UID returns structured error", func(t *testing.T) {
+		client := fake.NewSimpleClientset(&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "kube-system",
+			},
 		})
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+		id, err := GetClusterID(context.Background(), client)
+		if err == nil {
+			t.Fatal("expected error for empty kube-system UID, got nil")
+		}
+		if id != "" {
+			t.Fatalf("expected empty cluster ID, got %q", id)
+		}
+		var mkErr *meshkiterrors.ErrorV2
+		if !stderrors.As(err, &mkErr) {
+			t.Fatalf("expected *meshkiterrors.ErrorV2, got %T", err)
+		}
+	})
+
+	t.Run("cancelled or timed out context preserves cause", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+		defer srv.Close()
+
+		client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+		if err != nil {
+			t.Fatalf("NewForConfig: %v", err)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		defer cancel()
 
-		_, err := GetClusterID(ctx, client)
+		_, err = GetClusterID(ctx, client)
 		if !stderrors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("expected context.DeadlineExceeded in error chain, got %v", err)
 		}
