@@ -70,6 +70,40 @@ func TestGetClusterID(t *testing.T) {
 		}
 	})
 
+	t.Run("queries the API on every call", func(t *testing.T) {
+		const wantUID = "live-kube-system-uid"
+		var calls atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/namespaces/kube-system" {
+				http.NotFound(w, r)
+				return
+			}
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"kube-system","uid":"` + wantUID + `"}}`))
+		}))
+		defer srv.Close()
+
+		client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+		if err != nil {
+			t.Fatalf("NewForConfig: %v", err)
+		}
+
+		for i := 0; i < 2; i++ {
+			id, err := GetClusterID(context.Background(), client)
+			if err != nil {
+				t.Fatalf("GetClusterID call %d: %v", i+1, err)
+			}
+			if id != wantUID {
+				t.Fatalf("GetClusterID call %d = %q, want %q", i+1, id, wantUID)
+			}
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("API request count = %d, want 2", got)
+		}
+	})
+
 	t.Run("missing kube-system preserves both MeshKit and StatusError", func(t *testing.T) {
 		client := fake.NewSimpleClientset()
 
@@ -134,7 +168,9 @@ func TestClientClusterID(t *testing.T) {
 				return
 			}
 			if calls.Add(1) == 1 {
-				http.Error(w, "temporary failure", http.StatusInternalServerError)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"temporary failure","reason":"InternalError","code":500}`))
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -150,6 +186,15 @@ func TestClientClusterID(t *testing.T) {
 
 		if _, err := client.ClusterID(context.Background()); err == nil {
 			t.Fatal("expected first call to fail, got nil")
+		} else {
+			var mkErr *meshkiterrors.ErrorV2
+			if !stderrors.As(err, &mkErr) {
+				t.Fatalf("expected *meshkiterrors.ErrorV2 in error chain, got %T", err)
+			}
+			var statusErr *apierrors.StatusError
+			if !stderrors.As(err, &statusErr) {
+				t.Fatalf("expected Kubernetes StatusError in error chain, got %T: %v", err, err)
+			}
 		}
 
 		id, err := client.ClusterID(context.Background())
