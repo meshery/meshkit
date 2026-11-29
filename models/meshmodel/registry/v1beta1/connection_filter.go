@@ -5,8 +5,21 @@ import (
 	"github.com/meshery/meshkit/models/meshmodel/entity"
 	"github.com/meshery/meshkit/models/meshmodel/registry"
 	connectionv1beta3 "github.com/meshery/schemas/models/v1beta3/connection"
-	"gorm.io/gorm/clause"
 )
+
+// connectionOrderColumns lists the connection_definition_dbs columns callers
+// may order connection definitions by, keyed by the accepted order value.
+// Anything else falls back to the default name ordering.
+var connectionOrderColumns = map[string]string{
+	"name":            "name",
+	"kind":            "kind",
+	"connection_type": "connection_type",
+	"sub_type":        "sub_type",
+	"status":          "status",
+	"created_at":      "created_at",
+	"updated_at":      "updated_at",
+	"id":              "id",
+}
 
 // ConnectionFilter exposes the knobs to fetch connection definitions
 // (entity.ConnectionDefinition) registered in the registry.
@@ -88,12 +101,8 @@ func (cf *ConnectionFilter) Get(db *database.Handler) ([]entity.Entity, int64, i
 		finder = finder.Where("connection_definition_dbs.id = ?", cf.Id)
 	}
 
-	if cf.OrderOn != "" {
-		if cf.Sort == "desc" {
-			finder = finder.Order(clause.OrderByColumn{Column: clause.Column{Name: cf.OrderOn}, Desc: true})
-		} else {
-			finder = finder.Order(cf.OrderOn)
-		}
+	if orderColumn, ok := registry.ResolveOrderColumn(cf.OrderOn, cf.Sort, "connection_definition_dbs", connectionOrderColumns); ok {
+		finder = finder.Order(orderColumn)
 	} else {
 		finder = finder.Order("connection_definition_dbs.name")
 	}

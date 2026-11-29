@@ -5,9 +5,19 @@ import (
 	"github.com/meshery/meshkit/models/meshmodel/entity"
 	"github.com/meshery/meshkit/models/meshmodel/registry"
 	"github.com/meshery/schemas/models/v1alpha3/relationship"
-
-	"gorm.io/gorm/clause"
 )
+
+// relationshipOrderColumns lists the relationship_definition_dbs columns
+// callers may order relationships by, keyed by the accepted order value.
+// Anything else leaves results unordered, as before.
+var relationshipOrderColumns = map[string]string{
+	"kind":     "kind",
+	"sub_type": "sub_type",
+	"type":     "type",
+	"version":  "version",
+	"status":   "status",
+	"id":       "id",
+}
 
 // For now, only filtering by Kind and SubType are allowed.
 // In the future, we will add support to query using `selectors` (using CUE)
@@ -82,12 +92,8 @@ func (relationshipFilter *RelationshipFilter) Get(db *database.Handler) ([]entit
 	if relationshipFilter.Version != "" {
 		finder = finder.Where("model_dbs.model->>'version' = ?", relationshipFilter.Version)
 	}
-	if relationshipFilter.OrderOn != "" {
-		if relationshipFilter.Sort == "desc" {
-			finder = finder.Order(clause.OrderByColumn{Column: clause.Column{Name: relationshipFilter.OrderOn}, Desc: true})
-		} else {
-			finder = finder.Order(relationshipFilter.OrderOn)
-		}
+	if orderColumn, ok := registry.ResolveOrderColumn(relationshipFilter.OrderOn, relationshipFilter.Sort, "relationship_definition_dbs", relationshipOrderColumns); ok {
+		finder = finder.Order(orderColumn)
 	}
 
 	var count int64
