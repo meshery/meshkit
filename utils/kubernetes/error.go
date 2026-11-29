@@ -38,6 +38,7 @@ var (
 	ErrEndpointNotFound                   = errors.New(ErrEndpointNotFoundCode, errors.Alert, []string{"Unable to discover an endpoint"}, []string{}, []string{}, []string{})
 	ErrInvalidAPIServer                   = errors.New(ErrInvalidAPIServerCode, errors.Alert, []string{"Invalid API Server URL"}, []string{}, []string{}, []string{})
 	ErrRestConfigFromKubeConfigCode       = "meshkit-11205"
+	ErrGetClusterIDCode                   = "meshkit-11353"
 )
 
 func ErrApplyManifest(err error) error {
@@ -246,4 +247,31 @@ func ErrRestConfigFromKubeConfig(err error) error {
 			"Ensure the kubeconfig contains all necessary cluster, user, and context information.",
 			"Check if the kubeconfig data was properly read and passed to the function."},
 	)
+}
+
+// ErrGetClusterID returns a structured error when resolving the cluster ID from
+// the kube-system namespace fails.
+func ErrGetClusterID(err error) error {
+	e := errors.NewV2(
+		ErrGetClusterIDCode,
+		errors.Alert,
+		[]string{"Failed to resolve Kubernetes cluster ID"},
+		[]string{"Failed to retrieve the kube-system namespace UID."},
+		[]string{"The Kubernetes API server may be unreachable, or the credentials may lack permission to read the kube-system namespace."},
+		[]string{"Verify that the cluster is reachable and that the configured credentials have permission to get the kube-system namespace."},
+		nil,
+	)
+	if err != nil {
+		if utils.IsErrKubeStatusErr(err) {
+			statusErr := err.(*kubeerror.StatusError)
+			short, long, probable, remedy := utils.ParseKubeStatusErr(statusErr)
+			e.ShortDescription = short
+			e.LongDescription = long
+			e.ProbableCause = probable
+			e.SuggestedRemediation = remedy
+		} else {
+			e.LongDescription = append(e.LongDescription, err.Error())
+		}
+	}
+	return e
 }
