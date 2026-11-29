@@ -79,7 +79,7 @@ func (mo *mesheryOperator) Deploy(force bool) error {
 	if status == Deploying {
 		return ErrDeployController(fmt.Errorf("already a Meshery Operator is being deployed"))
 	}
-	err := applyOperatorHelmChart(mo.deploymentConf.HelmChartRepo, *mo.client, mo.deploymentConf.MesheryReleaseVersion, false, mo.deploymentConf.GetHelmOverrides(false))
+	err := applyOperatorHelmChart(mo.deploymentConf.HelmChartRepo, mo.client, mo.deploymentConf.MesheryReleaseVersion, false, mo.deploymentConf.GetHelmOverrides(false))
 	if err != nil {
 		return ErrDeployController(err)
 	}
@@ -87,7 +87,7 @@ func (mo *mesheryOperator) Deploy(force bool) error {
 	return nil
 }
 func (mo *mesheryOperator) Undeploy() error {
-	err := applyOperatorHelmChart(mo.deploymentConf.HelmChartRepo, *mo.client, mo.deploymentConf.MesheryReleaseVersion, true, mo.deploymentConf.GetHelmOverrides(false))
+	err := applyOperatorHelmChart(mo.deploymentConf.HelmChartRepo, mo.client, mo.deploymentConf.MesheryReleaseVersion, true, mo.deploymentConf.GetHelmOverrides(false))
 	if err != nil {
 		return ErrDeployController(err)
 	}
