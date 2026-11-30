@@ -49,7 +49,7 @@ func Convert(dockerCompose DockerComposeFile) (result string, err error) {
 		logrus.StandardLogger().ExitFunc = exitFunc
 	}()
 
-	// temporarly disable the default exit function ( os.exit) , because kompose using fatal logging rather than returning errors
+	// temporarily disable the default exit function ( os.exit) , because kompose using fatal logging rather than returning errors
 	logrus.StandardLogger().ExitFunc = func (exitCode int){
 		logrus.Errorf("Failed to convert dockercompose to manifest %v",exitCode)
 	}

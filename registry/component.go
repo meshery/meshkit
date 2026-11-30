@@ -146,7 +146,7 @@ func (c *ComponentCSV) UpdateCompDefinition(compDef *component.ComponentDefiniti
 	compDef.Capabilities = &capabilities
 	compDefStyles := &component.Styles{}
 
-	//Addtional properties from file
+	//Additional properties from file
 	for key, value := range existingAddditionalProperties {
 		metadata[key] = value
 	}

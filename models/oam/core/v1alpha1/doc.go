@@ -3,7 +3,7 @@
 //
 // The definitions include:
 // 1. Component
-// 2. Application Confiuration
+// 2. Application Configuration
 // 3. Trait Definition
 // 4. Workload Definition
 // 5. Scope Definition

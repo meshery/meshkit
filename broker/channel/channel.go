@@ -54,7 +54,7 @@ func NewChannelBrokerHandler(optsSetters ...OptionsSetter) *ChannelBrokerHandler
 }
 
 func (h *ChannelBrokerHandler) ConnectedEndpoints() (endpoints []string) {
-	// return subjects::queue list intead of connection endpoints
+	// return subjects::queue list instead of connection endpoints
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 

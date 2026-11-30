@@ -132,7 +132,7 @@ func writeToFile(w io.Writer, path string) error {
 	return nil
 }
 
-// Exisitence of Chart.yaml/Chart.yml indicates the directory contains a helm chart
+// Existence of Chart.yaml/Chart.yml indicates the directory contains a helm chart
 func IsHelmChart(dirPath string) bool {
 	_, err := os.Stat(filepath.Join(dirPath, "Chart.yaml"))
 	if err != nil {

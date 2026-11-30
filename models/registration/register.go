@@ -50,7 +50,7 @@ If there are errors when registering other entities, they are handled properly b
 */
 func (rh *RegistrationHelper) register(pkg PackagingUnit) {
 	if len(pkg.Components) == 0 && len(pkg.Relationships) == 0 {
-		//silently exit if the model does not conatin any components or relationships
+		//silently exit if the model does not contain any components or relationships
 		return
 	}
 	ignored := model.ModelDefinitionStatusIgnored
