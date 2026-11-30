@@ -47,7 +47,7 @@ func ErrPublishDurable(err error) error {
 		[]string{"Durable publish failed"},
 		[]string{err.Error()},
 		[]string{"NATS is unhealthy", "The publish timed out before the stream stored the message"},
-		[]string{"Make sure NATS is up and running", "Retry the publish (idempotency key prevents a duplicate)"},
+		[]string{"Make sure NATS is up and running", "Retry the publish with the same idempotency key. Without a key, a retry can store the message twice"},
 		nil)
 }
 
