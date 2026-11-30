@@ -48,7 +48,9 @@ Intentionally reusable across Meshery services and tools:
 - `logger/`, `utils/`, `encoding/`, and `converter/` provide shared support code used by
   Meshery services and tools.
 - `utils/kubernetes/` builds Kubernetes and Helm clients from a kubeconfig through a
-  `RESTClientGetter` that keeps exec credential plugins working (client-go runs them).
+  `RESTClientGetter` that keeps exec credential plugins working (client-go runs them),
+  and provides canonical cluster identity resolution (`GetClusterID` and cached
+  `(*Client).ClusterID` via the `kube-system` namespace UID).
   Known cloud plugins (`aws eks get-token`, `aws-iam-authenticator`,
   `gke-gcloud-auth-plugin --use_application_default_credentials`) are instead replaced
   by in-process token minting in `utils/kubernetes/cloudauth`, the only package that

@@ -11,9 +11,9 @@ const (
 	ErrPublishRequestCode       = "meshkit-11121"
 	ErrQueueSubscribeCode       = "meshkit-11122"
 	ErrUnsubscribeCode          = "meshkit-11327"
-	ErrEnsureStreamCode         = "meshkit-11353"
-	ErrPublishDurableCode       = "meshkit-11354"
-	ErrJetStreamUnavailableCode = "meshkit-11355"
+	ErrEnsureStreamCode         = "meshkit-11354"
+	ErrPublishDurableCode       = "meshkit-11355"
+	ErrJetStreamUnavailableCode = "meshkit-11356"
 )
 
 func ErrConnect(err error) error {

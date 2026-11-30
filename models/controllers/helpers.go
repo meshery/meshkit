@@ -98,7 +98,7 @@ func GetBrokerEndpoint(kclient *mesherykube.Client, broker *v1alpha1.Broker) str
 	return external
 }
 
-func applyOperatorHelmChart(chartRepo string, client mesherykube.Client, mesheryReleaseVersion string, delete bool, overrides map[string]interface{}) error {
+func applyOperatorHelmChart(chartRepo string, client *mesherykube.Client, mesheryReleaseVersion string, delete bool, overrides map[string]interface{}) error {
 	var (
 		act   = mesherykube.INSTALL
 		chart = "meshery-operator"

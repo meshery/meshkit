@@ -38,6 +38,8 @@
 package kubernetes
 
 import (
+	"sync"
+
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -54,6 +56,8 @@ type Client struct {
 	KubeClient        *kubernetes.Clientset `json:"kubeclient,omitempty"`
 	DynamicKubeClient dynamic.Interface     `json:"dynamicKubeClient,omitempty"`
 	restClientGetter  genericclioptions.RESTClientGetter
+	clusterIDMu       sync.Mutex
+	clusterID         string
 }
 
 // New detects the kubeconfig for the target cluster (from the supplied
