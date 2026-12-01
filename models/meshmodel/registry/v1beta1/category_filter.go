@@ -61,7 +61,9 @@ func (cf *CategoryFilter) Get(db *database.Handler) ([]entity.Entity, int64, int
 		}
 	}
 
-	finder.Count(&count)
+	if err := finder.Count(&count).Error; err != nil {
+		return nil, 0, 0, err
+	}
 
 	if cf.Limit != 0 {
 		finder = finder.Limit(cf.Limit)
@@ -71,7 +73,9 @@ func (cf *CategoryFilter) Get(db *database.Handler) ([]entity.Entity, int64, int
 	}
 
 	if count == 0 {
-		finder.Count(&count)
+		if err := finder.Count(&count).Error; err != nil {
+			return nil, 0, 0, err
+		}
 	}
 
 	err := finder.Find(&catdb).Error
