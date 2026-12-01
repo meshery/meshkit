@@ -78,14 +78,15 @@ func (s *subscriptions) take(subject string) []*nats.Subscription {
 
 // Nats will implement Nats subscribe and publish functionality
 type Nats struct {
-	nc      *nats.Conn
-	wg      *sync.WaitGroup
-	closeMu *sync.Mutex
-	closed  *atomic.Bool
-	ctx     context.Context
-	cancel  context.CancelFunc
-	log     logger.Handler
-	subs    *subscriptions
+	nc       *nats.Conn
+	wg       *sync.WaitGroup
+	closeMu  *sync.Mutex
+	closed   *atomic.Bool
+	ctx      context.Context
+	cancel   context.CancelFunc
+	log      logger.Handler
+	subs     *subscriptions
+	consumer *consumerStore
 }
 
 // New - constructor
@@ -160,14 +161,15 @@ func New(opts Options) (broker.Handler, error) {
 	}
 
 	return &Nats{
-		nc:      nc,
-		wg:      &sync.WaitGroup{},
-		closeMu: &sync.Mutex{},
-		closed:  &atomic.Bool{},
-		ctx:     ctx,
-		cancel:  cancel,
-		log:     lg,
-		subs:    newSubscriptions(),
+		nc:       nc,
+		wg:       &sync.WaitGroup{},
+		closeMu:  &sync.Mutex{},
+		closed:   &atomic.Bool{},
+		ctx:      ctx,
+		cancel:   cancel,
+		log:      lg,
+		subs:     newSubscriptions(),
+		consumer: &consumerStore{},
 	}, nil
 }
 

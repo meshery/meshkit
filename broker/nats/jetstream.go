@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/meshery/meshkit/broker"
@@ -18,10 +19,12 @@ const (
 	defaultMaxBytes   = 256 << 20 // 256 MiB
 	defaultReplicas   = 1
 	defaultDuplicates = 2 * time.Minute
+	defaultAckWait    = 30 * time.Second
+	defaultMaxDeliver = 5
 )
 
-// JetStreamOptions configures the stream that EnsureStream creates
-// Zero values use the defaults above
+// JetStreamOptions configures the stream that EnsureStream creates and the
+// consumers that SubscribeDurable creates on it. Zero values use the defaults above.
 type JetStreamOptions struct {
 	StreamName string
 	Subjects   []string
@@ -29,6 +32,22 @@ type JetStreamOptions struct {
 	MaxBytes   int64
 	Replicas   int
 	Duplicates time.Duration // window in which a repeated idempotency key is dropped
+	AckWait    time.Duration // how long a delivered message may stay unacked before redelivery
+	MaxDeliver int
+}
+
+// consumerSettings are the consumer fields of JetStreamOptions that
+// EnsureStream keeps for SubscribeDurable.
+type consumerSettings struct {
+	AckWait    time.Duration
+	MaxDeliver int
+}
+
+// consumerStore guards consumerSettings. Nats holds it by pointer so that
+// DeepCopyInto copies the pointer and never the lock.
+type consumerStore struct {
+	mu       sync.RWMutex
+	settings consumerSettings
 }
 
 func (options JetStreamOptions) streamConfig() jetstream.StreamConfig {
@@ -61,8 +80,34 @@ func (options JetStreamOptions) streamConfig() jetstream.StreamConfig {
 	return config
 }
 
-// EnsureStream creates the stream, or updates it if it already exists.
-// safe to call from several services at startup
+func (settings consumerSettings) withDefaults() consumerSettings {
+	if settings.AckWait == 0 {
+		settings.AckWait = defaultAckWait
+	}
+	if settings.MaxDeliver == 0 {
+		settings.MaxDeliver = defaultMaxDeliver
+	}
+	return settings
+}
+
+func (n *Nats) saveConsumerDefaults(settings consumerSettings) {
+	if n.consumer == nil {
+		return
+	}
+	n.consumer.mu.Lock()
+	defer n.consumer.mu.Unlock()
+	n.consumer.settings = settings
+}
+
+func (n *Nats) loadConsumerDefaults() consumerSettings {
+	if n.consumer == nil {
+		return consumerSettings{}.withDefaults()
+	}
+	n.consumer.mu.RLock()
+	defer n.consumer.mu.RUnlock()
+	return n.consumer.settings.withDefaults()
+}
+
 func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error {
 	if n == nil || n.nc == nil {
 		return ErrEnsureStream(fmt.Errorf("nats connection is not initialized"))
@@ -87,6 +132,7 @@ func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error
 		}
 		return ErrEnsureStream(err)
 	}
+	n.saveConsumerDefaults(consumerSettings{AckWait: options.AckWait, MaxDeliver: options.MaxDeliver})
 	return nil
 }
 

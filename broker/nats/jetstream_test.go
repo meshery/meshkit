@@ -2,6 +2,7 @@ package nats
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -195,4 +196,89 @@ func TestPublishDurableWithoutStreamButCoreSubscriber(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("core subscriber did not receive the message")
 	}
+}
+
+func TestConsumerDefaultsBeforeEnsureStream(t *testing.T) {
+	testCases := []struct {
+		name        string
+		natsHandler *Nats
+	}{
+		{name: "handler from New", natsHandler: newTestHandler(t, true)},
+		{name: "empty handler without a store", natsHandler: &Nats{}},
+	}
+	want := consumerSettings{AckWait: defaultAckWait, MaxDeliver: defaultMaxDeliver}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := testCase.natsHandler.loadConsumerDefaults(); got != want {
+				t.Errorf("loadConsumerDefaults = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestEnsureStreamSavesConsumerSettings(t *testing.T) {
+	testCases := []struct {
+		name       string
+		ackWait    time.Duration
+		maxDeliver int
+		want       consumerSettings
+	}{
+		{
+			name: "zero values use the defaults",
+			want: consumerSettings{AckWait: defaultAckWait, MaxDeliver: defaultMaxDeliver},
+		},
+		{
+			name:       "explicit values are kept",
+			ackWait:    10 * time.Second,
+			maxDeliver: 3,
+			want:       consumerSettings{AckWait: 10 * time.Second, MaxDeliver: 3},
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			natsHandler := newTestHandler(t, true)
+			options := testStream
+			options.AckWait = testCase.ackWait
+			options.MaxDeliver = testCase.maxDeliver
+			if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
+				t.Fatalf("EnsureStream: %v", err)
+			}
+			if got := natsHandler.loadConsumerDefaults(); got != testCase.want {
+				t.Errorf("loadConsumerDefaults = %+v, want %+v", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestEnsureStreamFailureDoesNotSaveConsumerSettings(t *testing.T) {
+	natsHandler := newTestHandler(t, false)
+	options := testStream
+	options.AckWait = 10 * time.Second
+	options.MaxDeliver = 3
+	if err := natsHandler.EnsureStream(context.Background(), options); err == nil {
+		t.Fatal("EnsureStream succeeded without JetStream")
+	}
+	want := consumerSettings{AckWait: defaultAckWait, MaxDeliver: defaultMaxDeliver}
+	if got := natsHandler.loadConsumerDefaults(); got != want {
+		t.Errorf("loadConsumerDefaults = %+v, want %+v", got, want)
+	}
+}
+
+// TestConsumerDefaultsConcurrentAccess only fails under -race (make test sets it)
+// if saving and loading the consumer settings is not synchronized.
+func TestConsumerDefaultsConcurrentAccess(t *testing.T) {
+	natsHandler := &Nats{consumer: &consumerStore{}}
+	var waitGroup sync.WaitGroup
+	for worker := 1; worker <= 10; worker++ {
+		waitGroup.Add(2)
+		go func() {
+			defer waitGroup.Done()
+			natsHandler.saveConsumerDefaults(consumerSettings{AckWait: time.Duration(worker) * time.Second, MaxDeliver: worker})
+		}()
+		go func() {
+			defer waitGroup.Done()
+			natsHandler.loadConsumerDefaults()
+		}()
+	}
+	waitGroup.Wait()
 }
