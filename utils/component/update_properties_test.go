@@ -17,7 +17,19 @@ func specProperties(t *testing.T, schema string) map[string]interface{} {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return got["properties"].(map[string]interface{})["spec"].(map[string]interface{})["properties"].(map[string]interface{})
+	properties, ok := got["properties"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("properties should be a map, got %#v", got["properties"])
+	}
+	spec, ok := properties["spec"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("spec should be a map, got %#v", properties["spec"])
+	}
+	props, ok := spec["properties"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("spec properties should be a map, got %#v", spec["properties"])
+	}
+	return props
 }
 
 // The apiextensions.k8s.io CustomResourceDefinition schema describes JSON
@@ -36,9 +48,18 @@ func TestUpdatePropertiesPropertyNamedPreserveUnknownFields(t *testing.T) {
 	if !ok || cfg["type"] != "string" || cfg["format"] != "textarea" {
 		t.Errorf("spec.config should be rewritten to a textarea string, got %#v", props["config"])
 	}
-	for _, name := range []string{"type", "format", "x-kubernetes-preserve-unknown-fields"} {
-		if _, ok := props[name].(map[string]interface{}); !ok {
+	for name, wantType := range map[string]string{
+		"type":                                 "string",
+		"format":                               "string",
+		"x-kubernetes-preserve-unknown-fields": "boolean",
+	} {
+		p, ok := props[name].(map[string]interface{})
+		if !ok {
 			t.Errorf("property %q should still be a schema, got %#v", name, props[name])
+			continue
+		}
+		if p["type"] != wantType || len(p) != 1 {
+			t.Errorf("property %q should be unchanged as {\"type\": %q}, got %#v", name, wantType, p)
 		}
 	}
 }
@@ -49,7 +70,7 @@ func TestUpdatePropertiesPreserveUnknownFieldsFalse(t *testing.T) {
 	}}}}`)
 
 	a, ok := props["a"].(map[string]interface{})
-	if !ok || a["type"] != "object" || a["format"] != nil {
+	if !ok || a["type"] != "object" || a["format"] != nil || a["x-kubernetes-preserve-unknown-fields"] != false {
 		t.Errorf("x-kubernetes-preserve-unknown-fields: false should leave the node unchanged, got %#v", props["a"])
 	}
 }
