@@ -142,7 +142,7 @@ func ErrNewDiscovery(err error) error {
 	short := []string{"Error creating discovery client"}
 	long := []string{err.Error()}
 	probable := []string{"Discovery resource is invalid or does not exist"}
-	remedy := []string{"Makes sure the you input valid resource for discovery"}
+	remedy := []string{"Make sure you input a valid resource for discovery"}
 
 	if utils.IsErrKubeStatusErr(err) {
 		statusErr := err.(*kubeerror.StatusError)
@@ -161,7 +161,7 @@ func ErrNewInformer(err error) error {
 	short := []string{"Error creating informer client"}
 	long := []string{err.Error()}
 	probable := []string{"Informer is invalid or does not exist"}
-	remedy := []string{"Makes sure the you input valid resource for the informer"}
+	remedy := []string{"Make sure you input a valid resource for the informer"}
 
 	if utils.IsErrKubeStatusErr(err) {
 		statusErr := err.(*kubeerror.StatusError)
