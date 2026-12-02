@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -358,6 +360,12 @@ func getCSVHeader(filePath string) (headers, secondRow []string, err error) {
 
 	secondRow, err = reader.Read()
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			// A header-only file (for example an exported Relationships
+			// sheet with no relationships yet) has no second row. Classify
+			// it by its headers instead of failing the whole directory.
+			return headers, nil, nil
+		}
 		err = csvUtils.ErrReadCSVRow(err, "second row")
 		return headers, secondRow, err
 	}
