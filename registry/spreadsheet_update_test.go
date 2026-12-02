@@ -27,17 +27,29 @@ const (
 
 // A header-only Relationships.csv (exported before any relationship exists)
 // must not stop generation: relationships are optional, so GetCsv succeeds
-// and classifies the file by its headers.
+// and leaves the relationship path empty.
 func TestGetCsvWithHeaderOnlyRelationships(t *testing.T) {
 	dir := t.TempDir()
 	modelPath := writeCSVFile(t, dir, "Models.csv", validModelsCSV)
 	componentPath := writeCSVFile(t, dir, "Components.csv", validComponentsCSV)
-	relationshipPath := writeCSVFile(t, dir, "Relationships.csv", "Model,Version,kind,type,subType\n")
+	writeCSVFile(t, dir, "Relationships.csv", "Model,Version,kind,type,subType\n")
 
 	gotModel, gotComponent, gotRelationship, err := GetCsv(dir)
 	require.NoError(t, err)
 	assert.Equal(t, modelPath, gotModel)
 	assert.Equal(t, componentPath, gotComponent)
+	assert.Empty(t, gotRelationship)
+}
+
+// A populated Relationships.csv is still discovered by its headers.
+func TestGetCsvWithPopulatedRelationships(t *testing.T) {
+	dir := t.TempDir()
+	writeCSVFile(t, dir, "Models.csv", validModelsCSV)
+	writeCSVFile(t, dir, "Components.csv", validComponentsCSV)
+	relationshipPath := writeCSVFile(t, dir, "Relationships.csv", "Model,Version,kind,type,subType\nkubernetes,v1.0.0,edge-binding,firewall,\n")
+
+	_, _, gotRelationship, err := GetCsv(dir)
+	require.NoError(t, err)
 	assert.Equal(t, relationshipPath, gotRelationship)
 }
 
