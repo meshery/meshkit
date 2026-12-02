@@ -1,6 +1,9 @@
 package registry
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -267,5 +270,126 @@ func TestWriteComponentDefinition_EdgeCases(t *testing.T) {
 		entries, err := os.ReadDir(dir)
 		require.NoError(t, err)
 		assert.Len(t, entries, 2)
+	})
+
+	t.Run("legacy raw-kind filenames are detected during identity scan", func(t *testing.T) {
+		dir := t.TempDir()
+		legacyPath := filepath.Join(dir, "Text Box.json")
+		require.NoError(t, os.WriteFile(
+			legacyPath,
+			[]byte(`{"component":{"kind":"Text Box","version":"v1"}}`),
+			0o644,
+		))
+
+		// Re-running the same Kind and group skips instead of creating a duplicate "Text-Box.json".
+		alreadyExists, err := writeComponentDefinition(makeTestComponent("Text Box", "v1"), dir, "json")
+		require.NoError(t, err)
+		assert.True(t, alreadyExists)
+
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Len(t, entries, 1)
+
+		// A different group still writes a new sanitized file without removing the legacy file.
+		alreadyExists, err = writeComponentDefinition(makeTestComponent("Text Box", "ui.meshery.io/v1"), dir, "json")
+		require.NoError(t, err)
+		assert.False(t, alreadyExists)
+
+		files := readWrittenComponents(t, dir)
+		assert.Len(t, files, 2)
+		assert.Equal(t, "v1", files["Text Box.json"].Component.Version)
+		assert.Equal(t, "ui.meshery.io/v1", files["Text-Box.json"].Component.Version)
+	})
+
+	t.Run("malformed matching files are logged and skipped without aborting model generation", func(t *testing.T) {
+		dir := t.TempDir()
+		corruptPrimary := filepath.Join(dir, "Gateway.json")
+		corruptGroup := filepath.Join(dir, "Gateway.corrupt.json")
+		require.NoError(t, os.WriteFile(corruptPrimary, []byte("{not valid json"), 0o644))
+		require.NoError(t, os.WriteFile(corruptGroup, []byte("{"), 0o644))
+
+		var logBuf bytes.Buffer
+		prevLog := Log
+		Log = SetupLogger("component-writer-test", false, &logBuf)
+		t.Cleanup(func() { Log = prevLog })
+
+		pkg := stubPackage{
+			name:    "test-pkg",
+			version: "1.0.0",
+			comps: []component.ComponentDefinition{
+				makeTestComponent("Gateway", "gateway.networking.k8s.io/v1"),
+				makeTestComponent("Gateway", "policy.linkerd.io/v1alpha1"),
+				makeTestComponent("Gateway", "gateway.networking.k8s.io/v1beta1"),
+			},
+		}
+		total, written, err := GenerateComponentsFromPkg(pkg, dir, "v1.0.0", _model.ModelDefinition{Name: "test-model"}, "")
+		require.NoError(t, err)
+		assert.Equal(t, 3, total)
+		assert.Equal(t, 2, written)
+		assert.Contains(t, logBuf.String(), "unmarshal existing component")
+
+		// Also safe when Log is nil and matching YAML files are malformed.
+		Log = nil
+		alreadyExists, err := writeComponentDefinition(makeTestComponent("Route", "gateway.networking.k8s.io/v1"), dir, "yaml")
+		require.NoError(t, err)
+		assert.False(t, alreadyExists)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Route.corrupt.yaml"), []byte(":\n\t[invalid"), 0o644))
+		alreadyExists, err = writeComponentDefinition(makeTestComponent("Route", "route.openshift.io/v1"), dir, "yaml")
+		require.NoError(t, err)
+		assert.False(t, alreadyExists)
+
+		// Corrupt files remain untouched and both valid groups are preserved in their own files.
+		primaryBytes, err := os.ReadFile(corruptPrimary)
+		require.NoError(t, err)
+		assert.Equal(t, "{not valid json", string(primaryBytes))
+
+		gatewayData, err := os.ReadFile(filepath.Join(dir, "Gateway.gateway.networking.k8s.io.json"))
+		require.NoError(t, err)
+		var gatewayDef component.ComponentDefinition
+		require.NoError(t, json.Unmarshal(gatewayData, &gatewayDef))
+		assert.Equal(t, "gateway.networking.k8s.io/v1", gatewayDef.Component.Version)
+
+		linkerdData, err := os.ReadFile(filepath.Join(dir, "Gateway.policy.linkerd.io.json"))
+		require.NoError(t, err)
+		var linkerdDef component.ComponentDefinition
+		require.NoError(t, json.Unmarshal(linkerdData, &linkerdDef))
+		assert.Equal(t, "policy.linkerd.io/v1alpha1", linkerdDef.Component.Version)
+	})
+
+	t.Run("hashed fallback path never overwrites pre-existing occupant", func(t *testing.T) {
+		dir := t.TempDir()
+		sum := sha256.Sum256([]byte("core"))
+		hashPrefix := hex.EncodeToString(sum[:4])
+		collidingGroup := "core." + hashPrefix
+
+		// Write apps/v1 -> Thing.json, v1 -> Thing.core.json, and core.<hash>/v1 -> Thing.core.<hash>.json.
+		alreadyExists, err := writeComponentDefinition(makeTestComponent("Thing", "apps/v1"), dir, "json")
+		require.NoError(t, err)
+		assert.False(t, alreadyExists)
+
+		alreadyExists, err = writeComponentDefinition(makeTestComponent("Thing", "v1"), dir, "json")
+		require.NoError(t, err)
+		assert.False(t, alreadyExists)
+
+		alreadyExists, err = writeComponentDefinition(makeTestComponent("Thing", collidingGroup+"/v1"), dir, "json")
+		require.NoError(t, err)
+		assert.False(t, alreadyExists)
+
+		// Writing core/v1 collides on both Thing.core.json and Thing.core.<hash>.json; it must pick a free suffix.
+		alreadyExists, err = writeComponentDefinition(makeTestComponent("Thing", "core/v1"), dir, "json")
+		require.NoError(t, err)
+		assert.False(t, alreadyExists)
+
+		// Re-writing core in another version stays idempotent against the disambiguated file.
+		alreadyExists, err = writeComponentDefinition(makeTestComponent("Thing", "core/v2"), dir, "json")
+		require.NoError(t, err)
+		assert.True(t, alreadyExists)
+
+		files := readWrittenComponents(t, dir)
+		require.Len(t, files, 4)
+		assert.Equal(t, "apps/v1", files["Thing.json"].Component.Version)
+		assert.Equal(t, "v1", files["Thing.core.json"].Component.Version)
+		assert.Equal(t, collidingGroup+"/v1", files["Thing.core."+hashPrefix+".json"].Component.Version)
+		assert.Equal(t, "core/v1", files["Thing.core."+hashPrefix+"-2.json"].Component.Version)
 	})
 }
