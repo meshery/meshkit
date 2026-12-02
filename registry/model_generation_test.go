@@ -3,12 +3,75 @@ package registry
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestInvokeGenerationFromLocalCSVs(t *testing.T) {
+	previousLog, previousLogError, previousSpreadsheetURL := Log, LogError, GoogleSpreadSheetURL
+	Log = SetupLogger("local-csv-test", false, io.Discard)
+	LogError = Log
+	// A Sheets fallback must fail immediately without making a network request.
+	GoogleSpreadSheetURL = "://invalid-spreadsheet-url/"
+	t.Cleanup(func() {
+		Log, LogError, GoogleSpreadSheetURL = previousLog, previousLogError, previousSpreadsheetURL
+	})
+
+	for _, test := range []struct {
+		name              string
+		withRelationships bool
+	}{
+		{name: "without a relationships CSV"},
+		{name: "with a relationships CSV", withRelationships: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			inputDir := t.TempDir()
+			outputDir := t.TempDir()
+			writeCSV := func(name, content string) {
+				t.Helper()
+				require.NoError(t, os.WriteFile(filepath.Join(inputDir, name), []byte(content), 0o600))
+			}
+
+			writeCSV("Models.csv", ",,,,\n"+
+				"registrant,modelDisplayName,model,sourceURL,publishToRegistry\n"+
+				"meshery,Example,example,https://github.com/meshery/schemas/tree/definitions/example/v1.2.3/components,true\n")
+			writeCSV("Components.csv", ",,,,\n"+
+				"registrant,model,component,schema,capabilities\n"+
+				"meshery,example,Widget,{},[]\n")
+			if test.withRelationships {
+				writeCSV("Relationships.csv", ",,,,,,,\n"+
+					"Model,Version,kind,type,status,subType,PublishToRegistry,filename\n"+
+					"example,v1.2.3,edge,binding,approved,firewall,true,example-binding.json\n")
+			}
+
+			modelCSV, componentCSV, relationshipCSV, err := GetCsv(inputDir)
+			require.NoError(t, err)
+			var wg sync.WaitGroup
+			require.NoError(t, InvokeGenerationFromSheetWithOptions(
+				&wg, outputDir, 0, 0, "", "example", modelCSV, componentCSV, "",
+				relationshipCSV, 0, nil, DefaultGenerationOptions(),
+			))
+
+			modelDir := filepath.Join(outputDir, "example", "v1.2.3", "v1.0.0")
+			require.FileExists(t, filepath.Join(modelDir, "model.json"))
+			require.FileExists(t, filepath.Join(modelDir, "components", "Widget.json"))
+			relationshipsDir := filepath.Join(modelDir, "relationships")
+			if test.withRelationships {
+				require.FileExists(t, filepath.Join(relationshipsDir, "example-binding.json"))
+			} else {
+				_, err := os.Stat(relationshipsDir)
+				require.ErrorIs(t, err, os.ErrNotExist)
+			}
+		})
+	}
+}
 
 func TestGenerationOptionsTimeoutBehavior(t *testing.T) {
 	// Test that timeout value is respected when set
