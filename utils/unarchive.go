@@ -20,39 +20,23 @@ var (
 )
 
 func IsTarGz(name string) bool {
-	buffer, err := readData(name)
-	if err != nil && err != io.EOF {
-		return false
-	}
-
-	if contentType := http.DetectContentType(buffer); contentType != "application/x-gzip" {
-		return false
-	}
-	return true
+	return sniffContentType(name) == "application/x-gzip"
 }
 
 func IsZip(name string) bool {
-	buffer, err := readData(name)
-	if err != nil && err != io.EOF {
-		return false
-	}
-
-	if contentType := http.DetectContentType(buffer); contentType != "application/zip" {
-		return false
-	}
-	return true
+	return sniffContentType(name) == "application/zip"
 }
 
 func IsYaml(name string) bool {
-	buffer, err := readData(name)
-	if err != nil && err != io.EOF {
-		return false
-	}
+	return strings.Contains(sniffContentType(name), "text/plain")
+}
 
-	if contentType := http.DetectContentType(buffer); !strings.Contains(contentType, "text/plain") {
-		return false
+func sniffContentType(name string) string {
+	buffer, err := readData(name)
+	if (err != nil && err != io.EOF) || len(buffer) == 0 {
+		return ""
 	}
-	return true
+	return http.DetectContentType(buffer)
 }
 
 func readData(name string) (buffer []byte, err error) {
@@ -66,7 +50,10 @@ func readData(name string) (buffer []byte, err error) {
 		_, _ = raw.Seek(0, 0)
 	}()
 	buffer = make([]byte, 512)
-	_, err = raw.Read(buffer)
+	n, err := raw.Read(buffer)
+	// Only sniff the bytes actually read: the zero padding of a short file
+	// would otherwise make http.DetectContentType report it as binary.
+	buffer = buffer[:n]
 
 	if err != nil {
 		return
