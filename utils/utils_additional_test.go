@@ -311,8 +311,8 @@ func TestYAMLToJSON_Invalid(t *testing.T) {
 
 func TestConvertMapInterfaceMapString(t *testing.T) {
 	input := map[interface{}]interface{}{
-		"key":   "value",
-		123:     "number-key",
+		"key": "value",
+		123:   "number-key",
 		"nested": map[interface{}]interface{}{
 			"inner": "data",
 		},
@@ -685,8 +685,7 @@ func TestIsZip(t *testing.T) {
 
 func TestIsYaml(t *testing.T) {
 	dir := t.TempDir()
-	// YAML content is detected as text/plain. The readData function reads 512 bytes,
-	// so the file needs enough text content to be detected as text/plain.
+	// YAML content is detected as text/plain from up to 512 bytes read by readData.
 	yamlContent := strings.Repeat("name: test\ncount: 42\ndescription: some description value here\n", 20)
 	yamlPath := filepath.Join(dir, "test.yaml")
 	if err := os.WriteFile(yamlPath, []byte(yamlContent), 0644); err != nil {
@@ -789,9 +788,9 @@ func TestGetAllVersionDirsSortedDesc_NonExistent(t *testing.T) {
 
 func TestFindEntityType(t *testing.T) {
 	tests := []struct {
-		name      string
-		schema    string
-		wantErr   bool
+		name    string
+		schema  string
+		wantErr bool
 	}{
 		{"relationship", `{"schemaVersion":"relationships.meshery.io/v1"}`, false},
 		{"component", `{"schemaVersion":"components.meshery.io/v1"}`, false},
