@@ -1548,8 +1548,8 @@ func TestArchiveDetectionAndYAMLToJSONCoverage(t *testing.T) {
 	if err := os.WriteFile(shortYAML, []byte(shortYAMLContent), 0o644); err != nil {
 		t.Fatalf("failed to write short YAML fixture: %v", err)
 	}
-	if IsYaml(shortYAML) {
-		t.Fatal("expected short YAML sniffing to return false with the current zero-padded buffer behavior")
+	if !IsYaml(shortYAML) {
+		t.Fatal("expected IsYaml to recognize a YAML file shorter than the 512-byte sniff window")
 	}
 
 	emptyFile := filepath.Join(dir, "empty.txt")
@@ -1561,8 +1561,8 @@ func TestArchiveDetectionAndYAMLToJSONCoverage(t *testing.T) {
 	if err != io.EOF {
 		t.Fatalf("expected readData to return io.EOF for short files, got %v", err)
 	}
-	if len(buffer) != 512 {
-		t.Fatalf("expected readData to return a 512-byte sniffing buffer, got %d bytes", len(buffer))
+	if len(buffer) != 0 {
+		t.Fatalf("expected readData to return only the bytes read from an empty file, got %d bytes", len(buffer))
 	}
 
 	originalJSONMarshal := jsonMarshal
