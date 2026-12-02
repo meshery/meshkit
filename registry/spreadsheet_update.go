@@ -331,10 +331,11 @@ func GetCsv(csvDirectory string) (string, string, string, error) {
 				modelCSVFilePath = filePath
 			} else if utils.FindIndexInSlice("component", headers) != -1 || utils.FindIndexInSlice("component", secondRow) != -1 {
 				componentCSVFilePath = filePath
-			} else if len(secondRow) > 0 && (utils.FindIndexInSlice("kind", headers) != -1 || utils.FindIndexInSlice("kind", secondRow) != -1) { // Check if the file matches the relationshipCSV structure
-				// A header-only relationships file has no second row and
-				// relationships are optional, so it leaves the path empty
-				// instead of pointing generation at an empty file.
+			} else if utils.FindIndexInSlice("kind", headers) != -1 || utils.FindIndexInSlice("kind", secondRow) != -1 { // Check if the file matches the relationshipCSV structure
+				// A header-only relationships file is classified by its
+				// headers and returns its local path: an empty path would
+				// make NewRelationshipCSVHelper download the remote sheet,
+				// while the local file parses to zero relationships.
 				relationshipCSVFilePath = filePath
 			}
 

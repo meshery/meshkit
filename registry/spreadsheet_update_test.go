@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,18 +28,39 @@ const (
 
 // A header-only Relationships.csv (exported before any relationship exists)
 // must not stop generation: relationships are optional, so GetCsv succeeds
-// and leaves the relationship path empty.
+// and returns the local path. Returning an empty path would make
+// NewRelationshipCSVHelper download the remote sheet instead of using the
+// local file, which parses to zero relationships.
 func TestGetCsvWithHeaderOnlyRelationships(t *testing.T) {
 	dir := t.TempDir()
 	modelPath := writeCSVFile(t, dir, "Models.csv", validModelsCSV)
 	componentPath := writeCSVFile(t, dir, "Components.csv", validComponentsCSV)
-	writeCSVFile(t, dir, "Relationships.csv", "Model,Version,kind,type,subType\n")
+	relationshipPath := writeCSVFile(t, dir, "Relationships.csv", "Model,Version,kind,type,subType\n")
 
 	gotModel, gotComponent, gotRelationship, err := GetCsv(dir)
 	require.NoError(t, err)
 	assert.Equal(t, modelPath, gotModel)
 	assert.Equal(t, componentPath, gotComponent)
-	assert.Empty(t, gotRelationship)
+	assert.Equal(t, relationshipPath, gotRelationship)
+}
+
+// A header-only Relationships.csv parses locally to zero relationships:
+// the helper keeps the local path instead of downloading the remote sheet,
+// and parsing succeeds with no relationships.
+func TestHeaderOnlyRelationshipsParseLocally(t *testing.T) {
+	previousLog := Log
+	Log = SetupLogger("spreadsheet-update-test", false, io.Discard)
+	t.Cleanup(func() { Log = previousLog })
+
+	dir := t.TempDir()
+	path := writeCSVFile(t, dir, "Relationships.csv", "Model,Version,kind,type,subType\n")
+
+	helper, err := NewRelationshipCSVHelper("", "Relationships", 0, path)
+	require.NoError(t, err)
+	assert.Equal(t, path, helper.CSVPath)
+
+	require.NoError(t, helper.ParseRelationshipsSheet(""))
+	assert.Empty(t, helper.Relationships)
 }
 
 // A populated Relationships.csv is still discovered by its headers.

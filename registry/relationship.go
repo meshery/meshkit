@@ -2,8 +2,11 @@ package registry
 
 import (
 	"bytes"
+	stdcsv "encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -70,7 +73,33 @@ func NewRelationshipCSVHelper(sheetURL, spreadsheetName string, spreadsheetID in
 		Relationships:  []RelationshipCSV{},
 	}, nil
 }
+
+// hasSingleCSVRow reports whether the file holds exactly one CSV record.
+// Read failures other than EOF report false so the CSV parser keeps its
+// existing error behavior for malformed or empty files.
+func hasSingleCSVRow(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+
+	reader := stdcsv.NewReader(file)
+	if _, err := reader.Read(); err != nil {
+		return false
+	}
+	_, err = reader.Read()
+	return errors.Is(err, io.EOF)
+}
+
 func (mrh *RelationshipCSVHelper) ParseRelationshipsSheet(modelName string) error {
+	if hasSingleCSVRow(mrh.CSVPath) {
+		// A header-only relationships file (exported before any
+		// relationship exists) has no data rows and no second header
+		// row for the parser to read columns from. It parses to zero
+		// relationships instead of failing generation.
+		return nil
+	}
 	// Each row must be consumed before the parser can signal completion.
 	ch := make(chan RelationshipCSV)
 	errorChan := make(chan error, 1)
