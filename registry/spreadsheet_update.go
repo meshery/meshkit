@@ -27,7 +27,7 @@ var (
 	compBatchSize  = 100
 	modelBatchSize = 100
 
-	// refers to all cells in the fourth row (explain how is table clulte in ghsset and hence this rang is valid and will not require update or when it should require update)
+	// refers to all cells in the fourth row
 	ComponentsSheetAppendRange = "Components!A4"
 	ModelsSheetAppendRange     = "Models!A4"
 )
