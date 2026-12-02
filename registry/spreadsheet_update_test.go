@@ -98,3 +98,19 @@ func TestGetCSVHeaderOnlyFile(t *testing.T) {
 	assert.Equal(t, []string{"Model", "Version", "kind", "type", "subType"}, headers)
 	assert.Empty(t, secondRow)
 }
+
+// A single data row with no header is malformed, not header-only: parsing
+// must fail instead of silently yielding zero relationships.
+func TestSingleDataRowRelationshipsFails(t *testing.T) {
+	previousLog := Log
+	Log = SetupLogger("spreadsheet-update-test", false, io.Discard)
+	t.Cleanup(func() { Log = previousLog })
+
+	dir := t.TempDir()
+	path := writeCSVFile(t, dir, "Relationships.csv", "kubernetes,v1.0.0,edge-binding,firewall,\n")
+
+	helper, err := NewRelationshipCSVHelper("", "Relationships", 0, path)
+	require.NoError(t, err)
+
+	assert.Error(t, helper.ParseRelationshipsSheet(""))
+}

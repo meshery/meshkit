@@ -74,10 +74,13 @@ func NewRelationshipCSVHelper(sheetURL, spreadsheetName string, spreadsheetID in
 	}, nil
 }
 
-// hasSingleCSVRow reports whether the file holds exactly one CSV record.
-// Read failures other than EOF report false so the CSV parser keeps its
-// existing error behavior for malformed or empty files.
-func hasSingleCSVRow(path string) bool {
+// isHeaderOnlyRelationshipsCSV reports whether the file holds only the
+// relationships header row. The single record must carry the "kind"
+// column that GetCsv uses to classify a relationships file, so a lone
+// data row without a header keeps the parser error behavior instead of
+// silently parsing to zero relationships. Read failures other than EOF
+// report false for the same reason.
+func isHeaderOnlyRelationshipsCSV(path string) bool {
 	file, err := os.Open(path)
 	if err != nil {
 		return false
@@ -85,7 +88,11 @@ func hasSingleCSVRow(path string) bool {
 	defer func() { _ = file.Close() }()
 
 	reader := stdcsv.NewReader(file)
-	if _, err := reader.Read(); err != nil {
+	header, err := reader.Read()
+	if err != nil {
+		return false
+	}
+	if utils.FindIndexInSlice("kind", header) == -1 {
 		return false
 	}
 	_, err = reader.Read()
@@ -93,7 +100,7 @@ func hasSingleCSVRow(path string) bool {
 }
 
 func (mrh *RelationshipCSVHelper) ParseRelationshipsSheet(modelName string) error {
-	if hasSingleCSVRow(mrh.CSVPath) {
+	if isHeaderOnlyRelationshipsCSV(mrh.CSVPath) {
 		// A header-only relationships file (exported before any
 		// relationship exists) has no data rows and no second header
 		// row for the parser to read columns from. It parses to zero
