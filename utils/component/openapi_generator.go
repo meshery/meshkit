@@ -79,9 +79,11 @@ func GenerateFromOpenAPI(resource string, pkg models.Package) ([]component.Compo
 			continue
 		}
 
-		apiVersion, _ := versionCue.String()
-		if g, _ := groupCue.String(); g != "" {
-			apiVersion = g + "/" + apiVersion
+		version, _ := versionCue.String()
+		group, _ := groupCue.String()
+		apiVersion := version
+		if group != "" {
+			apiVersion = group + "/" + version
 		}
 		modified := make(map[string]interface{}) //Remove the given fields which is either not required by End user (like status) or is prefilled by system (like apiVersion, kind and metadata)
 		err = json.Unmarshal(crd, &modified)
@@ -117,7 +119,7 @@ func GenerateFromOpenAPI(resource string, pkg models.Package) ([]component.Compo
 				}
 			}
 		} else {
-			isNamespaced, err = getResourceScope(resource, kind)
+			isNamespaced, err = getResourceScope(resource, group, version, kind)
 			if err != nil {
 				isNamespaced = false
 			}
@@ -154,7 +156,30 @@ func GenerateFromOpenAPI(resource string, pkg models.Package) ([]component.Compo
 	}
 	return components, nil
 }
-func getResourceScope(manifest string, kind string) (bool, error) {
+
+// namespacedPathMarker is the path fragment that every namespace-scoped
+// Kubernetes API path carries before its resource segment.
+const namespacedPathMarker = "/namespaces/{namespace}/"
+
+// getResourceScope reports whether the resource identified by group, version
+// and kind is namespace-scoped, by looking at the API paths of the spec.
+//
+// Kubernetes OpenAPI specs tag every resource operation with
+// x-kubernetes-group-version-kind, so a kind is namespaced exactly when one of
+// its operations sits under a /namespaces/{namespace}/ path. A kind that no
+// operation in this spec is tagged with is reported as cluster-scoped. Most
+// such kinds are not resources at all (List wrappers, Status, WatchEvent), but
+// a spec also embeds schemas it references from other group-versions, such as
+// PersistentVolumeClaim in apps/v1 for StatefulSet volumeClaimTemplates. Only
+// the spec that serves a kind can tell its scope.
+//
+// A spec whose operations carry no GVK tags at all falls back to matching the
+// path segment right after /namespaces/{namespace}/ against the plural forms of
+// the kind. The segment has to equal a plural form: a substring match marks
+// Namespace and PersistentVolume as namespaced (every namespaced path contains
+// "namespace", and "persistentvolumeclaims" contains "persistentvolume") and
+// misses NetworkPolicy, whose path segment is "networkpolicies".
+func getResourceScope(manifest string, group string, version string, kind string) (bool, error) {
 	var m map[string]interface{}
 
 	err := yaml.Unmarshal([]byte(manifest), &m)
@@ -167,13 +192,90 @@ func getResourceScope(manifest string, kind string) (bool, error) {
 		return false, fmt.Errorf("paths not found in manifest")
 	}
 
-	for path := range paths {
-		if strings.Contains(path, "/namespaces/{namespace}/") && strings.Contains(path, strings.ToLower(kind)) {
-			return true, nil // Resource is namespaced
+	tagged := false
+	for path, item := range paths {
+		operations, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		for _, op := range operations {
+			opGVK, ok := operationGVK(op)
+			if !ok {
+				continue
+			}
+			tagged = true
+			if opGVK == (groupVersionKind{group: group, version: version, kind: kind}) &&
+				strings.Contains(path, namespacedPathMarker) {
+				return true, nil
+			}
 		}
 	}
+	if tagged {
+		return false, nil
+	}
 
-	return false, nil // Resource is cluster-scoped
+	plurals := pluralForms(kind)
+	for path := range paths {
+		if segment := namespacedResourceSegment(path); segment != "" && plurals[segment] {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+type groupVersionKind struct {
+	group, version, kind string
+}
+
+// operationGVK returns the x-kubernetes-group-version-kind extension of an
+// OpenAPI operation. It returns false when op is not an operation, the
+// extension is not an object, or a field holds something other than a string.
+// A missing field reads as "", so a core-group tag that omits "group" still
+// matches the core group.
+func operationGVK(op interface{}) (groupVersionKind, bool) {
+	operation, ok := op.(map[string]interface{})
+	if !ok {
+		return groupVersionKind{}, false
+	}
+	ext, ok := operation["x-kubernetes-group-version-kind"].(map[string]interface{})
+	if !ok {
+		return groupVersionKind{}, false
+	}
+	var fields [3]string
+	for i, key := range [3]string{"group", "version", "kind"} {
+		v, present := ext[key]
+		if !present {
+			continue
+		}
+		if fields[i], ok = v.(string); !ok {
+			return groupVersionKind{}, false
+		}
+	}
+	return groupVersionKind{group: fields[0], version: fields[1], kind: fields[2]}, true
+}
+
+// namespacedResourceSegment returns the lower-cased path segment that follows
+// /namespaces/{namespace}/, or "" when the path is not namespace-scoped.
+func namespacedResourceSegment(path string) string {
+	_, rest, found := strings.Cut(path, namespacedPathMarker)
+	if !found {
+		return ""
+	}
+	segment, _, _ := strings.Cut(rest, "/")
+	return strings.ToLower(segment)
+}
+
+// pluralForms returns the lower-cased resource names a kind can appear as in
+// an API path: the kind itself (Endpoints), kind+"s" (Pod, Gateway),
+// kind+"es" (Ingress) and, for a kind ending in a consonant followed by "y",
+// the "-ies" plural (NetworkPolicy).
+func pluralForms(kind string) map[string]bool {
+	k := strings.ToLower(kind)
+	forms := map[string]bool{k: true, k + "s": true, k + "es": true}
+	if stem, found := strings.CutSuffix(k, "y"); found && stem != "" && !strings.ContainsAny(stem[len(stem)-1:], "aeiou") {
+		forms[stem+"ies"] = true
+	}
+	return forms
 }
 
 func getResolvedManifest(manifest string) (string, error) {
