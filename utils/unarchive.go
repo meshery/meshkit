@@ -66,7 +66,10 @@ func readData(name string) (buffer []byte, err error) {
 		_, _ = raw.Seek(0, 0)
 	}()
 	buffer = make([]byte, 512)
-	_, err = raw.Read(buffer)
+	n, err := raw.Read(buffer)
+	// Only sniff the bytes actually read: the zero padding of a short file
+	// would otherwise make http.DetectContentType report it as binary.
+	buffer = buffer[:n]
 
 	if err != nil {
 		return
