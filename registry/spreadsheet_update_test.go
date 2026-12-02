@@ -106,11 +106,18 @@ func TestSingleDataRowRelationshipsFails(t *testing.T) {
 	Log = SetupLogger("spreadsheet-update-test", false, io.Discard)
 	t.Cleanup(func() { Log = previousLog })
 
-	dir := t.TempDir()
-	path := writeCSVFile(t, dir, "Relationships.csv", "kubernetes,v1.0.0,edge-binding,firewall,\n")
+	for name, row := range map[string]string{
+		"plain data row":         "kubernetes,v1.0.0,edge-binding,firewall,\n",
+		"data row starting kind": "kind,v1.0.0,edge-binding,firewall,\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeCSVFile(t, dir, "Relationships.csv", row)
 
-	helper, err := NewRelationshipCSVHelper("", "Relationships", 0, path)
-	require.NoError(t, err)
+			helper, err := NewRelationshipCSVHelper("", "Relationships", 0, path)
+			require.NoError(t, err)
 
-	assert.Error(t, helper.ParseRelationshipsSheet(""))
+			assert.Error(t, helper.ParseRelationshipsSheet(""))
+		})
+	}
 }

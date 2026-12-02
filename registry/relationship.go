@@ -75,11 +75,12 @@ func NewRelationshipCSVHelper(sheetURL, spreadsheetName string, spreadsheetID in
 }
 
 // isHeaderOnlyRelationshipsCSV reports whether the file holds only the
-// relationships header row. The single record must carry the "kind"
-// column that GetCsv uses to classify a relationships file, so a lone
-// data row without a header keeps the parser error behavior instead of
-// silently parsing to zero relationships. Read failures other than EOF
-// report false for the same reason.
+// relationships header row. The single record must carry the leading
+// relationships columns (Model, Version, kind, type, subType), not just
+// "kind": a lone data row whose Model value happens to be "kind" would
+// otherwise pass. A data row without a header keeps the parser error
+// behavior instead of silently parsing to zero relationships. Read
+// failures other than EOF report false for the same reason.
 func isHeaderOnlyRelationshipsCSV(path string) bool {
 	file, err := os.Open(path)
 	if err != nil {
@@ -92,8 +93,10 @@ func isHeaderOnlyRelationshipsCSV(path string) bool {
 	if err != nil {
 		return false
 	}
-	if utils.FindIndexInSlice("kind", header) == -1 {
-		return false
+	for _, column := range []string{"Model", "Version", "kind", "type", "subType"} {
+		if utils.FindIndexInSlice(column, header) == -1 {
+			return false
+		}
 	}
 	_, err = reader.Read()
 	return errors.Is(err, io.EOF)
