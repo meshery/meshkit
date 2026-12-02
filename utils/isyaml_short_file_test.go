@@ -20,3 +20,13 @@ func TestIsYamlShortFile(t *testing.T) {
 		t.Fatalf("IsYaml(%q) = false for a %d-byte YAML file, want true", path, len(content))
 	}
 }
+
+func TestIsYamlEmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty.yaml")
+	if err := os.WriteFile(path, []byte{}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if IsYaml(path) {
+		t.Fatalf("IsYaml(%q) = true for a 0-byte file, want false", path)
+	}
+}
