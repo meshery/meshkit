@@ -139,9 +139,6 @@ func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error
 // PublishDurable publishes message to the stream that captures subject and
 // returns once the stream has stored it. A repeated idempotencyKey within the
 // stream's Duplicates window is stored once. An empty key disables this.
-// Call it only after EnsureStream succeeded: without a stream, a core
-// subscriber on subject receives the message but never acks it, and the call
-// times out with ErrPublishDurable.
 func (n *Nats) PublishDurable(ctx context.Context, subject string, message *broker.Message, idempotencyKey string) error {
 	if n == nil || n.nc == nil {
 		return ErrPublishDurable(fmt.Errorf("nats connection is not initialized"))
@@ -168,8 +165,95 @@ func (n *Nats) PublishDurable(ctx context.Context, subject string, message *brok
 	return nil
 }
 
+// SubscribeDurable delivers the messages of subject to handler through the
+// durable consumer durableName. Reusing durableName resumes after the last
+// acked message.
+func (n *Nats) SubscribeDurable(ctx context.Context, subject, durableName string, handler func(*broker.DurableMessage)) (broker.Subscription, error) {
+	if n == nil || n.nc == nil {
+		return nil, ErrSubscribeDurable(fmt.Errorf("nats connection is not initialized"))
+	}
+	consumer, err := n.ensureDurableConsumer(ctx, subject, durableName)
+	if err != nil {
+		return nil, err
+	}
+	consumeContext, err := consumer.Consume(func(msg jetstream.Msg) {
+		n.deliverDurable(msg, handler)
+	})
+	if err != nil {
+		return nil, ErrSubscribeDurable(err)
+	}
+	return &durableSubscription{consumeContext: consumeContext}, nil
+}
+
+func (n *Nats) ensureDurableConsumer(ctx context.Context, subject, durableName string) (jetstream.Consumer, error) {
+	jetStreamClient, err := jetstream.New(n.nc)
+	if err != nil {
+		return nil, ErrSubscribeDurable(err)
+	}
+	streamName, err := jetStreamClient.StreamNameBySubject(ctx, subject)
+	if err != nil {
+		if jetStreamMissing(err) {
+			return nil, ErrJetStreamUnavailable(err)
+		}
+		return nil, ErrSubscribeDurable(err)
+	}
+	consumerConfig := n.loadConsumerDefaults().consumerConfig(subject, durableName)
+	consumer, err := jetStreamClient.CreateOrUpdateConsumer(ctx, streamName, consumerConfig)
+	if err != nil {
+		return nil, ErrSubscribeDurable(err)
+	}
+	return consumer, nil
+}
+
+func (settings consumerSettings) consumerConfig(subject, durableName string) jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
+		Durable:       durableName,
+		FilterSubject: subject,
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		AckWait:       settings.AckWait,
+		MaxDeliver:    settings.MaxDeliver,
+	}
+}
+
+// deliverDurable decodes msg and hands it to handler with its outcome calls.
+// A payload that is not a broker.Message is terminated, because a redelivery
+// would fail the same way.
+func (n *Nats) deliverDurable(msg jetstream.Msg, handler func(*broker.DurableMessage)) {
+	var message broker.Message
+	if err := json.Unmarshal(msg.Data(), &message); err != nil {
+		if n.log != nil {
+			n.log.Error(err)
+		} else {
+			log.Printf("failed to decode durable message on %s: %v", msg.Subject(), err)
+		}
+		_ = msg.TermWithReason("invalid message payload")
+		return
+	}
+	handler(&broker.DurableMessage{
+		Message: &message,
+		Ack:     msg.Ack,
+		Nak:     msg.NakWithDelay,
+		Term:    msg.TermWithReason,
+	})
+}
+
+type durableSubscription struct {
+	consumeContext jetstream.ConsumeContext
+}
+
+func (subscription *durableSubscription) Unsubscribe() error {
+	subscription.consumeContext.Stop()
+	return nil
+}
+
+func (subscription *durableSubscription) Drain() error {
+	subscription.consumeContext.Drain()
+	return nil
+}
+
 func jetStreamMissing(err error) bool {
 	return errors.Is(err, nats.ErrNoResponders) ||
+		errors.Is(err, jetstream.ErrStreamNotFound) ||
 		errors.Is(err, jetstream.ErrNoStreamResponse) ||
 		errors.Is(err, jetstream.ErrJetStreamNotEnabled) ||
 		errors.Is(err, jetstream.ErrJetStreamNotEnabledForAccount)

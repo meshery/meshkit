@@ -79,6 +79,8 @@ func TestEnsureStreamWithoutJetStream(t *testing.T) {
 
 // Nats must offer durable publishing.
 var _ broker.DurablePublisher = (*Nats)(nil)
+var _ broker.DurableSubscriber = (*Nats)(nil)
+var _ broker.Subscription = (*durableSubscription)(nil)
 
 var testMessage = &broker.Message{
 	ObjectType: broker.MeshSync,
