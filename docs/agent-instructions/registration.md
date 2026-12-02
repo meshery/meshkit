@@ -57,6 +57,14 @@ selected row, including the final row when filtering by model.
 
 ## Relationship CSV ingestion
 
+Registry generation through `InvokeGenerationFromSheetWithOptions` (including
+the `InvokeGenerationFromSheet` wrapper) skips relationship parsing, generation,
+and source updates when both the local relationship CSV path and spreadsheet ID
+are empty. Model and component generation still proceeds. A supplied local
+relationship CSV takes precedence; otherwise, a supplied spreadsheet ID retains
+relationship-sheet processing. The local CSV cases are covered by
+`TestInvokeGenerationFromLocalCSVs` in `registry/model_generation_test.go`.
+
 `RelationshipCSVHelper.ParseRelationshipsSheet` returns CSV parsing and read failures,
 including failures after the file opens. Rows read before a failure can already
 be present in `Relationships`, so callers must check the returned error before
