@@ -21,6 +21,7 @@ const (
 	defaultDuplicates = 2 * time.Minute
 	defaultAckWait    = 30 * time.Second
 	defaultMaxDeliver = 5
+	defaultDLQMaxAge  = 7 * 24 * time.Hour
 )
 
 // JetStreamOptions configures the stream that EnsureStream creates and the
@@ -28,16 +29,15 @@ const (
 type JetStreamOptions struct {
 	StreamName string
 	Subjects   []string
+	DLQSubject string // empty disables the DLQ
 	MaxAge     time.Duration
 	MaxBytes   int64
 	Replicas   int
-	Duplicates time.Duration // window in which a repeated idempotency key is dropped
-	AckWait    time.Duration // how long a delivered message may stay unacked before redelivery
+	Duplicates time.Duration
+	AckWait    time.Duration
 	MaxDeliver int
 }
 
-// consumerSettings are the consumer fields of JetStreamOptions that
-// EnsureStream keeps for SubscribeDurable.
 type consumerSettings struct {
 	AckWait    time.Duration
 	MaxDeliver int
@@ -80,6 +80,14 @@ func (options JetStreamOptions) streamConfig() jetstream.StreamConfig {
 	return config
 }
 
+func (options JetStreamOptions) dlqStreamConfig() jetstream.StreamConfig {
+	config := options.streamConfig()
+	config.Name = options.StreamName + "_DLQ"
+	config.Subjects = []string{options.DLQSubject}
+	config.MaxAge = defaultDLQMaxAge
+	return config
+}
+
 func (settings consumerSettings) withDefaults() consumerSettings {
 	if settings.AckWait == 0 {
 		settings.AckWait = defaultAckWait
@@ -108,6 +116,8 @@ func (n *Nats) loadConsumerDefaults() consumerSettings {
 	return n.consumer.settings.withDefaults()
 }
 
+// EnsureStream creates or updates the stream, and the DLQ stream when
+// DLQSubject is set. Safe to call from several services at startup.
 func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error {
 	if n == nil || n.nc == nil {
 		return ErrEnsureStream(fmt.Errorf("nats connection is not initialized"))
@@ -126,19 +136,35 @@ func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error
 			log.Printf("%s", message)
 		}
 	}
+	if err := ensureStreamConfig(ctx, jetStreamClient, config); err != nil {
+		return err
+	}
+	if options.DLQSubject != "" {
+		if err := ensureStreamConfig(ctx, jetStreamClient, options.dlqStreamConfig()); err != nil {
+			return err
+		}
+	}
+	n.saveConsumerDefaults(consumerSettings{AckWait: options.AckWait, MaxDeliver: options.MaxDeliver})
+	return nil
+}
+
+// The error names the stream so a failing DLQ stream is told apart from the main one.
+func ensureStreamConfig(ctx context.Context, jetStreamClient jetstream.JetStream, config jetstream.StreamConfig) error {
 	if _, err := jetStreamClient.CreateOrUpdateStream(ctx, config); err != nil {
 		if jetStreamMissing(err) {
 			return ErrJetStreamUnavailable(err)
 		}
-		return ErrEnsureStream(err)
+		return ErrEnsureStream(fmt.Errorf("stream %s: %w", config.Name, err))
 	}
-	n.saveConsumerDefaults(consumerSettings{AckWait: options.AckWait, MaxDeliver: options.MaxDeliver})
 	return nil
 }
 
 // PublishDurable publishes message to the stream that captures subject and
 // returns once the stream has stored it. A repeated idempotencyKey within the
 // stream's Duplicates window is stored once. An empty key disables this.
+// Call it only after EnsureStream succeeded: without a stream, a core
+// subscriber on subject receives the message but never acks it, and the call
+// times out with ErrPublishDurable.
 func (n *Nats) PublishDurable(ctx context.Context, subject string, message *broker.Message, idempotencyKey string) error {
 	if n == nil || n.nc == nil {
 		return ErrPublishDurable(fmt.Errorf("nats connection is not initialized"))
@@ -215,9 +241,7 @@ func (settings consumerSettings) consumerConfig(subject, durableName string) jet
 	}
 }
 
-// deliverDurable decodes msg and hands it to handler with its outcome calls.
-// A payload that is not a broker.Message is terminated, because a redelivery
-// would fail the same way.
+// A payload that does not decode is terminated: a redelivery would fail the same way.
 func (n *Nats) deliverDurable(msg jetstream.Msg, handler func(*broker.DurableMessage)) {
 	var message broker.Message
 	if err := json.Unmarshal(msg.Data(), &message); err != nil {

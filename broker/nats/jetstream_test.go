@@ -2,6 +2,7 @@ package nats
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -283,4 +284,72 @@ func TestConsumerDefaultsConcurrentAccess(t *testing.T) {
 		}()
 	}
 	waitGroup.Wait()
+}
+
+func streamExists(t *testing.T, natsHandler *Nats, streamName string) (jetstream.StreamConfig, bool) {
+	t.Helper()
+	jetStreamClient, err := jetstream.New(natsHandler.nc)
+	if err != nil {
+		t.Fatalf("jetstream.New: %v", err)
+	}
+	stream, err := jetStreamClient.Stream(context.Background(), streamName)
+	if err != nil {
+		return jetstream.StreamConfig{}, false
+	}
+	streamInfo, err := stream.Info(context.Background())
+	if err != nil {
+		t.Fatalf("stream info: %v", err)
+	}
+	return streamInfo.Config, true
+}
+
+func TestEnsureStreamCreatesDLQStream(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	options := testStream
+	options.DLQSubject = "test.events.dlq"
+	options.MaxAge = time.Hour
+	if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
+		t.Fatalf("EnsureStream: %v", err)
+	}
+
+	config, ok := streamExists(t, natsHandler, "TEST_EVENTS_DLQ")
+	if !ok {
+		t.Fatal("DLQ stream TEST_EVENTS_DLQ was not created")
+	}
+	if len(config.Subjects) != 1 || config.Subjects[0] != "test.events.dlq" {
+		t.Errorf("DLQ Subjects = %v, want [test.events.dlq]", config.Subjects)
+	}
+	if config.MaxAge != defaultDLQMaxAge {
+		t.Errorf("DLQ MaxAge = %v, want %v whatever the main stream MaxAge", config.MaxAge, defaultDLQMaxAge)
+	}
+	if config.Storage != jetstream.FileStorage || config.Replicas != defaultReplicas {
+		t.Errorf("DLQ Storage %v Replicas %d, want file and %d", config.Storage, config.Replicas, defaultReplicas)
+	}
+	mainConfig, _ := streamExists(t, natsHandler, testStream.StreamName)
+	if mainConfig.MaxAge != time.Hour {
+		t.Errorf("main MaxAge = %v, want 1h", mainConfig.MaxAge)
+	}
+}
+
+func TestEnsureStreamWithoutDLQSubjectCreatesNoDLQStream(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	if err := natsHandler.EnsureStream(context.Background(), testStream); err != nil {
+		t.Fatalf("EnsureStream: %v", err)
+	}
+	if _, ok := streamExists(t, natsHandler, "TEST_EVENTS_DLQ"); ok {
+		t.Error("DLQ stream created although DLQSubject is empty")
+	}
+}
+
+func TestEnsureStreamReportsFailingDLQStream(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	options := testStream
+	options.DLQSubject = testStream.Subjects[0] // already captured by the main stream
+	err := natsHandler.EnsureStream(context.Background(), options)
+	if errors.GetCode(err) != ErrEnsureStreamCode {
+		t.Fatalf("err = %v, want ErrEnsureStream", err)
+	}
+	if !strings.Contains(errors.GetLDescription(err), "TEST_EVENTS_DLQ") {
+		t.Errorf("error %q does not name the DLQ stream", err)
+	}
 }
