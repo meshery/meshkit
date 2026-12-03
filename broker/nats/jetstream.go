@@ -41,13 +41,15 @@ type JetStreamOptions struct {
 type consumerSettings struct {
 	AckWait    time.Duration
 	MaxDeliver int
+	DLQSubject string
 }
 
-// consumerStore guards consumerSettings. Nats holds it by pointer so that
-// DeepCopyInto copies the pointer and never the lock.
+// consumerStore guards the consumer settings of each stream, keyed by stream
+// name. Nats holds it by pointer so that DeepCopyInto copies the pointer and
+// never the lock.
 type consumerStore struct {
 	mu       sync.RWMutex
-	settings consumerSettings
+	settings map[string]consumerSettings
 }
 
 func (options JetStreamOptions) streamConfig() jetstream.StreamConfig {
@@ -98,22 +100,25 @@ func (settings consumerSettings) withDefaults() consumerSettings {
 	return settings
 }
 
-func (n *Nats) saveConsumerDefaults(settings consumerSettings) {
+func (n *Nats) saveConsumerDefaults(streamName string, settings consumerSettings) {
 	if n.consumer == nil {
 		return
 	}
 	n.consumer.mu.Lock()
 	defer n.consumer.mu.Unlock()
-	n.consumer.settings = settings
+	if n.consumer.settings == nil {
+		n.consumer.settings = make(map[string]consumerSettings)
+	}
+	n.consumer.settings[streamName] = settings
 }
 
-func (n *Nats) loadConsumerDefaults() consumerSettings {
+func (n *Nats) loadConsumerDefaults(streamName string) consumerSettings {
 	if n.consumer == nil {
 		return consumerSettings{}.withDefaults()
 	}
 	n.consumer.mu.RLock()
 	defer n.consumer.mu.RUnlock()
-	return n.consumer.settings.withDefaults()
+	return n.consumer.settings[streamName].withDefaults()
 }
 
 // EnsureStream creates or updates the stream, and the DLQ stream when
@@ -144,7 +149,11 @@ func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error
 			return err
 		}
 	}
-	n.saveConsumerDefaults(consumerSettings{AckWait: options.AckWait, MaxDeliver: options.MaxDeliver})
+	n.saveConsumerDefaults(config.Name, consumerSettings{
+		AckWait:    options.AckWait,
+		MaxDeliver: options.MaxDeliver,
+		DLQSubject: options.DLQSubject,
+	})
 	return nil
 }
 
@@ -223,7 +232,7 @@ func (n *Nats) ensureDurableConsumer(ctx context.Context, subject, durableName s
 		}
 		return nil, ErrSubscribeDurable(err)
 	}
-	consumerConfig := n.loadConsumerDefaults().consumerConfig(subject, durableName)
+	consumerConfig := n.loadConsumerDefaults(streamName).consumerConfig(subject, durableName)
 	consumer, err := jetStreamClient.CreateOrUpdateConsumer(ctx, streamName, consumerConfig)
 	if err != nil {
 		return nil, ErrSubscribeDurable(err)

@@ -212,7 +212,7 @@ func TestConsumerDefaultsBeforeEnsureStream(t *testing.T) {
 	want := consumerSettings{AckWait: defaultAckWait, MaxDeliver: defaultMaxDeliver}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := testCase.natsHandler.loadConsumerDefaults(); got != want {
+			if got := testCase.natsHandler.loadConsumerDefaults(testStream.StreamName); got != want {
 				t.Errorf("loadConsumerDefaults = %+v, want %+v", got, want)
 			}
 		})
@@ -224,6 +224,7 @@ func TestEnsureStreamSavesConsumerSettings(t *testing.T) {
 		name       string
 		ackWait    time.Duration
 		maxDeliver int
+		dlqSubject string
 		want       consumerSettings
 	}{
 		{
@@ -236,6 +237,11 @@ func TestEnsureStreamSavesConsumerSettings(t *testing.T) {
 			maxDeliver: 3,
 			want:       consumerSettings{AckWait: 10 * time.Second, MaxDeliver: 3},
 		},
+		{
+			name:       "DLQ subject is kept",
+			dlqSubject: "test.dlq",
+			want:       consumerSettings{AckWait: defaultAckWait, MaxDeliver: defaultMaxDeliver, DLQSubject: "test.dlq"},
+		},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -243,10 +249,11 @@ func TestEnsureStreamSavesConsumerSettings(t *testing.T) {
 			options := testStream
 			options.AckWait = testCase.ackWait
 			options.MaxDeliver = testCase.maxDeliver
+			options.DLQSubject = testCase.dlqSubject
 			if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
 				t.Fatalf("EnsureStream: %v", err)
 			}
-			if got := natsHandler.loadConsumerDefaults(); got != testCase.want {
+			if got := natsHandler.loadConsumerDefaults(testStream.StreamName); got != testCase.want {
 				t.Errorf("loadConsumerDefaults = %+v, want %+v", got, testCase.want)
 			}
 		})
@@ -262,8 +269,30 @@ func TestEnsureStreamFailureDoesNotSaveConsumerSettings(t *testing.T) {
 		t.Fatal("EnsureStream succeeded without JetStream")
 	}
 	want := consumerSettings{AckWait: defaultAckWait, MaxDeliver: defaultMaxDeliver}
-	if got := natsHandler.loadConsumerDefaults(); got != want {
+	if got := natsHandler.loadConsumerDefaults(testStream.StreamName); got != want {
 		t.Errorf("loadConsumerDefaults = %+v, want %+v", got, want)
+	}
+}
+
+func TestEnsureStreamKeepsSettingsPerStream(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	first := testStream
+	first.MaxDeliver = 3
+	first.DLQSubject = "test.dlq"
+	second := JetStreamOptions{StreamName: "OTHER_EVENTS", Subjects: []string{"other.events"}}
+	for _, options := range []JetStreamOptions{first, second} {
+		if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
+			t.Fatalf("EnsureStream %s: %v", options.StreamName, err)
+		}
+	}
+
+	wantFirst := consumerSettings{AckWait: defaultAckWait, MaxDeliver: 3, DLQSubject: "test.dlq"}
+	if got := natsHandler.loadConsumerDefaults(first.StreamName); got != wantFirst {
+		t.Errorf("%s settings = %+v, want %+v", first.StreamName, got, wantFirst)
+	}
+	wantSecond := consumerSettings{AckWait: defaultAckWait, MaxDeliver: defaultMaxDeliver}
+	if got := natsHandler.loadConsumerDefaults(second.StreamName); got != wantSecond {
+		t.Errorf("%s settings = %+v, want %+v", second.StreamName, got, wantSecond)
 	}
 }
 
@@ -276,11 +305,11 @@ func TestConsumerDefaultsConcurrentAccess(t *testing.T) {
 		waitGroup.Add(2)
 		go func() {
 			defer waitGroup.Done()
-			natsHandler.saveConsumerDefaults(consumerSettings{AckWait: time.Duration(worker) * time.Second, MaxDeliver: worker})
+			natsHandler.saveConsumerDefaults(testStream.StreamName, consumerSettings{AckWait: time.Duration(worker) * time.Second, MaxDeliver: worker})
 		}()
 		go func() {
 			defer waitGroup.Done()
-			natsHandler.loadConsumerDefaults()
+			natsHandler.loadConsumerDefaults(testStream.StreamName)
 		}()
 	}
 	waitGroup.Wait()

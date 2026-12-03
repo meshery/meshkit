@@ -185,6 +185,21 @@ func TestSubscribeDurableUsesSavedConsumerSettings(t *testing.T) {
 	}
 }
 
+func TestSubscribeDurableIgnoresSettingsOfOtherStreams(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	ensureTestStream(t, natsHandler, 7*time.Second, 3)
+	otherStream := JetStreamOptions{StreamName: "OTHER_EVENTS", Subjects: []string{"other.events"}}
+	if err := natsHandler.EnsureStream(context.Background(), otherStream); err != nil {
+		t.Fatalf("EnsureStream %s: %v", otherStream.StreamName, err)
+	}
+	subscribeToChannel(t, natsHandler, ack(t))
+
+	config := testConsumerInfo(t, natsHandler).Config
+	if config.AckWait != 7*time.Second || config.MaxDeliver != 3 {
+		t.Errorf("AckWait %v MaxDeliver %d, want 7s 3", config.AckWait, config.MaxDeliver)
+	}
+}
+
 func TestSubscribeDurableNakRedelivers(t *testing.T) {
 	natsHandler := newTestHandler(t, true)
 	ensureTestStream(t, natsHandler, 0, 0)
