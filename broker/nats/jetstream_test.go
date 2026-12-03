@@ -1,7 +1,10 @@
 package nats
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -65,6 +68,36 @@ func TestEnsureStreamCapsDuplicatesAtMaxAge(t *testing.T) {
 			}
 			if got := stream.CachedInfo().Config.Duplicates; got != 30*time.Second {
 				t.Fatalf("Duplicates = %v, want 30s", got)
+			}
+		})
+	}
+}
+
+func TestEnsureStreamWarnsWhenDuplicatesIsCapped(t *testing.T) {
+	testCases := []struct {
+		name       string
+		duplicates time.Duration
+		wantWarn   bool
+	}{
+		{name: "window above MaxAge", duplicates: 2 * time.Minute, wantWarn: true},
+		{name: "window within MaxAge", duplicates: 10 * time.Second, wantWarn: false},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			natsHandler := newTestHandler(t, true)
+			natsHandler.log = nil // route the warning to the standard logger captured below
+			var output bytes.Buffer
+			log.SetOutput(&output)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			options := testStream
+			options.MaxAge = 30 * time.Second
+			options.Duplicates = testCase.duplicates
+			if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
+				t.Fatalf("EnsureStream: %v", err)
+			}
+			if warned := strings.Contains(output.String(), "Duplicates"); warned != testCase.wantWarn {
+				t.Errorf("warned = %v, want %v (log: %q)", warned, testCase.wantWarn, output.String())
 			}
 		})
 	}

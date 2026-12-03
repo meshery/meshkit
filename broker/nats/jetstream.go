@@ -121,6 +121,14 @@ func (n *Nats) loadConsumerDefaults(streamName string) consumerSettings {
 	return n.consumer.settings[streamName].withDefaults()
 }
 
+func (options JetStreamOptions) consumerSettings() consumerSettings {
+	return consumerSettings{
+		AckWait:    options.AckWait,
+		MaxDeliver: options.MaxDeliver,
+		DLQSubject: options.DLQSubject,
+	}
+}
+
 // EnsureStream creates or updates the stream, and the DLQ stream when
 // DLQSubject is set. Safe to call from several services at startup.
 func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error {
@@ -132,15 +140,7 @@ func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error
 		return ErrEnsureStream(err)
 	}
 	config := options.streamConfig()
-	if options.Duplicates > config.Duplicates {
-		message := fmt.Sprintf("JetStream stream %s: Duplicates %v is longer than MaxAge %v, using %v",
-			config.Name, options.Duplicates, config.MaxAge, config.Duplicates)
-		if n.log != nil {
-			n.log.Warnf("%s", message)
-		} else {
-			log.Printf("%s", message)
-		}
-	}
+	n.warnIfDuplicatesCapped(options, config)
 	if err := ensureStreamConfig(ctx, jetStreamClient, config); err != nil {
 		return err
 	}
@@ -149,12 +149,24 @@ func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error
 			return err
 		}
 	}
-	n.saveConsumerDefaults(config.Name, consumerSettings{
-		AckWait:    options.AckWait,
-		MaxDeliver: options.MaxDeliver,
-		DLQSubject: options.DLQSubject,
-	})
+	n.saveConsumerDefaults(config.Name, options.consumerSettings())
 	return nil
+}
+
+func (n *Nats) logWarnf(format string, args ...interface{}) {
+	if n.log != nil {
+		n.log.Warnf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
+}
+
+func (n *Nats) warnIfDuplicatesCapped(options JetStreamOptions, config jetstream.StreamConfig) {
+	if options.Duplicates <= config.Duplicates {
+		return
+	}
+	n.logWarnf("JetStream stream %s: Duplicates %v is longer than MaxAge %v, using %v",
+		config.Name, options.Duplicates, config.MaxAge, config.Duplicates)
 }
 
 // The error names the stream so a failing DLQ stream is told apart from the main one.
