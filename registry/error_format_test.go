@@ -3,8 +3,9 @@ package registry
 import (
 	stderrors "errors"
 	"regexp"
-	"strings"
 	"testing"
+
+	meshkiterrors "github.com/meshery/meshkit/errors"
 )
 
 // formatVerb matches a leftover printf-style verb (e.g. %s, %d, %v) that was
@@ -16,14 +17,12 @@ var formatVerb = regexp.MustCompile(`%[sdvqtf]`)
 // meshkit's errors.New joins each []string with strings.Join and never calls
 // fmt.Sprintf, so such verbs reach the user verbatim instead of the names.
 func TestErrGenerateComponentInterpolatesNames(t *testing.T) {
-	got := ErrGenerateComponent(stderrors.New("boom"), "myModel", "myComp").Error()
+	err := ErrGenerateComponent(stderrors.New("boom"), "myModel", "myComp")
 
-	if formatVerb.MatchString(got) {
+	if got := err.Error(); formatVerb.MatchString(got) {
 		t.Errorf("rendered error contains a literal format verb: %q", got)
 	}
-	for _, want := range []string{"myModel", "myComp"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("rendered error %q does not contain %q", got, want)
-		}
+	if got, want := meshkiterrors.GetSDescription(err), "error generating comp myComp of model myModel"; got != want {
+		t.Errorf("short description = %q, want %q", got, want)
 	}
 }
