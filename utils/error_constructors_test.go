@@ -90,6 +90,7 @@ func TestErrorConstructorsInterpolateArgs(t *testing.T) {
 		{"unmarshal type", ErrUnmarshalType(testErr, "myField"), "myField"},
 		{"get bool", ErrGetBool("myKey", testErr), "myKey"},
 		{"marshal", ErrMarshal(testErr), ""},
+		{"invalid construct schema version", ErrInvalidConstructSchemaVersion("design", "v0", "v1beta1"), "should be 'v1beta1'"},
 	}
 
 	for _, tc := range testCases {

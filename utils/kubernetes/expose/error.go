@@ -1,6 +1,8 @@
 package expose
 
 import (
+	"fmt"
+
 	"github.com/meshery/meshkit/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -167,7 +169,7 @@ func ErrTraverser(err error) error {
 // ErrResourceCannotBeExposed is the error if the given resource cannot be exposed
 func ErrResourceCannotBeExposed(err error, resourceKind string) error {
 	return errors.New(ErrResourceCannotBeExposedCode,
-		errors.Alert, []string{"resource type %s cannot be exposed: ", resourceKind}, []string{err.Error()}, []string{}, []string{})
+		errors.Alert, []string{fmt.Sprintf("resource type %s cannot be exposed", resourceKind)}, []string{err.Error()}, []string{}, []string{})
 }
 
 // ErrSelectorBasedMap is the error when the given resource's selectors can't
