@@ -103,8 +103,8 @@ func fileInterceptor(br *bufio.Writer) walker.FileInterceptor {
 	}
 }
 
-// When passing a directory to extract charts and the format introspector is provided as file/dir interceptor i.e. ConvertToK8sManifest ensure the Recurese is off. It is required othweise we will process the dir as well as process the file in that dir separately.
-// Add more calrifying commment and entry inside docs.
+// When passing a directory to extract charts and the format introspector is provided as file/dir interceptor i.e. ConvertToK8sManifest ensure Recurse is off. It is required otherwise we will process the dir as well as process the file in that dir separately.
+// Add more clarifying comment and entry inside docs.
 func dirInterceptor(br *bufio.Writer) walker.DirInterceptor {
 	return func(d walker.Directory) error {
 		err := helm.ConvertToK8sManifest(d.Path, "", br)

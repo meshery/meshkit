@@ -27,7 +27,7 @@ var (
 	compBatchSize  = 100
 	modelBatchSize = 100
 
-	// refers to all cells in the fourth row (explain how is table clulte in ghsset and henc this rang is valid and will not reuire udpate or when it hould require update)
+	// refers to all cells in the fourth row
 	ComponentsSheetAppendRange = "Components!A4"
 	ModelsSheetAppendRange     = "Models!A4"
 )
@@ -293,8 +293,8 @@ func marshalStructToCSValues[K any](data []*K) ([][]interface{}, error) {
 
 	results := make([][]interface{}, 0)
 
-	// The ouput is [ [col-names...] [row1][row2]]
-	// delete the first entry i.e. [col-names..], as it contains the column names and is not required as we are concerened only with rows
+	// The output is [ [col-names...] [row1][row2]]
+	// delete the first entry i.e. [col-names..], as it contains the column names and is not required as we are concerned only with rows
 	if len(decodedCSV) > 0 {
 		for idx, val := range decodedCSV {
 			if idx == 0 {

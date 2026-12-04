@@ -15,7 +15,7 @@ func (d dottedStrings) Less(i, j int) bool {
 	sjarr := strings.Split(sj, ".")
 	diff := len(siarr) - len(sjarr)
 
-	//Making boths strings the same length
+	//Making both strings the same length
 	if diff > 0 {
 		for diff != 0 {
 			sjarr = append(sjarr, "3")

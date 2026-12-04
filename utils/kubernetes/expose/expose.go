@@ -146,7 +146,7 @@ func Expose(
 			return nil, ErrProtocolBasedMap(err)
 		}
 
-		// labelsMap stores the lables for the current object
+		// labelsMap stores the labels for the current object
 		labelsMap, err := meta.NewAccessor().Labels(info)
 		if err != nil {
 			return nil, ErrLabelBasedMap(err)
