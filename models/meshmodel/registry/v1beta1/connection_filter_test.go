@@ -18,12 +18,16 @@ func TestConnectionFilter_Get_FiltersByType(t *testing.T) {
 		t.Fatalf("automigrate: %v", err)
 	}
 
-	for _, d := range []struct{ kind, connType, subType string }{
-		{"kubernetes", "platform", "orchestration"},
-		{"prometheus", "telemetry", "metrics"},
+	platformID := uuid.Must(uuid.NewV4())
+	for _, d := range []struct {
+		id                      uuid.UUID
+		kind, connType, subType string
+	}{
+		{platformID, "kubernetes", "platform", "orchestration"},
+		{uuid.Must(uuid.NewV4()), "prometheus", "telemetry", "metrics"},
 	} {
 		def := connectionv1beta3.ConnectionDefinition{
-			ID:             uuid.Must(uuid.NewV4()),
+			ID:             d.id,
 			Name:           d.kind,
 			Kind:           d.kind,
 			ConnectionType: d.connType,
@@ -42,5 +46,12 @@ func TestConnectionFilter_Get_FiltersByType(t *testing.T) {
 	}
 	if count != 1 || len(defs) != 1 {
 		t.Fatalf("filter by type platform: count=%d len=%d, want 1 and 1", count, len(defs))
+	}
+	got, ok := defs[0].(*connectionv1beta3.ConnectionDefinition)
+	if !ok {
+		t.Fatalf("filter by type platform returned %T, want *ConnectionDefinition", defs[0])
+	}
+	if got.ID != platformID || got.ConnectionType != "platform" {
+		t.Fatalf("filter by type platform returned %s (%q), want the platform definition %s", got.ID, got.ConnectionType, platformID)
 	}
 }
