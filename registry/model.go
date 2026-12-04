@@ -644,7 +644,7 @@ func GenerateComponentsFromPkg(pkg models.Package, compDirPath string, defVersio
 		comp.Model = &modelDef
 
 		AssignDefaultsForCompDefs(&comp, &modelDef)
-		alreadyExists, err := comp.WriteComponentDefinition(compDirPath, "json")
+		alreadyExists, err := writeComponentDefinition(comp, compDirPath, "json")
 		if err != nil {
 			return 0, 0, err
 		}
@@ -994,7 +994,7 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 					comp.Model = modelDef
 
 					AssignDefaultsForCompDefs(&comp, modelDef)
-					compAlreadyExist, writeErr := comp.WriteComponentDefinition(compDirPath, "json")
+					compAlreadyExist, writeErr := writeComponentDefinition(comp, compDirPath, "json")
 					if compAlreadyExist {
 						lengthOfComps--
 					}
@@ -1146,7 +1146,7 @@ func GenerateDefsForCoreRegistrant(model ModelCSV, ComponentCSVHelper *Component
 				}
 				componentDef.Status = &_status
 				componentDef.Model = modelDef
-				alreadyExists, err = componentDef.WriteComponentDefinition(compDirPath, "json")
+				alreadyExists, err = writeComponentDefinition(componentDef, compDirPath, "json")
 				if err != nil {
 					err = ErrGenerateComponent(err, comp.Model, componentDef.DisplayName)
 					if LogError != nil {
