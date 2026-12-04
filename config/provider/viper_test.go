@@ -25,6 +25,7 @@ func newTestViper(t *testing.T, content string) *Viper {
 }
 
 func TestViper_SetAndGetKey(t *testing.T) {
+	t.Setenv("NAME", "")
 	v := newTestViper(t, "name: meshery\n")
 	if got := v.GetKey("name"); got != "meshery" {
 		t.Errorf("expected meshery, got %q", got)
@@ -39,6 +40,7 @@ func TestViper_SetAndGetKey(t *testing.T) {
 // provider returns "" for a key that is not set. The Viper provider must do the
 // same instead of panicking on the missing (nil) value.
 func TestViper_GetKey_Missing(t *testing.T) {
+	t.Setenv("MISSING", "")
 	v := newTestViper(t, "name: meshery\n")
 
 	defer func() {
@@ -54,6 +56,8 @@ func TestViper_GetKey_Missing(t *testing.T) {
 // A config file can hold numbers and booleans. Asking for one as a string must
 // give its text, not panic on the type assertion.
 func TestViper_GetKey_NonStringValue(t *testing.T) {
+	t.Setenv("PORT", "")
+	t.Setenv("DEBUG", "")
 	v := newTestViper(t, "port: 8080\ndebug: true\n")
 
 	defer func() {
