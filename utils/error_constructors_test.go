@@ -4,10 +4,16 @@ import (
 	stderrors "errors"
 	"math"
 	"reflect"
+	"regexp"
+	"strings"
 	"testing"
 
 	meshkiterrors "github.com/meshery/meshkit/errors"
 )
+
+// formatVerb matches a leftover printf-style verb (e.g. %s, %d, %v) that was
+// never passed through fmt.Sprintf and would be rendered to the user literally.
+var formatVerb = regexp.MustCompile(`%[sdvqtf]`)
 
 func TestErrorConstructorsExposeExpectedCodes(t *testing.T) {
 	testErr := stderrors.New("boom")
@@ -64,6 +70,36 @@ func TestErrorConstructorsExposeExpectedCodes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := meshkiterrors.GetCode(tc.err); got != tc.code {
 				t.Fatalf("expected error code %q, got %q", tc.code, got)
+			}
+		})
+	}
+}
+
+// TestErrorConstructorsInterpolateArgs guards against short descriptions that
+// carry a printf verb (e.g. "key: %s") without routing it through fmt.Sprintf.
+// meshkit's errors.New joins each []string with strings.Join and never calls
+// fmt.Sprintf, so such a verb reaches the user verbatim instead of the value.
+func TestErrorConstructorsInterpolateArgs(t *testing.T) {
+	testErr := stderrors.New("boom")
+
+	testCases := []struct {
+		name        string
+		err         error
+		mustContain string
+	}{
+		{"unmarshal type", ErrUnmarshalType(testErr, "myField"), "myField"},
+		{"get bool", ErrGetBool("myKey", testErr), "myKey"},
+		{"marshal", ErrMarshal(testErr), ""},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.err.Error()
+			if formatVerb.MatchString(got) {
+				t.Errorf("rendered error contains a literal format verb: %q", got)
+			}
+			if tc.mustContain != "" && !strings.Contains(got, tc.mustContain) {
+				t.Errorf("rendered error %q does not contain interpolated value %q", got, tc.mustContain)
 			}
 		})
 	}
