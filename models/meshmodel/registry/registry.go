@@ -15,6 +15,7 @@ import (
 	"github.com/meshery/schemas/models/v1beta1/category"
 	connectionv1beta1 "github.com/meshery/schemas/models/v1beta1/connection"
 	"github.com/meshery/schemas/models/v1beta1/model"
+	modelv1beta2 "github.com/meshery/schemas/models/v1beta2/model"
 	"github.com/meshery/schemas/models/v1beta3/component"
 	connectionv1beta3 "github.com/meshery/schemas/models/v1beta3/connection"
 	"golang.org/x/text/cases"
@@ -207,6 +208,37 @@ func RegistrantHostToV1beta3(c connectionv1beta1.Connection) connectionv1beta3.C
 		Status:         connectionv1beta3.ConnectionStatus(c.Status),
 		Owner:          c.UserID,
 		SchemaVersion:  c.SchemaVersion,
+	}
+}
+
+// ModelDefinitionToV1beta2 adapts the v1beta1 model persisted in the
+// `model_dbs` table (and decoded from model packages) to the v1beta2 model
+// that v1beta3 ComponentDefinition.Model now embeds. Apart from the camelCase
+// wire format, the two structs differ only in Registrant, which is adapted
+// with RegistrantHostToV1beta3; every other field carries over as is. Metadata
+// is converted in place, so the returned model shares it with m.
+func ModelDefinitionToV1beta2(m model.ModelDefinition) *modelv1beta2.ModelDefinition {
+	return &modelv1beta2.ModelDefinition{
+		ID:                 m.ID,
+		SchemaVersion:      m.SchemaVersion,
+		Version:            m.Version,
+		Name:               m.Name,
+		DisplayName:        m.DisplayName,
+		Description:        m.Description,
+		Status:             modelv1beta2.ModelDefinitionStatus(m.Status),
+		CategoryId:         m.CategoryId,
+		Registrant:         RegistrantHostToV1beta3(m.Registrant),
+		RegistrantId:       m.RegistrantId,
+		Category:           m.Category,
+		SubCategory:        m.SubCategory,
+		Metadata:           (*modelv1beta2.ModelDefinition_Metadata)(m.Metadata),
+		Model:              modelv1beta2.Model(m.Model),
+		ComponentsCount:    m.ComponentsCount,
+		RelationshipsCount: m.RelationshipsCount,
+		CreatedAt:          m.CreatedAt,
+		UpdatedAt:          m.UpdatedAt,
+		Components:         m.Components,
+		Relationships:      m.Relationships,
 	}
 }
 
