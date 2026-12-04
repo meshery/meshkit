@@ -85,16 +85,22 @@ func TestErrorConstructorsInterpolateArgs(t *testing.T) {
 	testCases := []struct {
 		name        string
 		err         error
+		wantSDesc   string
 		mustContain string
 	}{
-		{"unmarshal type", ErrUnmarshalType(testErr, "myField"), "myField"},
-		{"get bool", ErrGetBool("myKey", testErr), "myKey"},
-		{"marshal", ErrMarshal(testErr), ""},
-		{"invalid construct schema version", ErrInvalidConstructSchemaVersion("design", "v0", "v1beta1"), "should be 'v1beta1'"},
+		{"unmarshal type", ErrUnmarshalType(testErr, "myField"), "Unmarshal type error at key: myField", "myField"},
+		{"get bool", ErrGetBool("myKey", testErr), "Error while getting Boolean value for key: myKey", "myKey"},
+		{"marshal", ErrMarshal(testErr), "Marshal error", ""},
+		{"invalid construct schema version", ErrInvalidConstructSchemaVersion("design", "v0", "v1beta1"), "Invalid schema version v0", "should be 'v1beta1'"},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			// Exact short-description assertion: catches a stray join
+			// separator or a lost label, which the looser checks below miss.
+			if got := meshkiterrors.GetSDescription(tc.err); got != tc.wantSDesc {
+				t.Errorf("short description = %q, want %q", got, tc.wantSDesc)
+			}
 			got := tc.err.Error()
 			if formatVerb.MatchString(got) {
 				t.Errorf("rendered error contains a literal format verb: %q", got)

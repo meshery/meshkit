@@ -130,7 +130,7 @@ func ErrUnmarshalSyntax(err error, offset int64) error {
 }
 
 func ErrUnmarshalType(err error, value string) error {
-	return errors.New(ErrUnmarshalTypeCode, errors.Alert, []string{"Unmarshal type error at key: ", value}, []string{err.Error()}, []string{"Invalid object format"}, []string{"Make sure to input a valid JSON object"})
+	return errors.New(ErrUnmarshalTypeCode, errors.Alert, []string{"Unmarshal type error at key: " + value}, []string{err.Error()}, []string{"Invalid object format"}, []string{"Make sure to input a valid JSON object"})
 }
 
 func ErrUnmarshalUnsupportedType(err error, typ reflect.Type) error {
@@ -146,7 +146,7 @@ func ErrMarshal(err error) error {
 }
 
 func ErrGetBool(key string, err error) error {
-	return errors.New(ErrGetBoolCode, errors.Alert, []string{"Error while getting Boolean value for key: ", key}, []string{err.Error()}, []string{"Not a valid boolean"}, []string{"Make sure it is a boolean"})
+	return errors.New(ErrGetBoolCode, errors.Alert, []string{"Error while getting Boolean value for key: " + key}, []string{err.Error()}, []string{"Not a valid boolean"}, []string{"Make sure it is a boolean"})
 }
 
 func ErrRemoteFileNotFound(url string) error {
