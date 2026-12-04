@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -330,6 +332,10 @@ func GetCsv(csvDirectory string) (string, string, string, error) {
 			} else if utils.FindIndexInSlice("component", headers) != -1 || utils.FindIndexInSlice("component", secondRow) != -1 {
 				componentCSVFilePath = filePath
 			} else if utils.FindIndexInSlice("kind", headers) != -1 || utils.FindIndexInSlice("kind", secondRow) != -1 { // Check if the file matches the relationshipCSV structure
+				// A header-only relationships file is classified by its
+				// headers and returns its local path: an empty path would
+				// make NewRelationshipCSVHelper download the remote sheet,
+				// while the local file parses to zero relationships.
 				relationshipCSVFilePath = filePath
 			}
 
@@ -358,6 +364,12 @@ func getCSVHeader(filePath string) (headers, secondRow []string, err error) {
 
 	secondRow, err = reader.Read()
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			// A header-only file (for example an exported Relationships
+			// sheet with no relationships yet) has no second row. Classify
+			// it by its headers instead of failing the whole directory.
+			return headers, nil, nil
+		}
 		err = csvUtils.ErrReadCSVRow(err, "second row")
 		return headers, secondRow, err
 	}
