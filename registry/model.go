@@ -788,7 +788,7 @@ func logModelGenerationSummary(modelToCompGenerateTracker *store.GenerticThreadS
 
 // Steps Involved:
 
-//  1. Sheet Parsing: Parse the three sheets and prepare their respective csvHelper instances.
+//  1. Sheet Parsing: Parse the models and components, and parse relationships when a source is available.
 //  2. Registrant-Based Processing:
 //     2.1 Meshery: Use the Meshery components sheet as the source.
 //     2.2 GitHub/ArtifactHub: Perform additional steps, such as determining the registrant type via the URL and generating a package. This package serves as the basis for component generation (refer to the MeshKit function for details).
@@ -810,7 +810,6 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 	url := GoogleSpreadSheetURL + spreadsheeetID
 	totalAvailableModels := 0
 	spreadsheeetChan := make(chan SpreadsheetData)
-	relationshipUpdateChan := make(chan RelationshipCSV)
 
 	// Set default timeout if not specified
 	if opts.ModelTimeout == 0 {
@@ -844,9 +843,12 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 	if err != nil {
 		return err
 	}
-	relationshipCSVHelper, err := parseRelationshipSheet(url, modelName, relationshipSheetID, relationshipCSVFilePath)
-	if err != nil {
-		return err
+	var relationshipCSVHelper *RelationshipCSVHelper
+	if relationshipCSVFilePath != "" || spreadsheeetID != "" {
+		relationshipCSVHelper, err = parseRelationshipSheet(url, modelName, relationshipSheetID, relationshipCSVFilePath)
+		if err != nil {
+			return err
+		}
 	}
 	var wgForSpreadsheetUpdate sync.WaitGroup
 	wgForSpreadsheetUpdate.Add(1)
@@ -854,16 +856,6 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 	go func() {
 		ProcessModelToComponentsMap(componentCSVHelper.Components)
 		VerifyandUpdateSpreadsheet(spreadsheeetCred, &wgForSpreadsheetUpdate, srv, spreadsheeetChan, spreadsheeetID, modelCSVFilePath, componentCSVFilePath)
-	}()
-
-	var wgForRelationshipUpdates sync.WaitGroup
-	wgForRelationshipUpdates.Add(1)
-	go func() {
-		defer wgForRelationshipUpdates.Done()
-		for updatedRelationship := range relationshipUpdateChan {
-			// Collect the updated relationships
-			relationshipCSVHelper.UpdatedRelationships = append(relationshipCSVHelper.UpdatedRelationships, updatedRelationship)
-		}
 	}()
 
 	// Pre-count models to be processed for progress tracking
@@ -1071,12 +1063,24 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 
 	wg.Wait()
 	close(spreadsheeetChan)
-	ProcessRelationships(relationshipCSVHelper, relationshipUpdateChan, path)
-	close(relationshipUpdateChan)
-	wgForRelationshipUpdates.Wait()
-	err = relationshipCSVHelper.UpdateRelationshipSheet(srv, spreadsheeetCred, spreadsheeetID, relationshipCSVFilePath)
-	if err == nil {
-		Log.Info("Updated relationship to sheet.")
+	if relationshipCSVHelper != nil {
+		relationshipUpdateChan := make(chan RelationshipCSV)
+		var wgForRelationshipUpdates sync.WaitGroup
+		wgForRelationshipUpdates.Add(1)
+		go func() {
+			defer wgForRelationshipUpdates.Done()
+			for updatedRelationship := range relationshipUpdateChan {
+				relationshipCSVHelper.UpdatedRelationships = append(relationshipCSVHelper.UpdatedRelationships, updatedRelationship)
+			}
+		}()
+
+		ProcessRelationships(relationshipCSVHelper, relationshipUpdateChan, path)
+		close(relationshipUpdateChan)
+		wgForRelationshipUpdates.Wait()
+		err = relationshipCSVHelper.UpdateRelationshipSheet(srv, spreadsheeetCred, spreadsheeetID, relationshipCSVFilePath)
+		if err == nil {
+			Log.Info("Updated relationship to sheet.")
+		}
 	}
 	wgForSpreadsheetUpdate.Wait()
 	return nil
