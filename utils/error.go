@@ -66,7 +66,7 @@ func ErrInvalidConstructSchemaVersion(contruct string, version string, supported
 		[]string{"Invalid schema version " + version},
 		[]string{"The `schemaVersion` key is either empty or has an incorrect value."},
 		[]string{fmt.Sprintf("The schema is not of type '%s'", contruct)},
-		[]string{"Verify that `schemaVersion` key should be '%s'", supportedVersion},
+		[]string{fmt.Sprintf("Verify that `schemaVersion` key should be '%s'", supportedVersion)},
 	)
 }
 
