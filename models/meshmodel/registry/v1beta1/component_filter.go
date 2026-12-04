@@ -149,13 +149,12 @@ func (componentFilter *ComponentFilter) Get(db *database.Handler) ([]entity.Enti
 			cm.ComponentDefinitionDB.Component.Schema = ""
 		}
 
-		reg := cm.ConnectionDB
 		cd := cm.ComponentDefinitionDB
-		cd.Model = &cm.ModelDB
-		if cd.Model != nil {
-			cd.Model.Category = cm.CategoryDB
-			cd.Model.Registrant = reg
-		}
+		m := cm.ModelDB
+		m.Category = cm.CategoryDB
+		m.Registrant = cm.ConnectionDB
+		// Models are stored as v1beta1; the component embeds a v1beta2 model.
+		cd.Model = registry.ModelDefinitionToV1beta2(m)
 		defs = append(defs, &cd)
 	}
 
