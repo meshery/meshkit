@@ -435,8 +435,8 @@ github.com/mattn/go-sqlite3 v1.14.32 h1:JD12Ag3oLy1zQA+BNn74xRgaBbdhbNIDYvQUEuuE
 github.com/mattn/go-sqlite3 v1.14.32/go.mod h1:Uh1q+B4BYcTPb+yiD3kU8Ct7aC0hY9fxUwlHK0RXw+Y=
 github.com/meshery/meshery-operator v0.8.11 h1:eDo2Sw0jjVrXsvvhF8LenADM58pK+7Z68ROPVIejTPc=
 github.com/meshery/meshery-operator v0.8.11/go.mod h1:hQEtFKKa5Fr/Mskk6bV5ip3bQ0+3F0u1voYS3XisBp4=
-github.com/meshery/schemas v1.3.120 h1:aDXpbtUJrQhbV9msNUQLjFv6nAM8Nh594YuC6EOZ7fg=
-github.com/meshery/schemas v1.3.120/go.mod h1:/3hxOIjaQkuL7P2Ai6pUEqocD9ZFmyVecd/lCwQzL/I=
+github.com/meshery/schemas v1.3.140 h1:Of6MJKaEERj+DqUz1mJEo/g7DzvMTGvmNi/1G4ObxsQ=
+github.com/meshery/schemas v1.3.140/go.mod h1:/3hxOIjaQkuL7P2Ai6pUEqocD9ZFmyVecd/lCwQzL/I=
 github.com/miekg/dns v1.1.57 h1:Jzi7ApEIzwEPLHWRcafCN9LZSBbqQpxjt/wpgvg7wcM=
 github.com/miekg/dns v1.1.57/go.mod h1:uqRjCRUuEAA6qsOiJvDd+CFo/vW+y5WR6SNmHE55hZk=
 github.com/minio/highwayhash v1.0.4-0.20251030100505-070ab1a87a76 h1:KGuD/pM2JpL9FAYvBrnBBeENKZNh6eNtjqytV6TYjnk=
