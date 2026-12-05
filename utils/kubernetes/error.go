@@ -141,8 +141,8 @@ func ErrNewDynClient(err error) error {
 func ErrNewDiscovery(err error) error {
 	short := []string{"Error creating discovery client"}
 	long := []string{err.Error()}
-	probable := []string{"Discovery resource is invalid or doesnt exist"}
-	remedy := []string{"Makes sure the you input valid resource for discovery"}
+	probable := []string{"Discovery resource is invalid or does not exist"}
+	remedy := []string{"Make sure you input a valid resource for discovery"}
 
 	if utils.IsErrKubeStatusErr(err) {
 		statusErr := err.(*kubeerror.StatusError)
@@ -160,8 +160,8 @@ func ErrNewDiscovery(err error) error {
 func ErrNewInformer(err error) error {
 	short := []string{"Error creating informer client"}
 	long := []string{err.Error()}
-	probable := []string{"Informer is invalid or doesnt exist"}
-	remedy := []string{"Makes sure the you input valid resource for the informer"}
+	probable := []string{"Informer is invalid or does not exist"}
+	remedy := []string{"Make sure you input a valid resource for the informer"}
 
 	if utils.IsErrKubeStatusErr(err) {
 		statusErr := err.(*kubeerror.StatusError)
@@ -238,7 +238,7 @@ func ErrRestConfigFromKubeConfig(err error) error {
 	return errors.New(ErrRestConfigFromKubeConfigCode,
 		errors.Alert,
 		[]string{"Failed to create REST config from kubeconfig."},
-		[]string{fmt.Sprintf("Error occured while creating REST config from kubeconfig: %s", err.Error())},
+		[]string{fmt.Sprintf("Error occurred while creating REST config from kubeconfig: %s", err.Error())},
 		[]string{
 			"The provided kubeconfig data might be invalid or corrupted.",
 			"The kubeconfig might be incomplete or missing required fields."},

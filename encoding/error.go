@@ -31,7 +31,7 @@ func ErrUnmarshalInvalid(err error, typ reflect.Type) error {
 }
 
 func ErrUnmarshalSyntax(err error, offset int64) error {
-	return errors.New(ErrUnmarshalSyntaxCode, errors.Alert, []string{"Unmarshal syntax error at offest: ", strconv.Itoa(int(offset))}, []string{err.Error()}, []string{"Invalid object format"}, []string{"Make sure to input a valid JSON object"})
+	return errors.New(ErrUnmarshalSyntaxCode, errors.Alert, []string{"Unmarshal syntax error at offset: ", strconv.Itoa(int(offset))}, []string{err.Error()}, []string{"Invalid object format"}, []string{"Make sure to input a valid JSON object"})
 }
 
 func ErrUnmarshalType(err error, value string) error {
