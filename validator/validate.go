@@ -122,14 +122,21 @@ func Validate(schema cue.Value, resourceValue interface{}) error {
 }
 
 func convertCueErrorsToStrings(errs []cueerrors.Error) []string {
+	// De-duplicate on the rendered message string: identical messages collapse
+	// to a single entry, while distinct errors (even at the same source
+	// position) are preserved and the original order is kept. CUE's list-level
+	// cueerrors.Sanitize is intentionally avoided here: its removeMultiples step
+	// keeps only the first error per position and can drop distinct messages at
+	// the same position (see #1199).
+	seen := make(map[string]struct{}, len(errs))
 	var res []string
 	for _, err := range errs {
-
-		_ = cueerrors.Sanitize(err)
-	}
-	for _, err2 := range errs {
-
-		res = append(res, err2.Error())
+		msg := err.Error()
+		if _, ok := seen[msg]; ok {
+			continue
+		}
+		seen[msg] = struct{}{}
+		res = append(res, msg)
 	}
 	return res
 }
