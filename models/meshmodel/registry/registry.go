@@ -19,8 +19,22 @@ import (
 	connectionv1beta3 "github.com/meshery/schemas/models/v1beta3/connection"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
-	"gorm.io/gorm/clause"
 )
+
+// registrantOrderColumns lists the connections columns callers may order
+// registrants by, keyed by the accepted order value. The query aliases the
+// connections table as "c", so columns are emitted against that alias.
+// Anything else falls back to the default kind ordering.
+var registrantOrderColumns = map[string]string{
+	"kind":       "kind",
+	"name":       "name",
+	"type":       "type",
+	"sub_type":   "sub_type",
+	"status":     "status",
+	"created_at": "created_at",
+	"updated_at": "updated_at",
+	"id":         "id",
+}
 
 // MeshModelRegistrantData struct defines the body of the POST request that is sent to the capability
 // registry (Meshery)
@@ -248,12 +262,8 @@ func (rm *RegistryManager) GetRegistrants(f *models.HostFilter) ([]models.MeshMo
 		query = query.Where("kind LIKE ?", "%"+f.DisplayName+"%")
 	}
 
-	if f.OrderOn != "" {
-		if f.Sort == "desc" {
-			query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: f.OrderOn}, Desc: true})
-		} else {
-			query = query.Order(f.OrderOn)
-		}
+	if orderColumn, ok := ResolveOrderColumn(f.OrderOn, f.Sort, "c", registrantOrderColumns); ok {
+		query = query.Order(orderColumn)
 	} else {
 		query = query.Order("kind")
 	}

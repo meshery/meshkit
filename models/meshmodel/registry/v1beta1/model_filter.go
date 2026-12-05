@@ -7,9 +7,20 @@ import (
 	"github.com/meshery/schemas/models/v1alpha3/relationship"
 	"github.com/meshery/schemas/models/v1beta1/model"
 	"github.com/meshery/schemas/models/v1beta3/component"
-
-	"gorm.io/gorm/clause"
 )
+
+// modelOrderColumns lists the model_dbs columns callers may order models by,
+// keyed by the accepted order value. Anything else falls back to the default
+// display_name ordering.
+var modelOrderColumns = map[string]string{
+	"display_name": "display_name",
+	"name":         "name",
+	"created_at":   "created_at",
+	"updated_at":   "updated_at",
+	"version":      "version",
+	"id":           "id",
+	"status":       "status",
+}
 
 type ModelFilter struct {
 	Id          string
@@ -140,12 +151,8 @@ func (mf *ModelFilter) Get(db *database.Handler) ([]entity.Entity, int64, int, e
 	if mf.Id != "" {
 		finder = finder.Where("model_dbs.id = ?", mf.Id)
 	}
-	if mf.OrderOn != "" {
-		if mf.Sort == "desc" {
-			finder = finder.Order(clause.OrderByColumn{Column: clause.Column{Name: mf.OrderOn}, Desc: true})
-		} else {
-			finder = finder.Order(mf.OrderOn)
-		}
+	if orderColumn, ok := registry.ResolveOrderColumn(mf.OrderOn, mf.Sort, "model_dbs", modelOrderColumns); ok {
+		finder = finder.Order(orderColumn)
 	} else {
 		finder = finder.Order("display_name")
 	}
