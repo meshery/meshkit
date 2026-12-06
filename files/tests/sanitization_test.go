@@ -319,3 +319,49 @@ func TestZipSlipVulnerability(t *testing.T) {
 		assert.Contains(t, err.Error(), "zip slip attempt")
 	})
 }
+
+func TestSanitizeFile_ValidIacExtensions_CompoundArchives(t *testing.T) {
+	data, err := os.ReadFile("./samples/valid.tar.gz")
+	if err != nil {
+		t.Fatalf("failed to read sample archive: %v", err)
+	}
+
+	tempDir := t.TempDir()
+
+	for _, tc := range []struct {
+		name        string
+		fileName    string
+		expectedExt string
+	}{
+		{name: "tar.gz via ValidIacExtensions", fileName: "archive.tar.gz", expectedExt: ".gz"},
+		{name: "tar.tgz via ValidIacExtensions", fileName: "archive.tar.tgz", expectedExt: ".tgz"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := files.SanitizeFile(data, tc.fileName, tempDir, files.ValidIacExtensions)
+			if err != nil {
+				t.Fatalf("SanitizeFile(%q) unexpected error: %v", tc.fileName, err)
+			}
+			if res.FileExt != tc.expectedExt {
+				t.Errorf("expected FileExt %q, got %q", tc.expectedExt, res.FileExt)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		ext         string
+		expectedExt string
+	}{
+		{ext: ".tar.gz", expectedExt: ".gz"},
+		{ext: ".tar.tgz", expectedExt: ".tgz"},
+	} {
+		t.Run("SanitizeBundle direct "+tc.ext, func(t *testing.T) {
+			res, err := files.SanitizeBundle(data, "archive"+tc.ext, tc.ext, tempDir)
+			if err != nil {
+				t.Fatalf("SanitizeBundle(%q) unexpected error: %v", tc.ext, err)
+			}
+			if res.FileExt != tc.expectedExt {
+				t.Errorf("expected FileExt %q, got %q", tc.expectedExt, res.FileExt)
+			}
+		})
+	}
+}

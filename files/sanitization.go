@@ -256,6 +256,13 @@ func GetFirstTopLevelDir(extractedPath string) (string, error) {
 }
 
 func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (SanitizedFile, error) {
+	// Preserve the exported contract for direct callers passing compound suffixes.
+	switch ext {
+	case ".tar.gz":
+		ext = ".gz"
+	case ".tar.tgz":
+		ext = ".tgz"
+	}
 
 	outputDir, err := os.MkdirTemp(tempDir, fileName)
 
