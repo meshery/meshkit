@@ -26,13 +26,13 @@ type SanitizedFile struct {
 }
 
 var ValidIacExtensions = map[string]bool{
-	".yml":     true,
-	".yaml":    true,
-	".json":    true,
-	".tar":     true,
-	".zip":     true,
-	".gz":      true,
-	".tgz":     true,
+	".yml":  true,
+	".yaml": true,
+	".json": true,
+	".tar":  true,
+	".zip":  true,
+	".gz":   true,
+	".tgz":  true,
 }
 
 func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[string]bool) (SanitizedFile, error) {
