@@ -32,9 +32,9 @@ func TestConcurrentSubscribeNoRaceOrDoubleDone(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
-	for srv.NumSubscriptions() < nSubs {
+	for h.(*Nats).nc.NumSubscriptions() < nSubs {
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %d subscriptions, got %d", nSubs, srv.NumSubscriptions())
+			t.Fatalf("timed out waiting for %d subscriptions, got %d", nSubs, h.(*Nats).nc.NumSubscriptions())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -90,6 +90,13 @@ func TestSubscribeWithChannelUnblocksOnCloseConnection(t *testing.T) {
 	case <-closed:
 	case <-time.After(3 * time.Second):
 		t.Fatal("CloseConnection blocked on unread SubscribeWithChannel callback")
+	}
+
+	// A callback still parked on the unread send delivers its message here.
+	select {
+	case msg := <-msgch:
+		t.Fatalf("subscription callback still blocked after CloseConnection: got %v", msg)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 

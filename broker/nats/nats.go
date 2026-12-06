@@ -405,14 +405,16 @@ func (in *Nats) DeepCopyInto(out broker.Handler) {
 	if !ok || dst == nil {
 		return
 	}
-	*dst = *in
-	dst.closeMu = sync.Mutex{}
-	dst.closed = false
+	dst.nc = in.nc
+	dst.ctx = in.ctx
+	dst.cancel = in.cancel
+	dst.log = in.log
+	dst.subs = in.subs
+	dst.closed = in.closed
 	if in.wg != nil {
 		dst.wg = &sync.WaitGroup{}
-	}
-	if in.ctx != nil {
-		dst.ctx, dst.cancel = context.WithCancel(in.ctx)
+	} else {
+		dst.wg = nil
 	}
 }
 
