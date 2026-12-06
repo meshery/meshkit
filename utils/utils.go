@@ -316,6 +316,9 @@ func MarshalAndUnmarshal[fromType any, toType any](val fromType) (unmarshalledva
 	return
 }
 
+// IsClosed reports whether ch is closed. The check is destructive: if ch
+// holds a buffered value, that value is consumed. A closed channel that
+// still holds buffered values reports false until those values are drained.
 func IsClosed[K any](ch chan K) bool {
 	select {
 	case _, ok := <-ch:

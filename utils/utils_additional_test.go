@@ -410,6 +410,21 @@ func TestIsClosed_OpenWithBufferedValue(t *testing.T) {
 	}
 }
 
+func TestIsClosed_ClosedWithBufferedValue(t *testing.T) {
+	ch := make(chan int, 1)
+	ch <- 42
+	close(ch)
+
+	// First probe consumes the remaining buffered value and reports false.
+	if IsClosed(ch) {
+		t.Error("expected IsClosed to return false while closed channel still holds a buffered value")
+	}
+	// After the buffered value is drained, the next probe observes closure and reports true.
+	if !IsClosed(ch) {
+		t.Error("expected IsClosed to return true once closed channel is drained")
+	}
+}
+
 func TestWriteToFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.txt")
