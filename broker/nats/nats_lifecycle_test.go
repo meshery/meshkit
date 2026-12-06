@@ -31,9 +31,16 @@ func TestConcurrentSubscribeNoRaceOrDoubleDone(t *testing.T) {
 		}(i)
 	}
 
-	// Give subscriptions a moment to register, then publish 2 messages per subject
-	// to exercise both concurrent Subscribe calls and rapid duplicate delivery.
-	time.Sleep(100 * time.Millisecond)
+	deadline := time.Now().Add(3 * time.Second)
+	for srv.NumSubscriptions() < nSubs {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %d subscriptions, got %d", nSubs, srv.NumSubscriptions())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := h.(*Nats).nc.Flush(); err != nil {
+		t.Fatalf("nc.Flush: %v", err)
+	}
 	for i := 0; i < nSubs; i++ {
 		subj := fmt.Sprintf("test.sub.%d", i)
 		for j := 0; j < 2; j++ {
