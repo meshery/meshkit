@@ -77,6 +77,9 @@ func TestSubscribeWithChannelUnblocksOnCloseConnection(t *testing.T) {
 	if err := h.Publish("test.block", &broker.Message{Object: "payload"}); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
+	if err := h.(*Nats).nc.Flush(); err != nil {
+		t.Fatalf("nc.Flush: %v", err)
+	}
 
 	time.Sleep(50 * time.Millisecond)
 
@@ -122,6 +125,10 @@ func TestCloseConnectionWaitsForPublishWithChannel(t *testing.T) {
 	case <-closed:
 	case <-time.After(3 * time.Second):
 		t.Fatal("CloseConnection did not drain PublishWithChannel")
+	}
+
+	if err := h.PublishWithChannel("test.pub", msgch); err == nil {
+		t.Fatal("expected PublishWithChannel to fail after CloseConnection")
 	}
 }
 

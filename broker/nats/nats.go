@@ -159,7 +159,16 @@ func New(opts Options) (broker.Handler, error) {
 		}
 	}
 
-	return &Nats{nc: nc, wg: &sync.WaitGroup{}, ctx: ctx, cancel: cancel, log: lg, subs: newSubscriptions()}, nil
+	return &Nats{
+		nc:      nc,
+		wg:      &sync.WaitGroup{},
+		closeMu: &sync.Mutex{},
+		closed:  &atomic.Bool{},
+		ctx:     ctx,
+		cancel:  cancel,
+		log:     lg,
+		subs:    newSubscriptions(),
+	}, nil
 }
 
 func (n *Nats) ConnectedEndpoints() (endpoints []string) {
@@ -246,17 +255,16 @@ func (n *Nats) PublishWithChannel(subject string, msgch chan *broker.Message) er
 	if n.ctx != nil {
 		ctxDone = n.ctx.Done()
 	}
-	if n.closeMu != nil && n.closed != nil {
-		n.closeMu.Lock()
-		if n.closed.Load() {
-			n.closeMu.Unlock()
-			return ErrPublish(fmt.Errorf("nats connection is closed"))
-		}
-		n.wg.Add(1)
-		n.closeMu.Unlock()
-	} else {
-		n.wg.Add(1)
+	if n.closeMu == nil || n.closed == nil {
+		return ErrPublish(fmt.Errorf("nats close state is not initialized"))
 	}
+	n.closeMu.Lock()
+	if n.closed.Load() {
+		n.closeMu.Unlock()
+		return ErrPublish(fmt.Errorf("nats connection is closed"))
+	}
+	n.wg.Add(1)
+	n.closeMu.Unlock()
 	go func() {
 		defer n.wg.Done()
 		for {
@@ -317,7 +325,7 @@ func (n *Nats) Subscribe(subject, queue string, message []byte) error {
 		select {
 		case <-done:
 		case <-n.ctx.Done():
-			return nil
+			return ErrQueueSubscribe(n.ctx.Err())
 		}
 	} else {
 		<-done
