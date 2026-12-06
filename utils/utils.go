@@ -318,8 +318,8 @@ func MarshalAndUnmarshal[fromType any, toType any](val fromType) (unmarshalledva
 
 func IsClosed[K any](ch chan K) bool {
 	select {
-	case <-ch:
-		return true
+	case _, ok := <-ch:
+		return !ok
 	default:
 		return false
 	}
