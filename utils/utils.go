@@ -451,7 +451,7 @@ func ExtractDomainFromURL(location string) string {
 	if err != nil {
 		return location
 	}
-	return regexp.MustCompile(`(([a-zA-Z0-9]+\.)([a-zA-Z0-9]+))$`).FindString(parsedURL.Hostname())
+	return regexp.MustCompile(`(([a-zA-Z0-9-]+\.)([a-zA-Z0-9-]+))$`).FindString(parsedURL.Hostname())
 }
 
 func IsInterfaceNil(val interface{}) bool {
