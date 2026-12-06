@@ -8,6 +8,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/meshery/meshkit/broker"
@@ -79,8 +80,8 @@ func (s *subscriptions) take(subject string) []*nats.Subscription {
 type Nats struct {
 	nc      *nats.Conn
 	wg      *sync.WaitGroup
-	closeMu sync.Mutex
-	closed  bool
+	closeMu *sync.Mutex
+	closed  *atomic.Bool
 	ctx     context.Context
 	cancel  context.CancelFunc
 	log     logger.Handler
@@ -189,9 +190,11 @@ func (n *Nats) CloseConnection() {
 	if n == nil {
 		return
 	}
-	n.closeMu.Lock()
-	n.closed = true
-	n.closeMu.Unlock()
+	if n.closeMu != nil && n.closed != nil {
+		n.closeMu.Lock()
+		n.closed.Store(true)
+		n.closeMu.Unlock()
+	}
 	// Cancel background go routines first
 	if n.cancel != nil {
 		n.cancel()
@@ -243,13 +246,17 @@ func (n *Nats) PublishWithChannel(subject string, msgch chan *broker.Message) er
 	if n.ctx != nil {
 		ctxDone = n.ctx.Done()
 	}
-	n.closeMu.Lock()
-	if n.closed {
+	if n.closeMu != nil && n.closed != nil {
+		n.closeMu.Lock()
+		if n.closed.Load() {
+			n.closeMu.Unlock()
+			return ErrPublish(fmt.Errorf("nats connection is closed"))
+		}
+		n.wg.Add(1)
 		n.closeMu.Unlock()
-		return ErrPublish(fmt.Errorf("nats connection is closed"))
+	} else {
+		n.wg.Add(1)
 	}
-	n.wg.Add(1)
-	n.closeMu.Unlock()
 	go func() {
 		defer n.wg.Done()
 		for {
@@ -410,12 +417,9 @@ func (in *Nats) DeepCopyInto(out broker.Handler) {
 	dst.cancel = in.cancel
 	dst.log = in.log
 	dst.subs = in.subs
+	dst.wg = in.wg
+	dst.closeMu = in.closeMu
 	dst.closed = in.closed
-	if in.wg != nil {
-		dst.wg = &sync.WaitGroup{}
-	} else {
-		dst.wg = nil
-	}
 }
 
 func (in *Nats) DeepCopy() *Nats {
