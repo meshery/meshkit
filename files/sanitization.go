@@ -30,8 +30,6 @@ var ValidIacExtensions = map[string]bool{
 	".yaml":    true,
 	".json":    true,
 	".tar":     true,
-	".tar.gz":  true,
-	".tar.tgz": true,
 	".zip":     true,
 	".gz":      true,
 	".tgz":     true,
@@ -72,7 +70,7 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 			FileName: fileName,
 		}, nil
 
-	case ".tar", ".tar.gz", ".zip", ".gz", ".tgz":
+	case ".tar", ".zip", ".gz", ".tgz":
 
 		return SanitizeBundle(data, fileName, ext, tempDir)
 
@@ -267,7 +265,7 @@ func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (S
 
 	switch ext {
 
-	case ".tar", ".tar.gz", ".tgz", ".gz":
+	case ".tar", ".tgz", ".gz":
 		err = ExtractTar(bytes.NewReader(data), fileName, outputDir)
 	case ".zip":
 		err = ExtractZipFromBytes(data, outputDir)
