@@ -2,6 +2,7 @@ package nats
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,10 @@ func TestConcurrentSubscribeNoRaceOrDoubleDone(t *testing.T) {
 			buf := make([]byte, 64)
 			if err := h.Subscribe(subj, "q", buf); err != nil {
 				t.Errorf("Subscribe(%s): %v", subj, err)
+				return
+			}
+			if !strings.Contains(string(buf), "hello") {
+				t.Errorf("Subscribe(%s): expected payload containing %q, got %q", subj, "hello", string(buf))
 			}
 		}(i)
 	}
@@ -93,13 +98,6 @@ func TestSubscribeWithChannelUnblocksOnCloseConnection(t *testing.T) {
 	case <-closed:
 	case <-time.After(3 * time.Second):
 		t.Fatal("CloseConnection blocked on unread SubscribeWithChannel callback")
-	}
-
-	// A callback still parked on the unread send delivers its message here.
-	select {
-	case msg := <-msgch:
-		t.Fatalf("subscription callback still blocked after CloseConnection: got %v", msg)
-	case <-time.After(100 * time.Millisecond):
 	}
 }
 

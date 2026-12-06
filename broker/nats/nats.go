@@ -358,6 +358,9 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 			return
 		}
 		if n.ctx != nil {
+			if n.ctx.Err() != nil {
+				return
+			}
 			select {
 			case msgch <- &parsed:
 			case <-n.ctx.Done():
