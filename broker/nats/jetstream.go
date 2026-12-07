@@ -22,6 +22,7 @@ const (
 	defaultAckWait    = 30 * time.Second
 	defaultMaxDeliver = 5
 	defaultDLQMaxAge  = 7 * 24 * time.Hour
+	dlqPublishTimeout = 5 * time.Second
 )
 
 // JetStreamOptions configures the stream that EnsureStream creates and the
@@ -219,12 +220,12 @@ func (n *Nats) SubscribeDurable(ctx context.Context, subject, durableName string
 	if n == nil || n.nc == nil {
 		return nil, ErrSubscribeDurable(fmt.Errorf("nats connection is not initialized"))
 	}
-	consumer, err := n.ensureDurableConsumer(ctx, subject, durableName)
+	consumer, settings, err := n.ensureDurableConsumer(ctx, subject, durableName)
 	if err != nil {
 		return nil, err
 	}
 	consumeContext, err := consumer.Consume(func(msg jetstream.Msg) {
-		n.deliverDurable(msg, handler)
+		n.deliverDurable(msg, settings, handler)
 	})
 	if err != nil {
 		return nil, ErrSubscribeDurable(err)
@@ -232,24 +233,24 @@ func (n *Nats) SubscribeDurable(ctx context.Context, subject, durableName string
 	return &durableSubscription{consumeContext: consumeContext}, nil
 }
 
-func (n *Nats) ensureDurableConsumer(ctx context.Context, subject, durableName string) (jetstream.Consumer, error) {
+func (n *Nats) ensureDurableConsumer(ctx context.Context, subject, durableName string) (jetstream.Consumer, consumerSettings, error) {
 	jetStreamClient, err := jetstream.New(n.nc)
 	if err != nil {
-		return nil, ErrSubscribeDurable(err)
+		return nil, consumerSettings{}, ErrSubscribeDurable(err)
 	}
 	streamName, err := jetStreamClient.StreamNameBySubject(ctx, subject)
 	if err != nil {
 		if jetStreamMissing(err) {
-			return nil, ErrJetStreamUnavailable(err)
+			return nil, consumerSettings{}, ErrJetStreamUnavailable(err)
 		}
-		return nil, ErrSubscribeDurable(err)
+		return nil, consumerSettings{}, ErrSubscribeDurable(err)
 	}
-	consumerConfig := n.loadConsumerDefaults(streamName).consumerConfig(subject, durableName)
-	consumer, err := jetStreamClient.CreateOrUpdateConsumer(ctx, streamName, consumerConfig)
+	settings := n.loadConsumerDefaults(streamName)
+	consumer, err := jetStreamClient.CreateOrUpdateConsumer(ctx, streamName, settings.consumerConfig(subject, durableName))
 	if err != nil {
-		return nil, ErrSubscribeDurable(err)
+		return nil, consumerSettings{}, ErrSubscribeDurable(err)
 	}
-	return consumer, nil
+	return consumer, settings, nil
 }
 
 func (settings consumerSettings) consumerConfig(subject, durableName string) jetstream.ConsumerConfig {
@@ -263,7 +264,7 @@ func (settings consumerSettings) consumerConfig(subject, durableName string) jet
 }
 
 // A payload that does not decode is terminated: a redelivery would fail the same way.
-func (n *Nats) deliverDurable(msg jetstream.Msg, handler func(*broker.DurableMessage)) {
+func (n *Nats) deliverDurable(msg jetstream.Msg, settings consumerSettings, handler func(*broker.DurableMessage)) {
 	var message broker.Message
 	if err := json.Unmarshal(msg.Data(), &message); err != nil {
 		if n.log != nil {
@@ -277,9 +278,55 @@ func (n *Nats) deliverDurable(msg jetstream.Msg, handler func(*broker.DurableMes
 	handler(&broker.DurableMessage{
 		Message: &message,
 		Ack:     msg.Ack,
-		Nak:     msg.NakWithDelay,
-		Term:    msg.TermWithReason,
+		Nak: func(delay time.Duration) error {
+			if isLastDelivery(msg, settings.MaxDeliver) {
+				return n.deadLetter(msg, settings, "max deliveries reached")
+			}
+			return msg.NakWithDelay(delay)
+		},
+		Term: func(reason string) error {
+			return n.deadLetter(msg, settings, reason)
+		},
 	})
+}
+
+// A Nak on the last delivery is final: the server will not redeliver it.
+func isLastDelivery(msg jetstream.Msg, maxDeliver int) bool {
+	if maxDeliver <= 0 {
+		return false
+	}
+	metadata, err := msg.Metadata()
+	if err != nil {
+		return false
+	}
+	return metadata.NumDelivered >= uint64(maxDeliver)
+}
+
+func (n *Nats) deadLetter(msg jetstream.Msg, settings consumerSettings, reason string) error {
+	if settings.DLQSubject != "" {
+		if err := n.publishDeadLetter(msg, settings.DLQSubject); err != nil {
+			n.logWarnf("failed to move message on %s to DLQ %s: %v", msg.Subject(), settings.DLQSubject, err)
+		} else {
+			n.logWarnf("moved message on %s to DLQ %s: %s", msg.Subject(), settings.DLQSubject, reason)
+		}
+	}
+	return msg.TermWithReason(reason)
+}
+
+func (n *Nats) publishDeadLetter(msg jetstream.Msg, dlqSubject string) error {
+	metadata, err := msg.Metadata()
+	if err != nil {
+		return err
+	}
+	jetStreamClient, err := jetstream.New(n.nc)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dlqPublishTimeout)
+	defer cancel()
+	messageID := fmt.Sprintf("%s-%d", metadata.Stream, metadata.Sequence.Stream)
+	_, err = jetStreamClient.Publish(ctx, dlqSubject, msg.Data(), jetstream.WithMsgID(messageID))
+	return err
 }
 
 type durableSubscription struct {

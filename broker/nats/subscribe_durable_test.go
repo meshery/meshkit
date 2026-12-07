@@ -2,6 +2,7 @@ package nats
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -295,5 +296,116 @@ func TestSubscribeDurableTermsInvalidPayload(t *testing.T) {
 	waitForAcks(t, natsHandler)
 	if pending := testConsumerInfo(t, natsHandler).NumAckPending; pending != 0 {
 		t.Errorf("NumAckPending = %d, want 0 (invalid payload terminated)", pending)
+	}
+}
+
+const testDLQSubject = "test.dlq"
+
+var testDLQStreamName = testStream.StreamName + "_DLQ"
+
+func ensureTestStreamWithDLQ(t *testing.T, natsHandler *Nats, maxDeliver int) {
+	t.Helper()
+	options := testStream
+	options.DLQSubject = testDLQSubject
+	options.MaxDeliver = maxDeliver
+	if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
+		t.Fatalf("EnsureStream: %v", err)
+	}
+}
+
+// waitForDeadLetters waits until the DLQ stream holds want messages. The copy
+// happens on the delivery goroutine, after the handler returns.
+func waitForDeadLetters(t *testing.T, natsHandler *Nats, want uint64) {
+	t.Helper()
+	deadline := time.Now().Add(receiveTimeout)
+	for streamMessageCount(t, natsHandler, testDLQStreamName) < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("DLQ holds %d messages, want %d", streamMessageCount(t, natsHandler, testDLQStreamName), want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func deadLetterName(t *testing.T, natsHandler *Nats, sequence uint64) string {
+	t.Helper()
+	jetStreamClient, err := jetstream.New(natsHandler.nc)
+	if err != nil {
+		t.Fatalf("jetstream.New: %v", err)
+	}
+	stream, err := jetStreamClient.Stream(context.Background(), testDLQStreamName)
+	if err != nil {
+		t.Fatalf("get DLQ stream: %v", err)
+	}
+	stored, err := stream.GetMsg(context.Background(), sequence)
+	if err != nil {
+		t.Fatalf("get DLQ message %d: %v", sequence, err)
+	}
+	var message broker.Message
+	if err := json.Unmarshal(stored.Data, &message); err != nil {
+		t.Fatalf("decode DLQ message: %v", err)
+	}
+	return objectName(&broker.DurableMessage{Message: &message})
+}
+
+func TestSubscribeDurableTermMovesToDLQ(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	ensureTestStreamWithDLQ(t, natsHandler, 0)
+	received := subscribeToChannel(t, natsHandler, func(message *broker.DurableMessage) {
+		if err := message.Term("permanent failure"); err != nil {
+			t.Errorf("Term: %v", err)
+		}
+	})
+
+	publishNamed(t, natsHandler, "pod-a")
+
+	receiveMessage(t, received)
+	waitForDeadLetters(t, natsHandler, 1)
+	if name := deadLetterName(t, natsHandler, 1); name != "pod-a" {
+		t.Errorf("DLQ message = %q, want pod-a", name)
+	}
+	expectNoMessage(t, received, 500*time.Millisecond)
+}
+
+func TestSubscribeDurableLastNakMovesToDLQ(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	ensureTestStreamWithDLQ(t, natsHandler, 2)
+	received := subscribeToChannel(t, natsHandler, func(message *broker.DurableMessage) {
+		_ = message.Nak(0)
+	})
+
+	publishNamed(t, natsHandler, "poison")
+
+	receiveMessage(t, received)
+	receiveMessage(t, received)
+	waitForDeadLetters(t, natsHandler, 1)
+	expectNoMessage(t, received, 500*time.Millisecond)
+	if count := streamMessageCount(t, natsHandler, testDLQStreamName); count != 1 {
+		t.Errorf("DLQ holds %d messages, want 1 (only the last Nak is final)", count)
+	}
+	if name := deadLetterName(t, natsHandler, 1); name != "poison" {
+		t.Errorf("DLQ message = %q, want poison", name)
+	}
+}
+
+func TestSubscribeDurableEarlyNakStaysOutOfDLQ(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	ensureTestStreamWithDLQ(t, natsHandler, 3)
+	deliveries := 0
+	received := subscribeToChannel(t, natsHandler, func(message *broker.DurableMessage) {
+		deliveries++
+		if deliveries == 1 {
+			_ = message.Nak(0)
+			return
+		}
+		_ = message.Ack()
+	})
+
+	publishNamed(t, natsHandler, "pod-a")
+
+	receiveMessage(t, received)
+	receiveMessage(t, received)
+	waitForAcks(t, natsHandler)
+	if count := streamMessageCount(t, natsHandler, testDLQStreamName); count != 0 {
+		t.Errorf("DLQ holds %d messages, want 0", count)
 	}
 }
