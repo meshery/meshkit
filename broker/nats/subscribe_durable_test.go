@@ -409,3 +409,34 @@ func TestSubscribeDurableEarlyNakStaysOutOfDLQ(t *testing.T) {
 		t.Errorf("DLQ holds %d messages, want 0", count)
 	}
 }
+
+func TestSubscribeDurableInvalidPayloadMovesToDLQ(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	ensureTestStreamWithDLQ(t, natsHandler, 0)
+	received := subscribeToChannel(t, natsHandler, ack(t))
+
+	if err := natsHandler.nc.Publish(testSubject, []byte("not json")); err != nil {
+		t.Fatalf("publish invalid payload: %v", err)
+	}
+	publishNamed(t, natsHandler, "pod-a")
+
+	if name := objectName(receiveMessage(t, received)); name != "pod-a" {
+		t.Fatalf("handler got %q, want only the valid message pod-a", name)
+	}
+	waitForDeadLetters(t, natsHandler, 1)
+	jetStreamClient, err := jetstream.New(natsHandler.nc)
+	if err != nil {
+		t.Fatalf("jetstream.New: %v", err)
+	}
+	stream, err := jetStreamClient.Stream(context.Background(), testDLQStreamName)
+	if err != nil {
+		t.Fatalf("get DLQ stream: %v", err)
+	}
+	stored, err := stream.GetMsg(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("get DLQ message: %v", err)
+	}
+	if string(stored.Data) != "not json" {
+		t.Errorf("DLQ payload = %q, want the original bytes %q", stored.Data, "not json")
+	}
+}

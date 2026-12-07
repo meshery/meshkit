@@ -263,16 +263,13 @@ func (settings consumerSettings) consumerConfig(subject, durableName string) jet
 	}
 }
 
-// A payload that does not decode is terminated: a redelivery would fail the same way.
+// A payload that does not decode goes to the DLQ on its first delivery: a
+// redelivery would fail the same way.
 func (n *Nats) deliverDurable(msg jetstream.Msg, settings consumerSettings, handler func(*broker.DurableMessage)) {
 	var message broker.Message
 	if err := json.Unmarshal(msg.Data(), &message); err != nil {
-		if n.log != nil {
-			n.log.Error(err)
-		} else {
-			log.Printf("failed to decode durable message on %s: %v", msg.Subject(), err)
-		}
-		_ = msg.TermWithReason("invalid message payload")
+		n.logWarnf("failed to decode durable message on %s: %v", msg.Subject(), err)
+		_ = n.deadLetter(msg, settings, "invalid message payload")
 		return
 	}
 	handler(&broker.DurableMessage{
