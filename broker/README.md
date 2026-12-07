@@ -202,8 +202,10 @@ defer subscription.Drain()
 
 When `DLQSubject` is set, `EnsureStream` also creates the stream
 `<StreamName>_DLQ` on that subject. It keeps messages for 7 days and uses the
-same storage and `Replicas` as the main stream. A message is copied there, with
-its original bytes, and then terminated when:
+same storage and `Replicas` as the main stream. It is created before the main
+stream, so if it fails (for example because the main stream already captures
+`DLQSubject`) the main stream never advertises a DLQ that does not exist. A
+message is copied there, with its original bytes, and then terminated when:
 
 - the handler calls `Term`,
 - the handler calls `Nak` on the last delivery (`MaxDeliver` reached)

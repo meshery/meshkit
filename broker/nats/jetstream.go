@@ -141,15 +141,12 @@ func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error
 	}
 	config := options.streamConfig()
 	n.warnIfDuplicatesCapped(options, config)
-	if err := ensureStreamConfig(ctx, jetStreamClient, config); err != nil {
-		return err
-	}
 	if options.DLQSubject != "" {
 		if err := ensureStreamConfig(ctx, jetStreamClient, options.dlqStreamConfig()); err != nil {
 			return err
 		}
 	}
-	return nil
+	return ensureStreamConfig(ctx, jetStreamClient, config)
 }
 
 func (n *Nats) logWarnf(format string, args ...interface{}) {

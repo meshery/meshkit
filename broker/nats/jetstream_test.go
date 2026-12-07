@@ -406,6 +406,9 @@ func TestEnsureStreamWithoutDLQSubjectCreatesNoDLQStream(t *testing.T) {
 
 func TestEnsureStreamReportsFailingDLQStream(t *testing.T) {
 	natsHandler := newTestHandler(t, true)
+	if err := natsHandler.EnsureStream(context.Background(), testStream); err != nil {
+		t.Fatalf("EnsureStream without DLQ: %v", err)
+	}
 	options := testStream
 	options.DLQSubject = testStream.Subjects[0] // already captured by the main stream
 	err := natsHandler.EnsureStream(context.Background(), options)
@@ -414,5 +417,21 @@ func TestEnsureStreamReportsFailingDLQStream(t *testing.T) {
 	}
 	if !strings.Contains(errors.GetLDescription(err), "TEST_EVENTS_DLQ") {
 		t.Errorf("error %q does not name the DLQ stream", err)
+	}
+	if got := storedConsumerSettings(t, natsHandler, testStream.StreamName).DLQSubject; got != "" {
+		t.Errorf("main stream advertises DLQSubject %q although the DLQ stream was not created", got)
+	}
+}
+
+func TestEnsureStreamWithOverlappingDLQSubjectAdvertisesNoDLQ(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	options := testStream
+	options.DLQSubject = testStream.Subjects[0]
+	if err := natsHandler.EnsureStream(context.Background(), options); errors.GetCode(err) != ErrEnsureStreamCode {
+		t.Fatalf("err = %v, want ErrEnsureStream", err)
+	}
+	config, ok := streamExists(t, natsHandler, testStream.StreamName)
+	if ok && consumerSettingsFromMetadata(config.Metadata).DLQSubject != "" {
+		t.Errorf("main stream advertises DLQSubject %q", config.Metadata[metadataDLQSubject])
 	}
 }
