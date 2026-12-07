@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/meshery/meshkit/broker"
+	"github.com/meshery/meshkit/errors"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -166,6 +167,33 @@ func TestSubscribeDurableUnavailable(t *testing.T) {
 				t.Fatalf("err = %v, want ErrJetStreamUnavailable", err)
 			}
 		})
+	}
+}
+
+func TestSubscribeDurableRejectsEmptyDurableName(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	ensureTestStream(t, natsHandler, 0, 0)
+
+	_, err := natsHandler.SubscribeDurable(context.Background(), testSubject, "",
+		func(*broker.DurableMessage) {})
+	if errors.GetCode(err) != ErrSubscribeDurableCode {
+		t.Fatalf("err = %v, want ErrSubscribeDurable", err)
+	}
+
+	jetStreamClient, err := jetstream.New(natsHandler.nc)
+	if err != nil {
+		t.Fatalf("jetstream.New: %v", err)
+	}
+	stream, err := jetStreamClient.Stream(context.Background(), testStream.StreamName)
+	if err != nil {
+		t.Fatalf("get stream: %v", err)
+	}
+	streamInfo, err := stream.Info(context.Background())
+	if err != nil {
+		t.Fatalf("stream info: %v", err)
+	}
+	if streamInfo.State.Consumers != 0 {
+		t.Errorf("stream has %d consumers, want 0", streamInfo.State.Consumers)
 	}
 }
 

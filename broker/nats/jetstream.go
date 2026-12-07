@@ -214,11 +214,15 @@ func (n *Nats) PublishDurable(ctx context.Context, subject string, message *brok
 }
 
 // SubscribeDurable delivers the messages of subject to handler through the
-// durable consumer durableName. Reusing durableName resumes after the last
-// acked message.
+// durable consumer durableName, which must not be empty. Reusing durableName
+// resumes after the last acked message. handler must call exactly one of Ack,
+// Nak or Term on every message and must not panic.
 func (n *Nats) SubscribeDurable(ctx context.Context, subject, durableName string, handler func(*broker.DurableMessage)) (broker.Subscription, error) {
 	if n == nil || n.nc == nil {
 		return nil, ErrSubscribeDurable(fmt.Errorf("nats connection is not initialized"))
+	}
+	if durableName == "" {
+		return nil, ErrSubscribeDurable(fmt.Errorf("durable name is empty"))
 	}
 	consumer, settings, err := n.ensureDurableConsumer(ctx, subject, durableName)
 	if err != nil {
