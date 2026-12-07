@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/meshery/meshkit/broker"
@@ -142,11 +143,30 @@ func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error
 	config := options.streamConfig()
 	n.warnIfDuplicatesCapped(options, config)
 	if options.DLQSubject != "" {
+		for _, subject := range config.Subjects {
+			if subjectsCollide(options.DLQSubject, subject) {
+				return ErrEnsureStream(fmt.Errorf("DLQSubject %q overlaps subject %q of stream %s", options.DLQSubject, subject, config.Name))
+			}
+		}
 		if err := ensureStreamConfig(ctx, jetStreamClient, options.dlqStreamConfig()); err != nil {
 			return err
 		}
 	}
 	return ensureStreamConfig(ctx, jetStreamClient, config)
+}
+
+func subjectsCollide(first, second string) bool {
+	firstTokens := strings.Split(first, ".")
+	secondTokens := strings.Split(second, ".")
+	for i := 0; i < len(firstTokens) && i < len(secondTokens); i++ {
+		if firstTokens[i] == ">" || secondTokens[i] == ">" {
+			return true
+		}
+		if firstTokens[i] != secondTokens[i] && firstTokens[i] != "*" && secondTokens[i] != "*" {
+			return false
+		}
+	}
+	return len(firstTokens) == len(secondTokens)
 }
 
 func (n *Nats) logWarnf(format string, args ...interface{}) {

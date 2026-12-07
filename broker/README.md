@@ -195,28 +195,30 @@ defer subscription.Drain()
 - `ctx` covers setup only. Errors while consuming are logged.
 - If the consumer is deleted while subscribed, delivery stops and a warning is
   logged. Call `SubscribeDurable` again to recreate it. The new consumer starts
-  with new messages, and the full resync covers the gap.
+  with new messages. The full resync covers the gap.
 - `handler` must not be nil.
 
 ### Dead-letter queue
 
 When `DLQSubject` is set, `EnsureStream` also creates the stream
 `<StreamName>_DLQ` on that subject. It keeps messages for 7 days and uses the
-same storage and `Replicas` as the main stream. It is created before the main
-stream, so if it fails (for example because the main stream already captures
-`DLQSubject`) the main stream never advertises a DLQ that does not exist. A
-message is copied there, with its original bytes, and then terminated when:
+same storage and `Replicas` as the main stream. `EnsureStream` rejects a
+`DLQSubject` that one of `Subjects` already captures before it writes anything.
+It creates the DLQ stream before the main stream, so the main stream never
+advertises a DLQ that does not exist. A message is copied to the DLQ stream
+with its original bytes and then terminated when:
 
 - the handler calls `Term`,
 - the handler calls `Nak` on the last delivery (`MaxDeliver` reached)
 - the payload does not decode into a `broker.Message`.
 
 The DLQ stream caps `Duplicates` at its own 7-day retention. Each copy is
-logged. A failed copy is logged and the message is terminated anyway: a `Nak`
-on the last delivery would be dropped by the server, and turning a `Term` into
-a redelivery would run the handler again on a message it rejected. A handler that never answers on its last delivery is not copied: the
-server drops it without telling the subscriber. Without `DLQSubject` these
-messages are only terminated. Nothing in MeshKit reads the DLQ yet.
+logged. A failed copy is logged and the message is terminated anyway: the
+server would drop a `Nak` on the last delivery. Turning a `Term` into a
+redelivery would run the handler again on a message it rejected. A handler that
+never answers on its last delivery is not copied: the server drops it without
+telling the subscriber. Without `DLQSubject` these messages are only
+terminated. Nothing in MeshKit reads the DLQ yet.
 
 ### Errors
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/meshery/meshkit/broker"
 	"github.com/meshery/meshkit/errors"
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -406,12 +407,16 @@ func TestEnsureStreamWithoutDLQSubjectCreatesNoDLQStream(t *testing.T) {
 
 func TestEnsureStreamReportsFailingDLQStream(t *testing.T) {
 	natsHandler := newTestHandler(t, true)
-	if err := natsHandler.EnsureStream(context.Background(), testStream); err != nil {
+	ctx := context.Background()
+	if err := natsHandler.EnsureStream(ctx, testStream); err != nil {
 		t.Fatalf("EnsureStream without DLQ: %v", err)
 	}
+	if err := natsHandler.EnsureStream(ctx, JetStreamOptions{StreamName: "OTHER", Subjects: []string{"other.dlq"}}); err != nil {
+		t.Fatalf("EnsureStream OTHER: %v", err)
+	}
 	options := testStream
-	options.DLQSubject = testStream.Subjects[0] // already captured by the main stream
-	err := natsHandler.EnsureStream(context.Background(), options)
+	options.DLQSubject = "other.dlq" // already captured by another stream
+	err := natsHandler.EnsureStream(ctx, options)
 	if errors.GetCode(err) != ErrEnsureStreamCode {
 		t.Fatalf("err = %v, want ErrEnsureStream", err)
 	}
@@ -423,15 +428,60 @@ func TestEnsureStreamReportsFailingDLQStream(t *testing.T) {
 	}
 }
 
-func TestEnsureStreamWithOverlappingDLQSubjectAdvertisesNoDLQ(t *testing.T) {
-	natsHandler := newTestHandler(t, true)
-	options := testStream
-	options.DLQSubject = testStream.Subjects[0]
-	if err := natsHandler.EnsureStream(context.Background(), options); errors.GetCode(err) != ErrEnsureStreamCode {
-		t.Fatalf("err = %v, want ErrEnsureStream", err)
+func TestEnsureStreamRejectsDLQSubjectInsideStreamSubjects(t *testing.T) {
+	testCases := []struct {
+		name       string
+		subjects   []string
+		dlqSubject string
+	}{
+		{name: "same subject", subjects: []string{"test.events"}, dlqSubject: "test.events"},
+		{name: "full wildcard", subjects: []string{"test.events.>"}, dlqSubject: "test.events.dlq"},
+		{name: "token wildcard", subjects: []string{"test.*.dlq"}, dlqSubject: "test.events.dlq"},
+		{name: "wildcard DLQ subject", subjects: []string{"test.events"}, dlqSubject: "test.>"},
 	}
-	config, ok := streamExists(t, natsHandler, testStream.StreamName)
-	if ok && consumerSettingsFromMetadata(config.Metadata).DLQSubject != "" {
-		t.Errorf("main stream advertises DLQSubject %q", config.Metadata[metadataDLQSubject])
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			natsHandler := newTestHandler(t, true)
+			options := testStream
+			options.Subjects = testCase.subjects
+			options.DLQSubject = testCase.dlqSubject
+			if err := natsHandler.EnsureStream(context.Background(), options); errors.GetCode(err) != ErrEnsureStreamCode {
+				t.Fatalf("err = %v, want ErrEnsureStream", err)
+			}
+			for _, streamName := range []string{testStream.StreamName, testStream.StreamName + "_DLQ"} {
+				if _, ok := streamExists(t, natsHandler, streamName); ok {
+					t.Errorf("stream %s was created although EnsureStream failed", streamName)
+				}
+			}
+			options.DLQSubject = ""
+			if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
+				t.Errorf("EnsureStream without DLQ after the failure: %v", err)
+			}
+		})
+	}
+}
+
+func TestSubjectsCollideMatchesServer(t *testing.T) {
+	testCases := []struct {
+		first, second string
+		want          bool
+	}{
+		{"a.b", "a.b", true},
+		{"a.b", "a.c", false},
+		{"a.>", "a.b.c", true},
+		{"a.>", "a", false},
+		{"a.*", "a.b", true},
+		{"a.*", "a.b.c", false},
+		{"*.b", "a.*", true},
+		{">", "a.b", true},
+		{"a.b", "a.b.c", false},
+	}
+	for _, testCase := range testCases {
+		if got := subjectsCollide(testCase.first, testCase.second); got != testCase.want {
+			t.Errorf("subjectsCollide(%q, %q) = %v, want %v", testCase.first, testCase.second, got, testCase.want)
+		}
+		if server.SubjectsCollide(testCase.first, testCase.second) != testCase.want {
+			t.Errorf("table row %q %q disagrees with nats-server", testCase.first, testCase.second)
+		}
 	}
 }
