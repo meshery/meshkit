@@ -116,7 +116,7 @@ func HydratePattern(pattern *pattern.PatternFile, registryManager *registry.Regi
 		// casing, implements entity.Entity). design.PatternFile.Components is
 		// typed v1beta2/component.ComponentDefinition per the schemas type
 		// graph (see v1beta3/const.go). The inner Model pointer type
-		// (*modelv1beta1.ModelDefinition), Component struct, and Capabilities
+		// (*modelv1beta2.ModelDefinition), Component struct, and Capabilities
 		// slice are the same underlying types across both component versions,
 		// so these field assignments are safe.
 		componentDef := componentList[0].(*registrycomponent.ComponentDefinition)

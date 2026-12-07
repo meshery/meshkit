@@ -25,6 +25,23 @@ Read this before touching `models/registration/` or `models/meshmodel/registry/`
   never redeclare schema types locally - focus on how MeshKit loads, normalizes,
   registers, and persists those entities.
 
+## Model versions: stored v1beta1, embedded v1beta2
+
+Models are decoded from packages and stored in `model_dbs` as the v1beta1
+`model.ModelDefinition`. A v1beta3 component embeds the v1beta2 model
+(`ComponentDefinition.Model`, meshery/schemas#1375), whose registrant is a
+v1beta3 connection. Convert with `registry.ModelDefinitionToV1beta2`, which
+uses `RegistrantHostToV1beta3` for the registrant and labels the result
+`models.meshery.io/v1beta2`; never assign a v1beta1 model to a component.
+
+Both representations resolve to the same `model_dbs` row because the model ID
+is derived from the model's identity (name, model version, registrant kind and
+host), not from its schema version or JSON shape (meshery/schemas#1455). That
+is what keeps a component's `ComponentDefinition.Create`, which creates its
+embedded model, from inserting a second model row.
+`TestRegisterStoresOneModelRowForModelAndComponents` in `models/registration`
+holds that invariant; it fails against any schemas release without #1455.
+
 ## Permissive-input behaviors (intentional, preserve them)
 
 Registration code is intentionally permissive on input shape:
