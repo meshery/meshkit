@@ -20,7 +20,7 @@ const (
 	defaultReplicas   = 1
 	defaultDuplicates = 2 * time.Minute
 	defaultAckWait    = 30 * time.Second
-	defaultMaxDeliver = 5
+	defaultMaxDeliver = 10
 	defaultDLQMaxAge  = 7 * 24 * time.Hour
 	dlqPublishTimeout = 5 * time.Second
 )
@@ -262,6 +262,9 @@ func (settings consumerSettings) consumerConfig(subject, durableName string) jet
 		Durable:       durableName,
 		FilterSubject: subject,
 		AckPolicy:     jetstream.AckExplicitPolicy,
+		// Applies only when the consumer is created: an existing durable resumes
+		// from its ack floor. Older messages are covered by the full resync.
+		DeliverPolicy: jetstream.DeliverNewPolicy,
 		AckWait:       settings.AckWait,
 		MaxDeliver:    settings.MaxDeliver,
 	}

@@ -209,6 +209,9 @@ func TestSubscribeDurableUsesSavedConsumerSettings(t *testing.T) {
 	if config.AckWait != 7*time.Second || config.MaxDeliver != 3 {
 		t.Errorf("AckWait %v MaxDeliver %d, want 7s 3", config.AckWait, config.MaxDeliver)
 	}
+	if config.DeliverPolicy != jetstream.DeliverNewPolicy {
+		t.Errorf("DeliverPolicy = %v, want DeliverNew", config.DeliverPolicy)
+	}
 	if config.FilterSubject != testSubject {
 		t.Errorf("FilterSubject = %q, want %q", config.FilterSubject, testSubject)
 	}
@@ -227,6 +230,20 @@ func TestSubscribeDurableIgnoresSettingsOfOtherStreams(t *testing.T) {
 	if config.AckWait != 7*time.Second || config.MaxDeliver != 3 {
 		t.Errorf("AckWait %v MaxDeliver %d, want 7s 3", config.AckWait, config.MaxDeliver)
 	}
+}
+
+func TestSubscribeDurableNewConsumerSkipsOlderMessages(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	ensureTestStream(t, natsHandler, 0, 0)
+	publishNamed(t, natsHandler, "before-first-subscribe")
+
+	received := subscribeToChannel(t, natsHandler, ack(t))
+	publishNamed(t, natsHandler, "after-subscribe")
+
+	if name := objectName(receiveMessage(t, received)); name != "after-subscribe" {
+		t.Fatalf("first message = %q, want after-subscribe", name)
+	}
+	expectNoMessage(t, received, 500*time.Millisecond)
 }
 
 func TestSubscribeDurableNakRedelivers(t *testing.T) {
