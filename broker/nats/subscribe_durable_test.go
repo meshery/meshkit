@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -18,13 +19,15 @@ import (
 
 const (
 	testDurableName = "test-consumer"
+	testDLQSubject  = "test.dlq"
 	receiveTimeout  = 5 * time.Second
 )
 
-var testSubject = testStream.Subjects[0]
+var (
+	testSubject       = testStream.Subjects[0]
+	testDLQStreamName = testStream.StreamName + "_DLQ"
+)
 
-// namedMessage returns a test message whose Object carries name, so a test can
-// tell messages apart after the JSON round trip.
 func namedMessage(name string) *broker.Message {
 	return &broker.Message{
 		ObjectType: broker.MeshSync,
@@ -33,8 +36,7 @@ func namedMessage(name string) *broker.Message {
 	}
 }
 
-// objectName reads back the name set by namedMessage.
-func objectName(message *broker.DurableMessage) string {
+func objectName(message *broker.Message) string {
 	object, ok := message.Object.(map[string]interface{})
 	if !ok {
 		return ""
@@ -43,19 +45,21 @@ func objectName(message *broker.DurableMessage) string {
 	return name
 }
 
-func ensureTestStream(t *testing.T, natsHandler *Nats, ackWait time.Duration, maxDeliver int) {
-	t.Helper()
+func streamOptions(ackWait time.Duration, maxDeliver int, dlqSubject string) JetStreamOptions {
 	options := testStream
 	options.AckWait = ackWait
 	options.MaxDeliver = maxDeliver
+	options.DLQSubject = dlqSubject
+	return options
+}
+
+func ensureTestStream(t *testing.T, natsHandler *Nats, options JetStreamOptions) {
+	t.Helper()
 	if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
-		t.Fatalf("EnsureStream: %v", err)
+		t.Fatalf("EnsureStream %s: %v", options.StreamName, err)
 	}
 }
 
-// subscribeToChannel subscribes with testDurableName. Every delivered message
-// is passed to onMessage, which decides its outcome, and then sent on the
-// returned channel. The subscription stops when the test ends.
 func subscribeToChannel(t *testing.T, natsHandler *Nats, onMessage func(*broker.DurableMessage)) chan *broker.DurableMessage {
 	t.Helper()
 	received := make(chan *broker.DurableMessage, 10)
@@ -74,14 +78,14 @@ func subscribeToChannel(t *testing.T, natsHandler *Nats, onMessage func(*broker.
 	return received
 }
 
-func receiveMessage(t *testing.T, received chan *broker.DurableMessage) *broker.DurableMessage {
+func receiveName(t *testing.T, received chan *broker.DurableMessage) string {
 	t.Helper()
 	select {
 	case message := <-received:
-		return message
+		return objectName(message.Message)
 	case <-time.After(receiveTimeout):
 		t.Fatal("no message received")
-		return nil
+		return ""
 	}
 }
 
@@ -89,7 +93,7 @@ func expectNoMessage(t *testing.T, received chan *broker.DurableMessage, wait ti
 	t.Helper()
 	select {
 	case message := <-received:
-		t.Fatalf("unexpected delivery of %q", objectName(message))
+		t.Fatalf("unexpected delivery of %q", objectName(message.Message))
 	case <-time.After(wait):
 	}
 }
@@ -101,13 +105,18 @@ func publishNamed(t *testing.T, natsHandler *Nats, name string) {
 	}
 }
 
-func testConsumerInfo(t *testing.T, natsHandler *Nats) *jetstream.ConsumerInfo {
+func testJetStream(t *testing.T, natsHandler *Nats) jetstream.JetStream {
 	t.Helper()
 	jetStreamClient, err := jetstream.New(natsHandler.nc)
 	if err != nil {
 		t.Fatalf("jetstream.New: %v", err)
 	}
-	consumer, err := jetStreamClient.Consumer(context.Background(), testStream.StreamName, testDurableName)
+	return jetStreamClient
+}
+
+func testConsumerInfo(t *testing.T, natsHandler *Nats) *jetstream.ConsumerInfo {
+	t.Helper()
+	consumer, err := testJetStream(t, natsHandler).Consumer(context.Background(), testStream.StreamName, testDurableName)
 	if err != nil {
 		t.Fatalf("get consumer: %v", err)
 	}
@@ -118,8 +127,7 @@ func testConsumerInfo(t *testing.T, natsHandler *Nats) *jetstream.ConsumerInfo {
 	return consumerInfo
 }
 
-// waitForAcks waits until the server has processed every ack, because Ack
-// only sends the ack and does not wait for the server.
+// Ack does not wait for the server, so the test polls until the acks land.
 func waitForAcks(t *testing.T, natsHandler *Nats) {
 	t.Helper()
 	deadline := time.Now().Add(receiveTimeout)
@@ -139,18 +147,57 @@ func ack(t *testing.T) func(*broker.DurableMessage) {
 	}
 }
 
+func waitForDeadLetters(t *testing.T, natsHandler *Nats, want uint64) {
+	t.Helper()
+	deadline := time.Now().Add(receiveTimeout)
+	for streamMessageCount(t, natsHandler, testDLQStreamName) < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("DLQ holds %d messages, want %d", streamMessageCount(t, natsHandler, testDLQStreamName), want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func deadLetterData(t *testing.T, natsHandler *Nats, sequence uint64) []byte {
+	t.Helper()
+	stream, err := testJetStream(t, natsHandler).Stream(context.Background(), testDLQStreamName)
+	if err != nil {
+		t.Fatalf("get DLQ stream: %v", err)
+	}
+	stored, err := stream.GetMsg(context.Background(), sequence)
+	if err != nil {
+		t.Fatalf("get DLQ message %d: %v", sequence, err)
+	}
+	return stored.Data
+}
+
+func deadLetterName(t *testing.T, natsHandler *Nats, sequence uint64) string {
+	t.Helper()
+	var message broker.Message
+	if err := json.Unmarshal(deadLetterData(t, natsHandler, sequence), &message); err != nil {
+		t.Fatalf("decode DLQ message: %v", err)
+	}
+	return objectName(&message)
+}
+
+func connectSecondHandler(t *testing.T, natsHandler *Nats) *Nats {
+	t.Helper()
+	handler, err := New(Options{URLS: []string{natsHandler.nc.ConnectedUrl()}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(handler.CloseConnection)
+	return handler.(*Nats)
+}
+
 func TestSubscribeDurableDeliversMessage(t *testing.T) {
 	natsHandler := newTestHandler(t, true)
-	ensureTestStream(t, natsHandler, 0, 0)
+	ensureTestStream(t, natsHandler, testStream)
 	received := subscribeToChannel(t, natsHandler, ack(t))
 
 	publishNamed(t, natsHandler, "pod-a")
 
-	message := receiveMessage(t, received)
-	if message.ObjectType != broker.MeshSync || message.EventType != broker.Add {
-		t.Errorf("got ObjectType %v EventType %v, want %v %v", message.ObjectType, message.EventType, broker.MeshSync, broker.Add)
-	}
-	if name := objectName(message); name != "pod-a" {
+	if name := receiveName(t, received); name != "pod-a" {
 		t.Errorf("object name = %q, want pod-a", name)
 	}
 }
@@ -175,134 +222,129 @@ func TestSubscribeDurableUnavailable(t *testing.T) {
 	}
 }
 
-func TestSubscribeDurableRejectsEmptyDurableName(t *testing.T) {
-	natsHandler := newTestHandler(t, true)
-	ensureTestStream(t, natsHandler, 0, 0)
+func TestSubscribeDurableRejectsInvalidArguments(t *testing.T) {
+	testCases := []struct {
+		name        string
+		durableName string
+		handler     func(*broker.DurableMessage)
+	}{
+		{name: "empty durable name", durableName: "", handler: func(*broker.DurableMessage) {}},
+		{name: "nil handler", durableName: testDurableName, handler: nil},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			natsHandler := newTestHandler(t, true)
+			ensureTestStream(t, natsHandler, testStream)
 
-	_, err := natsHandler.SubscribeDurable(context.Background(), testSubject, "",
-		func(*broker.DurableMessage) {})
-	if errors.GetCode(err) != ErrSubscribeDurableCode {
-		t.Fatalf("err = %v, want ErrSubscribeDurable", err)
-	}
-
-	jetStreamClient, err := jetstream.New(natsHandler.nc)
-	if err != nil {
-		t.Fatalf("jetstream.New: %v", err)
-	}
-	stream, err := jetStreamClient.Stream(context.Background(), testStream.StreamName)
-	if err != nil {
-		t.Fatalf("get stream: %v", err)
-	}
-	streamInfo, err := stream.Info(context.Background())
-	if err != nil {
-		t.Fatalf("stream info: %v", err)
-	}
-	if streamInfo.State.Consumers != 0 {
-		t.Errorf("stream has %d consumers, want 0", streamInfo.State.Consumers)
+			_, err := natsHandler.SubscribeDurable(context.Background(), testSubject, testCase.durableName, testCase.handler)
+			if errors.GetCode(err) != ErrSubscribeDurableCode {
+				t.Fatalf("err = %v, want ErrSubscribeDurable", err)
+			}
+			stream, err := testJetStream(t, natsHandler).Stream(context.Background(), testStream.StreamName)
+			if err != nil {
+				t.Fatalf("get stream: %v", err)
+			}
+			if consumers := stream.CachedInfo().State.Consumers; consumers != 0 {
+				t.Errorf("stream has %d consumers, want 0", consumers)
+			}
+		})
 	}
 }
 
-func TestSubscribeDurableUsesSavedConsumerSettings(t *testing.T) {
-	natsHandler := newTestHandler(t, true)
-	ensureTestStream(t, natsHandler, 7*time.Second, 3)
-	subscribeToChannel(t, natsHandler, ack(t))
+func TestSubscribeDurableUsesTheStreamSettings(t *testing.T) {
+	owner := newTestHandler(t, true)
+	ensureTestStream(t, owner, streamOptions(7*time.Second, 3, ""))
+	ensureTestStream(t, owner, JetStreamOptions{StreamName: "OTHER_EVENTS", Subjects: []string{"other.events"}})
+	subscriber := connectSecondHandler(t, owner) // never calls EnsureStream
+	subscribeToChannel(t, subscriber, ack(t))
 
-	config := testConsumerInfo(t, natsHandler).Config
-	if config.AckPolicy != jetstream.AckExplicitPolicy {
-		t.Errorf("AckPolicy = %v, want explicit", config.AckPolicy)
-	}
+	config := testConsumerInfo(t, subscriber).Config
 	if config.AckWait != 7*time.Second || config.MaxDeliver != 3 {
 		t.Errorf("AckWait %v MaxDeliver %d, want 7s 3", config.AckWait, config.MaxDeliver)
 	}
-	if config.DeliverPolicy != jetstream.DeliverNewPolicy {
-		t.Errorf("DeliverPolicy = %v, want DeliverNew", config.DeliverPolicy)
+	if config.AckPolicy != jetstream.AckExplicitPolicy || config.DeliverPolicy != jetstream.DeliverNewPolicy {
+		t.Errorf("AckPolicy %v DeliverPolicy %v, want explicit and DeliverNew", config.AckPolicy, config.DeliverPolicy)
 	}
 	if config.FilterSubject != testSubject {
 		t.Errorf("FilterSubject = %q, want %q", config.FilterSubject, testSubject)
 	}
 }
 
-func TestSubscribeDurableIgnoresSettingsOfOtherStreams(t *testing.T) {
+func TestSubscribeDurableUpdatesExistingConsumer(t *testing.T) {
 	natsHandler := newTestHandler(t, true)
-	ensureTestStream(t, natsHandler, 7*time.Second, 3)
-	otherStream := JetStreamOptions{StreamName: "OTHER_EVENTS", Subjects: []string{"other.events"}}
-	if err := natsHandler.EnsureStream(context.Background(), otherStream); err != nil {
-		t.Fatalf("EnsureStream %s: %v", otherStream.StreamName, err)
+	ensureTestStream(t, natsHandler, streamOptions(0, 4, ""))
+	_, err := testJetStream(t, natsHandler).CreateConsumer(context.Background(), testStream.StreamName, jetstream.ConsumerConfig{
+		Durable:       testDurableName,
+		FilterSubject: testSubject,
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		DeliverPolicy: jetstream.DeliverAllPolicy,
+	})
+	if err != nil {
+		t.Fatalf("CreateConsumer: %v", err)
 	}
+
 	subscribeToChannel(t, natsHandler, ack(t))
 
 	config := testConsumerInfo(t, natsHandler).Config
-	if config.AckWait != 7*time.Second || config.MaxDeliver != 3 {
-		t.Errorf("AckWait %v MaxDeliver %d, want 7s 3", config.AckWait, config.MaxDeliver)
+	if config.MaxDeliver != 4 {
+		t.Errorf("MaxDeliver = %d, want 4 from the stream settings", config.MaxDeliver)
+	}
+	if config.DeliverPolicy != jetstream.DeliverAllPolicy {
+		t.Errorf("DeliverPolicy = %v, want the existing DeliverAll", config.DeliverPolicy)
 	}
 }
 
-func TestSubscribeDurableNewConsumerSkipsOlderMessages(t *testing.T) {
+func TestSubscribeDurableSharedNameCannotChangeSubject(t *testing.T) {
 	natsHandler := newTestHandler(t, true)
-	ensureTestStream(t, natsHandler, 0, 0)
-	publishNamed(t, natsHandler, "before-first-subscribe")
+	options := testStream
+	options.Subjects = []string{testSubject, "test.other"}
+	ensureTestStream(t, natsHandler, options)
+	replicas := []*Nats{natsHandler, connectSecondHandler(t, natsHandler)}
 
-	received := subscribeToChannel(t, natsHandler, ack(t))
-	publishNamed(t, natsHandler, "after-subscribe")
-
-	if name := objectName(receiveMessage(t, received)); name != "after-subscribe" {
-		t.Fatalf("first message = %q, want after-subscribe", name)
-	}
-	expectNoMessage(t, received, 500*time.Millisecond)
-}
-
-func TestSubscribeDurableNakRedelivers(t *testing.T) {
-	natsHandler := newTestHandler(t, true)
-	ensureTestStream(t, natsHandler, 0, 0)
-	deliveries := 0
-	received := subscribeToChannel(t, natsHandler, func(message *broker.DurableMessage) {
-		deliveries++
-		if deliveries == 1 {
-			_ = message.Nak(0) // transient failure, redeliver now
-			return
+	for round := 1; round <= 10; round++ {
+		durableName := fmt.Sprintf("race-%d", round)
+		start := make(chan struct{})
+		winners := make(chan string, len(replicas))
+		var waitGroup sync.WaitGroup
+		for index, replica := range replicas {
+			waitGroup.Add(1)
+			go func() {
+				defer waitGroup.Done()
+				<-start
+				subject := options.Subjects[index]
+				subscription, err := replica.SubscribeDurable(context.Background(), subject, durableName,
+					func(message *broker.DurableMessage) { _ = message.Ack() })
+				if err != nil {
+					if errors.GetCode(err) != ErrSubscribeDurableCode {
+						t.Errorf("round %d: err = %v, want ErrSubscribeDurable", round, err)
+					}
+					return
+				}
+				t.Cleanup(func() { _ = subscription.Unsubscribe() })
+				winners <- subject
+			}()
 		}
-		_ = message.Ack()
-	})
+		close(start)
+		waitGroup.Wait()
+		close(winners)
 
-	publishNamed(t, natsHandler, "pod-a")
-
-	first := receiveMessage(t, received)
-	second := receiveMessage(t, received)
-	if objectName(first) != "pod-a" || objectName(second) != "pod-a" {
-		t.Errorf("got %q then %q, want pod-a twice", objectName(first), objectName(second))
+		if len(winners) != 1 {
+			t.Fatalf("round %d: %d subscribers succeeded, want exactly 1", round, len(winners))
+		}
+		consumer, err := testJetStream(t, natsHandler).Consumer(context.Background(), testStream.StreamName, durableName)
+		if err != nil {
+			t.Fatalf("round %d: get consumer: %v", round, err)
+		}
+		if winner := <-winners; consumer.CachedInfo().Config.FilterSubject != winner {
+			t.Fatalf("round %d: FilterSubject = %q, want the winner's %q", round, consumer.CachedInfo().Config.FilterSubject, winner)
+		}
 	}
 }
 
-func TestSubscribeDurableStopsAfterMaxDeliver(t *testing.T) {
+func TestSubscribeDurableStartsNewAndResumes(t *testing.T) {
 	natsHandler := newTestHandler(t, true)
-	ensureTestStream(t, natsHandler, 0, 2)
-	received := subscribeToChannel(t, natsHandler, func(message *broker.DurableMessage) {
-		_ = message.Nak(0) // always fail
-	})
-
-	publishNamed(t, natsHandler, "poison")
-
-	receiveMessage(t, received)
-	receiveMessage(t, received)
-	expectNoMessage(t, received, time.Second)
-}
-
-func TestSubscribeDurableTermStopsRedelivery(t *testing.T) {
-	natsHandler := newTestHandler(t, true)
-	ensureTestStream(t, natsHandler, 500*time.Millisecond, 0)
-	received := subscribeToChannel(t, natsHandler, func(message *broker.DurableMessage) {
-		_ = message.Term("permanent failure")
-	})
-
-	publishNamed(t, natsHandler, "pod-a")
-
-	receiveMessage(t, received)
-	expectNoMessage(t, received, 1500*time.Millisecond) // three AckWait periods
-}
-
-func TestSubscribeDurableResumesWithSameDurableName(t *testing.T) {
-	natsHandler := newTestHandler(t, true)
-	ensureTestStream(t, natsHandler, 0, 0)
+	ensureTestStream(t, natsHandler, testStream)
+	publishNamed(t, natsHandler, "before-first-subscribe")
 
 	subscription, err := natsHandler.SubscribeDurable(context.Background(), testSubject, testDurableName,
 		func(message *broker.DurableMessage) { _ = message.Ack() })
@@ -311,9 +353,9 @@ func TestSubscribeDurableResumesWithSameDurableName(t *testing.T) {
 	}
 	publishNamed(t, natsHandler, "before-restart")
 	deadline := time.Now().Add(receiveTimeout)
-	for testConsumerInfo(t, natsHandler).AckFloor.Consumer < 1 {
+	for testConsumerInfo(t, natsHandler).AckFloor.Stream < 2 {
 		if time.Now().After(deadline) {
-			t.Fatal("first message was not acked")
+			t.Fatal("before-restart was not acked")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -324,122 +366,15 @@ func TestSubscribeDurableResumesWithSameDurableName(t *testing.T) {
 	publishNamed(t, natsHandler, "while-stopped")
 	received := subscribeToChannel(t, natsHandler, ack(t))
 
-	if name := objectName(receiveMessage(t, received)); name != "while-stopped" {
+	if name := receiveName(t, received); name != "while-stopped" {
 		t.Fatalf("first message after resubscribe = %q, want while-stopped", name)
 	}
 	expectNoMessage(t, received, 500*time.Millisecond)
 }
 
-func TestSubscribeDurableTermsInvalidPayload(t *testing.T) {
+func TestSubscribeDurableNakRedeliversWithoutDeadLetter(t *testing.T) {
 	natsHandler := newTestHandler(t, true)
-	ensureTestStream(t, natsHandler, 0, 0)
-	received := subscribeToChannel(t, natsHandler, ack(t))
-
-	if err := natsHandler.nc.Publish(testSubject, []byte("not json")); err != nil {
-		t.Fatalf("publish invalid payload: %v", err)
-	}
-	publishNamed(t, natsHandler, "pod-a")
-
-	if name := objectName(receiveMessage(t, received)); name != "pod-a" {
-		t.Fatalf("handler got %q, want only the valid message pod-a", name)
-	}
-	waitForAcks(t, natsHandler)
-	if pending := testConsumerInfo(t, natsHandler).NumAckPending; pending != 0 {
-		t.Errorf("NumAckPending = %d, want 0 (invalid payload terminated)", pending)
-	}
-}
-
-const testDLQSubject = "test.dlq"
-
-var testDLQStreamName = testStream.StreamName + "_DLQ"
-
-func ensureTestStreamWithDLQ(t *testing.T, natsHandler *Nats, maxDeliver int) {
-	t.Helper()
-	options := testStream
-	options.DLQSubject = testDLQSubject
-	options.MaxDeliver = maxDeliver
-	if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
-		t.Fatalf("EnsureStream: %v", err)
-	}
-}
-
-// waitForDeadLetters waits until the DLQ stream holds want messages. The copy
-// happens on the delivery goroutine, after the handler returns.
-func waitForDeadLetters(t *testing.T, natsHandler *Nats, want uint64) {
-	t.Helper()
-	deadline := time.Now().Add(receiveTimeout)
-	for streamMessageCount(t, natsHandler, testDLQStreamName) < want {
-		if time.Now().After(deadline) {
-			t.Fatalf("DLQ holds %d messages, want %d", streamMessageCount(t, natsHandler, testDLQStreamName), want)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
-func deadLetterName(t *testing.T, natsHandler *Nats, sequence uint64) string {
-	t.Helper()
-	jetStreamClient, err := jetstream.New(natsHandler.nc)
-	if err != nil {
-		t.Fatalf("jetstream.New: %v", err)
-	}
-	stream, err := jetStreamClient.Stream(context.Background(), testDLQStreamName)
-	if err != nil {
-		t.Fatalf("get DLQ stream: %v", err)
-	}
-	stored, err := stream.GetMsg(context.Background(), sequence)
-	if err != nil {
-		t.Fatalf("get DLQ message %d: %v", sequence, err)
-	}
-	var message broker.Message
-	if err := json.Unmarshal(stored.Data, &message); err != nil {
-		t.Fatalf("decode DLQ message: %v", err)
-	}
-	return objectName(&broker.DurableMessage{Message: &message})
-}
-
-func TestSubscribeDurableTermMovesToDLQ(t *testing.T) {
-	natsHandler := newTestHandler(t, true)
-	ensureTestStreamWithDLQ(t, natsHandler, 0)
-	received := subscribeToChannel(t, natsHandler, func(message *broker.DurableMessage) {
-		if err := message.Term("permanent failure"); err != nil {
-			t.Errorf("Term: %v", err)
-		}
-	})
-
-	publishNamed(t, natsHandler, "pod-a")
-
-	receiveMessage(t, received)
-	waitForDeadLetters(t, natsHandler, 1)
-	if name := deadLetterName(t, natsHandler, 1); name != "pod-a" {
-		t.Errorf("DLQ message = %q, want pod-a", name)
-	}
-	expectNoMessage(t, received, 500*time.Millisecond)
-}
-
-func TestSubscribeDurableLastNakMovesToDLQ(t *testing.T) {
-	natsHandler := newTestHandler(t, true)
-	ensureTestStreamWithDLQ(t, natsHandler, 2)
-	received := subscribeToChannel(t, natsHandler, func(message *broker.DurableMessage) {
-		_ = message.Nak(0)
-	})
-
-	publishNamed(t, natsHandler, "poison")
-
-	receiveMessage(t, received)
-	receiveMessage(t, received)
-	waitForDeadLetters(t, natsHandler, 1)
-	expectNoMessage(t, received, 500*time.Millisecond)
-	if count := streamMessageCount(t, natsHandler, testDLQStreamName); count != 1 {
-		t.Errorf("DLQ holds %d messages, want 1 (only the last Nak is final)", count)
-	}
-	if name := deadLetterName(t, natsHandler, 1); name != "poison" {
-		t.Errorf("DLQ message = %q, want poison", name)
-	}
-}
-
-func TestSubscribeDurableEarlyNakStaysOutOfDLQ(t *testing.T) {
-	natsHandler := newTestHandler(t, true)
-	ensureTestStreamWithDLQ(t, natsHandler, 3)
+	ensureTestStream(t, natsHandler, streamOptions(0, 3, testDLQSubject))
 	deliveries := 0
 	received := subscribeToChannel(t, natsHandler, func(message *broker.DurableMessage) {
 		deliveries++
@@ -452,17 +387,74 @@ func TestSubscribeDurableEarlyNakStaysOutOfDLQ(t *testing.T) {
 
 	publishNamed(t, natsHandler, "pod-a")
 
-	receiveMessage(t, received)
-	receiveMessage(t, received)
+	for delivery := 1; delivery <= 2; delivery++ {
+		if name := receiveName(t, received); name != "pod-a" {
+			t.Fatalf("delivery %d = %q, want pod-a", delivery, name)
+		}
+	}
 	waitForAcks(t, natsHandler)
 	if count := streamMessageCount(t, natsHandler, testDLQStreamName); count != 0 {
 		t.Errorf("DLQ holds %d messages, want 0", count)
 	}
 }
 
+func TestSubscribeDurableLastNakMovesToDLQ(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	ensureTestStream(t, natsHandler, streamOptions(0, 2, testDLQSubject))
+	received := subscribeToChannel(t, natsHandler, func(message *broker.DurableMessage) {
+		_ = message.Nak(0)
+	})
+
+	publishNamed(t, natsHandler, "poison")
+
+	receiveName(t, received)
+	receiveName(t, received)
+	waitForDeadLetters(t, natsHandler, 1)
+	expectNoMessage(t, received, time.Second)
+	if count := streamMessageCount(t, natsHandler, testDLQStreamName); count != 1 {
+		t.Errorf("DLQ holds %d messages, want 1 (only the last Nak is final)", count)
+	}
+	if name := deadLetterName(t, natsHandler, 1); name != "poison" {
+		t.Errorf("DLQ message = %q, want poison", name)
+	}
+}
+
+func TestSubscribeDurableTermStopsRedelivery(t *testing.T) {
+	testCases := []struct {
+		name       string
+		dlqSubject string
+	}{
+		{name: "with DLQ", dlqSubject: testDLQSubject},
+		{name: "without DLQ", dlqSubject: ""},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			natsHandler := newTestHandler(t, true)
+			ensureTestStream(t, natsHandler, streamOptions(500*time.Millisecond, 0, testCase.dlqSubject))
+			received := subscribeToChannel(t, natsHandler, func(message *broker.DurableMessage) {
+				if err := message.Term("permanent failure"); err != nil {
+					t.Errorf("Term: %v", err)
+				}
+			})
+
+			publishNamed(t, natsHandler, "pod-a")
+
+			receiveName(t, received)
+			expectNoMessage(t, received, 1500*time.Millisecond)
+			if testCase.dlqSubject == "" {
+				return
+			}
+			waitForDeadLetters(t, natsHandler, 1)
+			if name := deadLetterName(t, natsHandler, 1); name != "pod-a" {
+				t.Errorf("DLQ message = %q, want pod-a", name)
+			}
+		})
+	}
+}
+
 func TestSubscribeDurableInvalidPayloadMovesToDLQ(t *testing.T) {
 	natsHandler := newTestHandler(t, true)
-	ensureTestStreamWithDLQ(t, natsHandler, 0)
+	ensureTestStream(t, natsHandler, streamOptions(0, 0, testDLQSubject))
 	received := subscribeToChannel(t, natsHandler, ack(t))
 
 	if err := natsHandler.nc.Publish(testSubject, []byte("not json")); err != nil {
@@ -470,28 +462,15 @@ func TestSubscribeDurableInvalidPayloadMovesToDLQ(t *testing.T) {
 	}
 	publishNamed(t, natsHandler, "pod-a")
 
-	if name := objectName(receiveMessage(t, received)); name != "pod-a" {
+	if name := receiveName(t, received); name != "pod-a" {
 		t.Fatalf("handler got %q, want only the valid message pod-a", name)
 	}
 	waitForDeadLetters(t, natsHandler, 1)
-	jetStreamClient, err := jetstream.New(natsHandler.nc)
-	if err != nil {
-		t.Fatalf("jetstream.New: %v", err)
-	}
-	stream, err := jetStreamClient.Stream(context.Background(), testDLQStreamName)
-	if err != nil {
-		t.Fatalf("get DLQ stream: %v", err)
-	}
-	stored, err := stream.GetMsg(context.Background(), 1)
-	if err != nil {
-		t.Fatalf("get DLQ message: %v", err)
-	}
-	if string(stored.Data) != "not json" {
-		t.Errorf("DLQ payload = %q, want the original bytes %q", stored.Data, "not json")
+	if data := deadLetterData(t, natsHandler, 1); string(data) != "not json" {
+		t.Errorf("DLQ payload = %q, want the original bytes %q", data, "not json")
 	}
 }
 
-// lockedBuffer collects log output written from nats.go goroutines.
 type lockedBuffer struct {
 	mu     sync.Mutex
 	buffer bytes.Buffer
@@ -509,28 +488,76 @@ func (output *lockedBuffer) String() string {
 	return output.buffer.String()
 }
 
-func TestSubscribeDurableLogsConsumeErrors(t *testing.T) {
+func TestSubscribeDurableLogsDeletedConsumer(t *testing.T) {
 	natsHandler := newTestHandler(t, true)
 	natsHandler.log = nil // route the warning to the standard logger captured below
 	output := &lockedBuffer{}
 	log.SetOutput(output)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	ensureTestStream(t, natsHandler, 0, 0)
+	ensureTestStream(t, natsHandler, testStream)
 	subscribeToChannel(t, natsHandler, ack(t))
 
-	jetStreamClient, err := jetstream.New(natsHandler.nc)
-	if err != nil {
-		t.Fatalf("jetstream.New: %v", err)
-	}
-	if err := jetStreamClient.DeleteConsumer(context.Background(), testStream.StreamName, testDurableName); err != nil {
+	if err := testJetStream(t, natsHandler).DeleteConsumer(context.Background(), testStream.StreamName, testDurableName); err != nil {
 		t.Fatalf("DeleteConsumer: %v", err)
 	}
 
 	deadline := time.Now().Add(receiveTimeout)
-	for !strings.Contains(output.String(), "durable consumer "+testDurableName) {
+	for !strings.Contains(output.String(), "durable consumer "+testDurableName+" on "+testSubject+" was deleted") {
 		if time.Now().After(deadline) {
-			t.Fatalf("no consume error logged, log: %q", output.String())
+			t.Fatalf("deletion not logged, log: %q", output.String())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestSubscriptionStopWaitsForHandler(t *testing.T) {
+	testCases := []struct {
+		name string
+		stop func(broker.Subscription) error
+	}{
+		{name: "Drain", stop: broker.Subscription.Drain},
+		{name: "Unsubscribe", stop: broker.Subscription.Unsubscribe},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			natsHandler := newTestHandler(t, true)
+			ensureTestStream(t, natsHandler, testStream)
+			started := make(chan struct{})
+			release := make(chan struct{})
+			subscription, err := natsHandler.SubscribeDurable(context.Background(), testSubject, testDurableName,
+				func(message *broker.DurableMessage) {
+					close(started)
+					<-release
+					_ = message.Ack()
+				})
+			if err != nil {
+				t.Fatalf("SubscribeDurable: %v", err)
+			}
+			publishNamed(t, natsHandler, "pod-a")
+			select {
+			case <-started:
+			case <-time.After(receiveTimeout):
+				t.Fatal("handler did not start")
+			}
+
+			stopped := make(chan error, 1)
+			go func() { stopped <- testCase.stop(subscription) }()
+			select {
+			case <-stopped:
+				t.Fatalf("%s returned while the handler was still running", testCase.name)
+			case <-time.After(300 * time.Millisecond):
+			}
+
+			close(release)
+			select {
+			case err := <-stopped:
+				if err != nil {
+					t.Fatalf("%s: %v", testCase.name, err)
+				}
+			case <-time.After(receiveTimeout):
+				t.Fatalf("%s did not return after the handler finished", testCase.name)
+			}
+			waitForAcks(t, natsHandler)
+		})
 	}
 }

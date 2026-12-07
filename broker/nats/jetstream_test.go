@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -234,25 +233,47 @@ func TestPublishDurableWithoutStreamButCoreSubscriber(t *testing.T) {
 	}
 }
 
-func TestConsumerDefaultsBeforeEnsureStream(t *testing.T) {
+func TestConsumerSettingsFromMetadata(t *testing.T) {
+	defaults := consumerSettings{AckWait: defaultAckWait, MaxDeliver: defaultMaxDeliver}
 	testCases := []struct {
-		name        string
-		natsHandler *Nats
+		name     string
+		metadata map[string]string
+		want     consumerSettings
 	}{
-		{name: "handler from New", natsHandler: newTestHandler(t, true)},
-		{name: "empty handler without a store", natsHandler: &Nats{}},
+		{name: "stream without metadata", metadata: nil, want: defaults},
+		{
+			name:     "values that do not parse",
+			metadata: map[string]string{metadataAckWait: "soon", metadataMaxDeliver: "many"},
+			want:     defaults,
+		},
+		{
+			name: "stored values",
+			metadata: map[string]string{
+				metadataAckWait: "7s", metadataMaxDeliver: "3", metadataDLQSubject: "test.dlq",
+				"_nats.req.level": "0", // the server adds its own keys
+			},
+			want: consumerSettings{AckWait: 7 * time.Second, MaxDeliver: 3, DLQSubject: "test.dlq"},
+		},
 	}
-	want := consumerSettings{AckWait: defaultAckWait, MaxDeliver: defaultMaxDeliver}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := testCase.natsHandler.loadConsumerDefaults(testStream.StreamName); got != want {
-				t.Errorf("loadConsumerDefaults = %+v, want %+v", got, want)
+			if got := consumerSettingsFromMetadata(testCase.metadata); got != testCase.want {
+				t.Errorf("consumerSettingsFromMetadata = %+v, want %+v", got, testCase.want)
 			}
 		})
 	}
 }
 
-func TestEnsureStreamSavesConsumerSettings(t *testing.T) {
+func storedConsumerSettings(t *testing.T, natsHandler *Nats, streamName string) consumerSettings {
+	t.Helper()
+	config, ok := streamExists(t, natsHandler, streamName)
+	if !ok {
+		t.Fatalf("stream %s does not exist", streamName)
+	}
+	return consumerSettingsFromMetadata(config.Metadata)
+}
+
+func TestEnsureStreamStoresConsumerSettings(t *testing.T) {
 	testCases := []struct {
 		name       string
 		ackWait    time.Duration
@@ -286,66 +307,46 @@ func TestEnsureStreamSavesConsumerSettings(t *testing.T) {
 			if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
 				t.Fatalf("EnsureStream: %v", err)
 			}
-			if got := natsHandler.loadConsumerDefaults(testStream.StreamName); got != testCase.want {
-				t.Errorf("loadConsumerDefaults = %+v, want %+v", got, testCase.want)
+			if got := storedConsumerSettings(t, natsHandler, testStream.StreamName); got != testCase.want {
+				t.Errorf("stored settings = %+v, want %+v", got, testCase.want)
 			}
 		})
 	}
 }
 
-func TestEnsureStreamFailureDoesNotSaveConsumerSettings(t *testing.T) {
-	natsHandler := newTestHandler(t, false)
+func TestEnsureStreamUpdatesStoredSettings(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
 	options := testStream
-	options.AckWait = 10 * time.Second
 	options.MaxDeliver = 3
-	if err := natsHandler.EnsureStream(context.Background(), options); err == nil {
-		t.Fatal("EnsureStream succeeded without JetStream")
+	options.DLQSubject = "test.dlq"
+	if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
+		t.Fatalf("first EnsureStream: %v", err)
+	}
+	if err := natsHandler.EnsureStream(context.Background(), testStream); err != nil {
+		t.Fatalf("second EnsureStream: %v", err)
 	}
 	want := consumerSettings{AckWait: defaultAckWait, MaxDeliver: defaultMaxDeliver}
-	if got := natsHandler.loadConsumerDefaults(testStream.StreamName); got != want {
-		t.Errorf("loadConsumerDefaults = %+v, want %+v", got, want)
+	if got := storedConsumerSettings(t, natsHandler, testStream.StreamName); got != want {
+		t.Errorf("stored settings = %+v, want %+v", got, want)
 	}
 }
 
-func TestEnsureStreamKeepsSettingsPerStream(t *testing.T) {
+func TestEnsureStreamCapsDLQDuplicates(t *testing.T) {
 	natsHandler := newTestHandler(t, true)
-	first := testStream
-	first.MaxDeliver = 3
-	first.DLQSubject = "test.dlq"
-	second := JetStreamOptions{StreamName: "OTHER_EVENTS", Subjects: []string{"other.events"}}
-	for _, options := range []JetStreamOptions{first, second} {
-		if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
-			t.Fatalf("EnsureStream %s: %v", options.StreamName, err)
-		}
+	options := testStream
+	options.DLQSubject = "test.dlq"
+	options.MaxAge = 30 * 24 * time.Hour
+	options.Duplicates = 10 * 24 * time.Hour
+	if err := natsHandler.EnsureStream(context.Background(), options); err != nil {
+		t.Fatalf("EnsureStream: %v", err)
 	}
-
-	wantFirst := consumerSettings{AckWait: defaultAckWait, MaxDeliver: 3, DLQSubject: "test.dlq"}
-	if got := natsHandler.loadConsumerDefaults(first.StreamName); got != wantFirst {
-		t.Errorf("%s settings = %+v, want %+v", first.StreamName, got, wantFirst)
+	config, ok := streamExists(t, natsHandler, testStream.StreamName+"_DLQ")
+	if !ok {
+		t.Fatal("DLQ stream was not created")
 	}
-	wantSecond := consumerSettings{AckWait: defaultAckWait, MaxDeliver: defaultMaxDeliver}
-	if got := natsHandler.loadConsumerDefaults(second.StreamName); got != wantSecond {
-		t.Errorf("%s settings = %+v, want %+v", second.StreamName, got, wantSecond)
+	if config.Duplicates != defaultDLQMaxAge {
+		t.Errorf("DLQ Duplicates = %v, want %v", config.Duplicates, defaultDLQMaxAge)
 	}
-}
-
-// TestConsumerDefaultsConcurrentAccess only fails under -race (make test sets it)
-// if saving and loading the consumer settings is not synchronized.
-func TestConsumerDefaultsConcurrentAccess(t *testing.T) {
-	natsHandler := &Nats{consumer: &consumerStore{}}
-	var waitGroup sync.WaitGroup
-	for worker := 1; worker <= 10; worker++ {
-		waitGroup.Add(2)
-		go func() {
-			defer waitGroup.Done()
-			natsHandler.saveConsumerDefaults(testStream.StreamName, consumerSettings{AckWait: time.Duration(worker) * time.Second, MaxDeliver: worker})
-		}()
-		go func() {
-			defer waitGroup.Done()
-			natsHandler.loadConsumerDefaults(testStream.StreamName)
-		}()
-	}
-	waitGroup.Wait()
 }
 
 func streamExists(t *testing.T, natsHandler *Nats, streamName string) (jetstream.StreamConfig, bool) {

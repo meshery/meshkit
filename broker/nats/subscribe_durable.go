@@ -1,0 +1,209 @@
+package nats
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/meshery/meshkit/broker"
+	"github.com/nats-io/nats.go/jetstream"
+)
+
+func (n *Nats) SubscribeDurable(ctx context.Context, subject, durableName string, handler func(*broker.DurableMessage)) (broker.Subscription, error) {
+	if n == nil || n.nc == nil {
+		return nil, ErrSubscribeDurable(fmt.Errorf("nats connection is not initialized"))
+	}
+	if durableName == "" {
+		return nil, ErrSubscribeDurable(fmt.Errorf("durable name is empty"))
+	}
+	if handler == nil {
+		return nil, ErrSubscribeDurable(fmt.Errorf("handler is nil"))
+	}
+	jetStreamClient, err := jetstream.New(n.nc)
+	if err != nil {
+		return nil, ErrSubscribeDurable(err)
+	}
+	streamName, settings, err := streamSettings(ctx, jetStreamClient, subject)
+	if err != nil {
+		return nil, err
+	}
+	subscription := &durableSubscription{
+		natsHandler:     n,
+		jetStreamClient: jetStreamClient,
+		streamName:      streamName,
+		subject:         subject,
+		durableName:     durableName,
+		settings:        settings,
+		handler:         handler,
+	}
+	consumer, err := subscription.ensureConsumer(ctx, subscription.consumerConfig())
+	if err != nil {
+		return nil, err
+	}
+	subscription.consumeContext, err = consumer.Consume(subscription.deliver,
+		jetstream.ConsumeErrHandler(subscription.onConsumeError))
+	if err != nil {
+		return nil, ErrSubscribeDurable(err)
+	}
+	return subscription, nil
+}
+
+func streamSettings(ctx context.Context, jetStreamClient jetstream.JetStream, subject string) (string, consumerSettings, error) {
+	streamName, err := jetStreamClient.StreamNameBySubject(ctx, subject)
+	if err != nil {
+		return "", consumerSettings{}, subscribeError(err)
+	}
+	stream, err := jetStreamClient.Stream(ctx, streamName)
+	if err != nil {
+		return "", consumerSettings{}, subscribeError(err)
+	}
+	return streamName, consumerSettingsFromMetadata(stream.CachedInfo().Config.Metadata), nil
+}
+
+func subscribeError(err error) error {
+	if jetStreamMissing(err) {
+		return ErrJetStreamUnavailable(err)
+	}
+	return ErrSubscribeDurable(err)
+}
+
+type durableSubscription struct {
+	natsHandler     *Nats
+	jetStreamClient jetstream.JetStream
+	streamName      string
+	subject         string
+	durableName     string
+	settings        consumerSettings
+	handler         func(*broker.DurableMessage)
+	consumeContext  jetstream.ConsumeContext
+}
+
+func (subscription *durableSubscription) consumerConfig() jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
+		Durable:       subscription.durableName,
+		FilterSubject: subscription.subject,
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		// Only applies on creation: an existing durable resumes from its ack floor.
+		DeliverPolicy: jetstream.DeliverNewPolicy,
+		AckWait:       subscription.settings.AckWait,
+		MaxDeliver:    subscription.settings.MaxDeliver,
+	}
+}
+
+// Not CreateOrUpdateConsumer: it would silently move a consumer to another subject.
+func (subscription *durableSubscription) ensureConsumer(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	consumer, err := subscription.jetStreamClient.CreateConsumer(ctx, subscription.streamName, config)
+	if errors.Is(err, jetstream.ErrConsumerExists) {
+		return subscription.updateConsumer(ctx, config)
+	}
+	if err != nil {
+		return nil, ErrSubscribeDurable(err)
+	}
+	return consumer, nil
+}
+
+// The server refuses to change the deliver policy of an existing consumer.
+func (subscription *durableSubscription) updateConsumer(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	existing, err := subscription.jetStreamClient.Consumer(ctx, subscription.streamName, subscription.durableName)
+	if err != nil {
+		return nil, ErrSubscribeDurable(err)
+	}
+	current := existing.CachedInfo().Config
+	if current.FilterSubject != config.FilterSubject {
+		return nil, ErrSubscribeDurable(fmt.Errorf("consumer %s already filters %s, not %s",
+			subscription.durableName, current.FilterSubject, config.FilterSubject))
+	}
+	config.DeliverPolicy = current.DeliverPolicy
+	config.OptStartSeq = current.OptStartSeq
+	config.OptStartTime = current.OptStartTime
+	consumer, err := subscription.jetStreamClient.UpdateConsumer(ctx, subscription.streamName, config)
+	if err != nil {
+		return nil, ErrSubscribeDurable(err)
+	}
+	return consumer, nil
+}
+
+func (subscription *durableSubscription) onConsumeError(_ jetstream.ConsumeContext, err error) {
+	if errors.Is(err, jetstream.ErrConsumerDeleted) {
+		subscription.natsHandler.logWarnf("durable consumer %s on %s was deleted, delivery stopped until SubscribeDurable is called again",
+			subscription.durableName, subscription.subject)
+		return
+	}
+	subscription.natsHandler.logWarnf("durable consumer %s on %s: %v", subscription.durableName, subscription.subject, err)
+}
+
+func (subscription *durableSubscription) deliver(msg jetstream.Msg) {
+	var message broker.Message
+	if err := json.Unmarshal(msg.Data(), &message); err != nil {
+		subscription.natsHandler.logWarnf("failed to decode durable message on %s: %v", msg.Subject(), err)
+		_ = subscription.deadLetter(msg, "invalid message payload")
+		return
+	}
+	subscription.handler(&broker.DurableMessage{
+		Message: &message,
+		Ack:     msg.Ack,
+		Nak: func(delay time.Duration) error {
+			if isLastDelivery(msg, subscription.settings.MaxDeliver) {
+				return subscription.deadLetter(msg, "max deliveries reached")
+			}
+			return msg.NakWithDelay(delay)
+		},
+		Term: func(reason string) error {
+			return subscription.deadLetter(msg, reason)
+		},
+	})
+}
+
+func isLastDelivery(msg jetstream.Msg, maxDeliver int) bool {
+	if maxDeliver <= 0 {
+		return false
+	}
+	metadata, err := msg.Metadata()
+	if err != nil {
+		return false
+	}
+	return metadata.NumDelivered >= uint64(maxDeliver)
+}
+
+func (subscription *durableSubscription) deadLetter(msg jetstream.Msg, reason string) error {
+	dlqSubject := subscription.settings.DLQSubject
+	if dlqSubject != "" {
+		if err := subscription.publishDeadLetter(msg); err != nil {
+			subscription.natsHandler.logWarnf("failed to move message on %s to DLQ %s: %v", msg.Subject(), dlqSubject, err)
+		} else {
+			subscription.natsHandler.logWarnf("moved message on %s to DLQ %s: %s", msg.Subject(), dlqSubject, reason)
+		}
+	}
+	return msg.TermWithReason(reason)
+}
+
+func (subscription *durableSubscription) publishDeadLetter(msg jetstream.Msg) error {
+	metadata, err := msg.Metadata()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dlqPublishTimeout)
+	defer cancel()
+	messageID := fmt.Sprintf("%s-%d", metadata.Stream, metadata.Sequence.Stream)
+	_, err = subscription.jetStreamClient.Publish(ctx, subscription.settings.DLQSubject, msg.Data(), jetstream.WithMsgID(messageID))
+	return err
+}
+
+func (subscription *durableSubscription) Unsubscribe() error {
+	return subscription.stopAndWait(subscription.consumeContext.Stop)
+}
+
+func (subscription *durableSubscription) Drain() error {
+	return subscription.stopAndWait(subscription.consumeContext.Drain)
+}
+
+// Closed must be taken before stop: afterwards it can return an already closed
+// channel while a handler call is still running.
+func (subscription *durableSubscription) stopAndWait(stop func()) error {
+	closed := subscription.consumeContext.Closed()
+	stop()
+	<-closed
+	return nil
+}
