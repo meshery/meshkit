@@ -1,8 +1,13 @@
 package nats
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log"
+	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -483,5 +488,49 @@ func TestSubscribeDurableInvalidPayloadMovesToDLQ(t *testing.T) {
 	}
 	if string(stored.Data) != "not json" {
 		t.Errorf("DLQ payload = %q, want the original bytes %q", stored.Data, "not json")
+	}
+}
+
+// lockedBuffer collects log output written from nats.go goroutines.
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (output *lockedBuffer) Write(data []byte) (int, error) {
+	output.mu.Lock()
+	defer output.mu.Unlock()
+	return output.buffer.Write(data)
+}
+
+func (output *lockedBuffer) String() string {
+	output.mu.Lock()
+	defer output.mu.Unlock()
+	return output.buffer.String()
+}
+
+func TestSubscribeDurableLogsConsumeErrors(t *testing.T) {
+	natsHandler := newTestHandler(t, true)
+	natsHandler.log = nil // route the warning to the standard logger captured below
+	output := &lockedBuffer{}
+	log.SetOutput(output)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	ensureTestStream(t, natsHandler, 0, 0)
+	subscribeToChannel(t, natsHandler, ack(t))
+
+	jetStreamClient, err := jetstream.New(natsHandler.nc)
+	if err != nil {
+		t.Fatalf("jetstream.New: %v", err)
+	}
+	if err := jetStreamClient.DeleteConsumer(context.Background(), testStream.StreamName, testDurableName); err != nil {
+		t.Fatalf("DeleteConsumer: %v", err)
+	}
+
+	deadline := time.Now().Add(receiveTimeout)
+	for !strings.Contains(output.String(), "durable consumer "+testDurableName) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no consume error logged, log: %q", output.String())
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

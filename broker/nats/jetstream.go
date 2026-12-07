@@ -228,9 +228,15 @@ func (n *Nats) SubscribeDurable(ctx context.Context, subject, durableName string
 	if err != nil {
 		return nil, err
 	}
-	consumeContext, err := consumer.Consume(func(msg jetstream.Msg) {
-		n.deliverDurable(msg, settings, handler)
-	})
+	consumeContext, err := consumer.Consume(
+		func(msg jetstream.Msg) {
+			n.deliverDurable(msg, settings, handler)
+		},
+		// Without a handler nats.go drops these errors, for example a deleted consumer.
+		jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+			n.logWarnf("durable consumer %s on %s: %v", durableName, subject, err)
+		}),
+	)
 	if err != nil {
 		return nil, ErrSubscribeDurable(err)
 	}
