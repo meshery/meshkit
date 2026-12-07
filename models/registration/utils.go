@@ -28,14 +28,15 @@ func getEntity(byt []byte) (et entity.Entity, _ error) {
 	}
 	switch sv.SchemaVersion {
 	// Accept every schema version string a component definition is written
-	// with: the legacy v1beta1 string, components.meshery.io/v1beta2 (what
-	// v1beta3.ComponentSchemaVersion names: the components nested in a
-	// v1beta3 design), and components.meshery.io/v1beta3, the default of the
-	// standalone v1beta3 component construct and of its templates. All three
-	// decode into the v1beta3 component definition. Rejecting the v1beta3
-	// string made every model scaffolded by `mesheryctl model init`
-	// unimportable ("No valid component or relationship found").
-	case v1beta1.ComponentSchemaVersion, v1beta3.ComponentSchemaVersion, schema.ComponentSchemaVersionV1Beta3:
+	// with: the legacy v1beta1 string, components.meshery.io/v1beta2
+	// (v1beta3.DesignComponentSchemaVersion: the components nested in a
+	// v1beta3 design), and components.meshery.io/v1beta3
+	// (v1beta3.ComponentSchemaVersion), the default of the standalone v1beta3
+	// component construct and of its templates. All three decode into the
+	// v1beta3 component definition. Rejecting the v1beta3 string made every
+	// model scaffolded by `mesheryctl model init` unimportable ("No valid
+	// component or relationship found").
+	case v1beta1.ComponentSchemaVersion, v1beta3.DesignComponentSchemaVersion, v1beta3.ComponentSchemaVersion:
 		var compDef component.ComponentDefinition
 		err := encoding.Unmarshal(byt, &compDef)
 		if err != nil {

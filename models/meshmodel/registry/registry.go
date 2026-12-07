@@ -15,6 +15,8 @@ import (
 	"github.com/meshery/schemas/models/v1beta1/category"
 	connectionv1beta1 "github.com/meshery/schemas/models/v1beta1/connection"
 	"github.com/meshery/schemas/models/v1beta1/model"
+	modelv1beta2 "github.com/meshery/schemas/models/v1beta2/model"
+	"github.com/meshery/schemas/models/v1beta3"
 	"github.com/meshery/schemas/models/v1beta3/component"
 	connectionv1beta3 "github.com/meshery/schemas/models/v1beta3/connection"
 	"golang.org/x/text/cases"
@@ -191,8 +193,9 @@ func (rm *RegistryManager) GetRegistrant(e entity.Entity) connectionv1beta3.Conn
 
 // RegistrantHostToV1beta3 adapts the schema-fixed v1beta1 registrant/host
 // connection (e.g. model.ModelDefinition.Registrant) to the v1beta3 connection
-// type now exposed by the registry API. Only the fields backed by the
-// `connections` table are carried over. Consumers (e.g. Meshery) that hold a
+// type now exposed by the registry API. Every field backed by the
+// `connections` table is carried over, timestamps and organization included,
+// so a registrant read from the database keeps them. Consumers (e.g. Meshery) that hold a
 // v1beta1 registrant should use this helper to build the v1beta3 host passed to
 // RegisterEntity.
 func RegistrantHostToV1beta3(c connectionv1beta1.Connection) connectionv1beta3.Connection {
@@ -206,7 +209,55 @@ func RegistrantHostToV1beta3(c connectionv1beta1.Connection) connectionv1beta3.C
 		Metadata:       c.Metadata,
 		Status:         connectionv1beta3.ConnectionStatus(c.Status),
 		Owner:          c.UserID,
+		CreatedAt:      c.CreatedAt,
+		UpdatedAt:      c.UpdatedAt,
+		DeletedAt:      c.DeletedAt,
 		SchemaVersion:  c.SchemaVersion,
+		OrganizationID: organizationID(c.OrganizationID),
+	}
+}
+
+// organizationID dereferences the optional v1beta1 organization id; the v1beta3
+// connection holds it by value, so a missing one becomes the zero UUID.
+func organizationID(id *uuid.UUID) uuid.UUID {
+	if id == nil {
+		return uuid.Nil
+	}
+	return *id
+}
+
+// ModelDefinitionToV1beta2 adapts the v1beta1 model persisted in the
+// `model_dbs` table (and decoded from model packages) to the v1beta2 model
+// that v1beta3 ComponentDefinition.Model now embeds. Apart from the camelCase
+// wire format, the two structs differ only in Registrant, which is adapted
+// with RegistrantHostToV1beta3; every other field carries over as is, except
+// SchemaVersion, which names the v1beta2 model (v1beta3.ModelSchemaVersion) so
+// the label matches the camelCase body. The model's ID does not depend on its
+// schema version (meshery/schemas#1455), so the v1beta2 model resolves to the
+// same model_dbs row as the v1beta1 model it came from. Metadata is converted
+// in place, so the returned model shares it with m.
+func ModelDefinitionToV1beta2(m model.ModelDefinition) *modelv1beta2.ModelDefinition {
+	return &modelv1beta2.ModelDefinition{
+		ID:                 m.ID,
+		SchemaVersion:      v1beta3.ModelSchemaVersion,
+		Version:            m.Version,
+		Name:               m.Name,
+		DisplayName:        m.DisplayName,
+		Description:        m.Description,
+		Status:             modelv1beta2.ModelDefinitionStatus(m.Status),
+		CategoryId:         m.CategoryId,
+		Registrant:         RegistrantHostToV1beta3(m.Registrant),
+		RegistrantId:       m.RegistrantId,
+		Category:           m.Category,
+		SubCategory:        m.SubCategory,
+		Metadata:           (*modelv1beta2.ModelDefinition_Metadata)(m.Metadata),
+		Model:              modelv1beta2.Model(m.Model),
+		ComponentsCount:    m.ComponentsCount,
+		RelationshipsCount: m.RelationshipsCount,
+		CreatedAt:          m.CreatedAt,
+		UpdatedAt:          m.UpdatedAt,
+		Components:         m.Components,
+		Relationships:      m.Relationships,
 	}
 }
 

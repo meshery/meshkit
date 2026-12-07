@@ -19,6 +19,7 @@ import (
 	"github.com/meshery/meshkit/generators"
 	"github.com/meshery/meshkit/generators/models"
 	"github.com/meshery/meshkit/models/meshmodel/entity"
+	meshmodel "github.com/meshery/meshkit/models/meshmodel/registry"
 	"github.com/meshery/meshkit/utils"
 	"github.com/meshery/meshkit/utils/csv"
 	"github.com/meshery/meshkit/utils/store"
@@ -641,7 +642,7 @@ func GenerateComponentsFromPkg(pkg models.Package, compDirPath string, defVersio
 		if comp.Model != nil && comp.Model.Metadata != nil && comp.Model.Metadata.AdditionalProperties != nil {
 			modelDef.Metadata.AdditionalProperties["source_uri"] = comp.Model.Metadata.AdditionalProperties["source_uri"]
 		}
-		comp.Model = &modelDef
+		comp.Model = meshmodel.ModelDefinitionToV1beta2(modelDef)
 
 		AssignDefaultsForCompDefs(&comp, &modelDef)
 		alreadyExists, err := comp.WriteComponentDefinition(compDirPath, "json")
@@ -991,7 +992,7 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 					if comp.Model != nil && comp.Model.Metadata != nil && comp.Model.Metadata.AdditionalProperties != nil {
 						modelDef.Metadata.AdditionalProperties["source_uri"] = comp.Model.Metadata.AdditionalProperties["source_uri"]
 					}
-					comp.Model = modelDef
+					comp.Model = meshmodel.ModelDefinitionToV1beta2(*modelDef)
 
 					AssignDefaultsForCompDefs(&comp, modelDef)
 					compAlreadyExist, writeErr := comp.WriteComponentDefinition(compDirPath, "json")
@@ -1145,7 +1146,7 @@ func GenerateDefsForCoreRegistrant(model ModelCSV, ComponentCSVHelper *Component
 					continue
 				}
 				componentDef.Status = &_status
-				componentDef.Model = modelDef
+				componentDef.Model = meshmodel.ModelDefinitionToV1beta2(*modelDef)
 				alreadyExists, err = componentDef.WriteComponentDefinition(compDirPath, "json")
 				if err != nil {
 					err = ErrGenerateComponent(err, comp.Model, componentDef.DisplayName)
