@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gofrs/uuid"
+	"github.com/meshery/schemas/models/v1beta1"
 	"github.com/meshery/schemas/models/v1beta1/category"
 	connectionv1beta1 "github.com/meshery/schemas/models/v1beta1/connection"
 	"github.com/meshery/schemas/models/v1beta1/model"
@@ -90,4 +91,61 @@ func TestRegistrantHostToV1beta3WithoutOrganization(t *testing.T) {
 	out := RegistrantHostToV1beta3(connectionv1beta1.Connection{Kind: "github"})
 	assert.Equal(t, uuid.Nil, out.OrganizationID)
 	assert.Equal(t, "github", out.Kind)
+}
+
+// A v1beta1 model taken to v1beta2 and back is unchanged apart from the
+// schema version label, registrant timestamps and organization included.
+func TestModelDefinitionToV1beta1RoundTrip(t *testing.T) {
+	registrantID := uuid.Must(uuid.NewV4())
+	orgID := uuid.Must(uuid.NewV4())
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	color := "#00B39F"
+
+	in := model.ModelDefinition{
+		ID:            uuid.Must(uuid.NewV4()),
+		SchemaVersion: "models.meshery.io/v1beta1",
+		Version:       "v1.0.0",
+		Name:          "kubernetes",
+		DisplayName:   "Kubernetes",
+		Description:   "Container orchestration",
+		Status:        model.ModelDefinitionStatus("enabled"),
+		CategoryId:    uuid.Must(uuid.NewV4()),
+		Registrant: connectionv1beta1.Connection{
+			ID:             registrantID,
+			Name:           "GitHub",
+			Kind:           "github",
+			Type:           "registry",
+			SubType:        "git",
+			Status:         connectionv1beta1.ConnectionStatus("registered"),
+			CreatedAt:      created,
+			UpdatedAt:      created.Add(time.Hour),
+			OrganizationID: &orgID,
+		},
+		RegistrantId:       registrantID,
+		Category:           category.CategoryDefinition{Name: "Orchestration"},
+		Metadata:           &model.ModelDefinition_Metadata{PrimaryColor: &color},
+		Model:              model.Model{Version: "v1.31.0"},
+		ComponentsCount:    3,
+		RelationshipsCount: 2,
+		CreatedAt:          created,
+		UpdatedAt:          created.Add(2 * time.Hour),
+	}
+
+	out := ModelDefinitionToV1beta1(*ModelDefinitionToV1beta2(in))
+	require.NotNil(t, out)
+	assert.Equal(t, v1beta1.ModelSchemaVersion, string(out.SchemaVersion))
+
+	want := in
+	want.SchemaVersion = out.SchemaVersion
+	assert.Equal(t, want, *out)
+	assert.Same(t, in.Metadata, out.Metadata)
+}
+
+// A registrant without an organization keeps a nil organization on the way
+// back instead of a pointer to the zero id.
+func TestModelDefinitionToV1beta1WithoutOrganization(t *testing.T) {
+	in := model.ModelDefinition{Name: "kubernetes", Registrant: connectionv1beta1.Connection{Kind: "github"}}
+	out := ModelDefinitionToV1beta1(*ModelDefinitionToV1beta2(in))
+	assert.Nil(t, out.Registrant.OrganizationID)
+	assert.Equal(t, "github", out.Registrant.Kind)
 }

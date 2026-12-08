@@ -12,6 +12,7 @@ import (
 	"github.com/meshery/meshkit/models/meshmodel/entity"
 	core "github.com/meshery/schemas/models/core"
 	"github.com/meshery/schemas/models/v1alpha3/relationship"
+	"github.com/meshery/schemas/models/v1beta1"
 	"github.com/meshery/schemas/models/v1beta1/category"
 	connectionv1beta1 "github.com/meshery/schemas/models/v1beta1/connection"
 	"github.com/meshery/schemas/models/v1beta1/model"
@@ -252,6 +253,46 @@ func ModelDefinitionToV1beta2(m model.ModelDefinition) *modelv1beta2.ModelDefini
 		SubCategory:        m.SubCategory,
 		Metadata:           (*modelv1beta2.ModelDefinition_Metadata)(m.Metadata),
 		Model:              modelv1beta2.Model(m.Model),
+		ComponentsCount:    m.ComponentsCount,
+		RelationshipsCount: m.RelationshipsCount,
+		CreatedAt:          m.CreatedAt,
+		UpdatedAt:          m.UpdatedAt,
+		Components:         m.Components,
+		Relationships:      m.Relationships,
+	}
+}
+
+// ModelDefinitionToV1beta1 is the inverse of ModelDefinitionToV1beta2, for
+// callers that still hold v1beta1 models, such as Meshery's v1beta1 design
+// bridge. SchemaVersion names the v1beta1 model again. The registrant is
+// adapted with RegistrantHostToV1beta1 plus the timestamps and organization
+// that RegistrantHostToV1beta3 carries, so a v1beta1 model survives the round
+// trip unchanged. Metadata is converted in place, so the returned model shares
+// it with m.
+func ModelDefinitionToV1beta1(m modelv1beta2.ModelDefinition) *model.ModelDefinition {
+	registrant := RegistrantHostToV1beta1(m.Registrant)
+	registrant.CreatedAt = m.Registrant.CreatedAt
+	registrant.UpdatedAt = m.Registrant.UpdatedAt
+	registrant.DeletedAt = m.Registrant.DeletedAt
+	if m.Registrant.OrganizationID != uuid.Nil {
+		orgID := m.Registrant.OrganizationID
+		registrant.OrganizationID = &orgID
+	}
+	return &model.ModelDefinition{
+		ID:                 m.ID,
+		SchemaVersion:      v1beta1.ModelSchemaVersion,
+		Version:            m.Version,
+		Name:               m.Name,
+		DisplayName:        m.DisplayName,
+		Description:        m.Description,
+		Status:             model.ModelDefinitionStatus(m.Status),
+		CategoryId:         m.CategoryId,
+		Registrant:         registrant,
+		RegistrantId:       m.RegistrantId,
+		Category:           m.Category,
+		SubCategory:        m.SubCategory,
+		Metadata:           (*model.ModelDefinition_Metadata)(m.Metadata),
+		Model:              model.Model(m.Model),
 		ComponentsCount:    m.ComponentsCount,
 		RelationshipsCount: m.RelationshipsCount,
 		CreatedAt:          m.CreatedAt,
