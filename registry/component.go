@@ -259,6 +259,7 @@ func (mch *ComponentCSVHelper) GetColumns() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = csvReader.Close() }()
 
 	return csvReader.ExtractCols(rowIndex)
 }
@@ -274,6 +275,7 @@ func (mch *ComponentCSVHelper) ParseComponentsSheet(modelName string) error {
 	if err != nil {
 		return files.ErrFileRead(err)
 	}
+	defer func() { _ = csvReader.Close() }()
 
 	go func() {
 		defer close(errorChan)
