@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime/debug"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -79,6 +81,7 @@ type durableSubscription struct {
 	settings        consumerSettings
 	handler         func(*broker.DurableMessage)
 	consumeContext  jetstream.ConsumeContext
+	stopOnce        sync.Once
 }
 
 func (subscription *durableSubscription) consumerConfig() jetstream.ConsumerConfig {
@@ -165,7 +168,7 @@ func (subscription *durableSubscription) deliver(msg jetstream.Msg) {
 	// The wrapped Nak sends the message to the DLQ on its last delivery.
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			subscription.natsHandler.logWarnf("durable handler panicked on %s: %v", msg.Subject(), recovered)
+			subscription.natsHandler.logWarnf("durable handler panicked on %s: %v\n%s", msg.Subject(), recovered, debug.Stack())
 			if !answered.Load() {
 				_ = durableMessage.Nak(0)
 			}
@@ -218,10 +221,13 @@ func (subscription *durableSubscription) Drain() error {
 }
 
 // Closed must be taken before stop: afterwards it can return an already closed
-// channel while a handler call is still running.
+// channel while a handler call is still running. The Once makes a later caller
+// wait for the first one instead of calling Closed again.
 func (subscription *durableSubscription) stopAndWait(stop func()) error {
-	closed := subscription.consumeContext.Closed()
-	stop()
-	<-closed
+	subscription.stopOnce.Do(func() {
+		closed := subscription.consumeContext.Closed()
+		stop()
+		<-closed
+	})
 	return nil
 }

@@ -525,6 +525,13 @@ func TestSubscriptionStopWaitsForHandler(t *testing.T) {
 	}{
 		{name: "Drain", stop: broker.Subscription.Drain},
 		{name: "Unsubscribe", stop: broker.Subscription.Unsubscribe},
+		{name: "a second caller after shutdown started", stop: func(subscription broker.Subscription) error {
+			results := make(chan error, 2)
+			go func() { results <- subscription.Unsubscribe() }()
+			time.Sleep(100 * time.Millisecond)
+			go func() { results <- subscription.Drain() }()
+			return <-results
+		}},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {

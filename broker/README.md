@@ -173,6 +173,9 @@ subscription, err := subscriber.SubscribeDurable(ctx, subject, "meshery-server",
 		}
 		_ = message.Ack()
 	})
+if nats.IsJetStreamUnavailable(err) {
+	return handler.SubscribeWithChannel(subject, queue, messages) // no JetStream on this broker
+}
 if err != nil {
 	return err
 }
