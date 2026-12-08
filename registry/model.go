@@ -267,6 +267,7 @@ func (mch *ModelCSVHelper) ParseModelsSheet(parseForDocs bool, modelName string)
 	if err != nil {
 		return files.ErrFileRead(err)
 	}
+	defer func() { _ = csvReader.Close() }()
 
 	go func() {
 		defer close(errorChan)

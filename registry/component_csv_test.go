@@ -2,6 +2,7 @@ package registry
 
 import (
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -76,5 +77,31 @@ func TestParseComponentsSheet(t *testing.T) {
 				t.Fatalf("parsed components = %#v, want %#v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestComponentCSVHelperGetColumnsReleasesFile(t *testing.T) {
+	csvPath := filepath.Join(t.TempDir(), "Components.csv")
+	if err := os.WriteFile(csvPath, []byte(",,\nregistrant,model,component\nmeshery,kubernetes,Pod\n"), 0o600); err != nil {
+		t.Fatalf("write components csv: %v", err)
+	}
+
+	helper, err := NewComponentCSVHelper("", "Components", 0, csvPath)
+	if err != nil {
+		t.Fatalf("NewComponentCSVHelper() returned error: %v", err)
+	}
+
+	cols, err := helper.GetColumns()
+	if err != nil {
+		t.Fatalf("GetColumns() returned error: %v", err)
+	}
+
+	want := []string{"registrant", "model", "component"}
+	if !reflect.DeepEqual(cols, want) {
+		t.Fatalf("GetColumns() = %#v, want %#v", cols, want)
+	}
+
+	if err := os.Remove(csvPath); err != nil {
+		t.Fatalf("expected GetColumns() to close CSV file descriptor so remove succeeds, got %v", err)
 	}
 }

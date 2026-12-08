@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/meshery/meshkit/utils"
 )
@@ -13,6 +14,9 @@ import (
 type CSV[E any] struct {
 	Context      context.Context
 	cancel       context.CancelFunc
+	file         io.Closer
+	closeOnce    sync.Once
+	closeErr     error
 	reader       *csv.Reader
 	filePath     string
 	lineForColNo int
@@ -24,7 +28,7 @@ type CSV[E any] struct {
 }
 
 func NewCSVParser[E any](filePath string, lineForColNo int, colToNameMapping map[string]string, predicateFunc func(columns []string, currentRow []string) bool) (*CSV[E], error) {
-	reader, err := os.Open(filePath)
+	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, utils.ErrReadFile(err, filePath)
 	}
@@ -33,12 +37,30 @@ func NewCSVParser[E any](filePath string, lineForColNo int, colToNameMapping map
 	return &CSV[E]{
 		Context:             ctx,
 		cancel:              cancel,
-		reader:              csv.NewReader(reader),
+		file:                file,
+		reader:              csv.NewReader(file),
 		filePath:            filePath,
 		columnToNameMapping: colToNameMapping,
 		lineForColNo:        lineForColNo,
 		predicateFunc:       predicateFunc,
 	}, nil
+}
+
+// Close closes the underlying CSV file descriptor and cancels the parser context.
+// It is safe to call Close multiple times.
+func (c *CSV[E]) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.closeOnce.Do(func() {
+		if c.file != nil {
+			c.closeErr = c.file.Close()
+		}
+		if c.cancel != nil {
+			c.cancel()
+		}
+	})
+	return c.closeErr
 }
 
 // "lineForColNo" line number where the columns are defined in the csv
@@ -56,7 +78,7 @@ func (c *CSV[E]) ExtractCols(lineForColNo int) ([]string, error) {
 
 func (c *CSV[E]) Parse(ch chan E, errorChan chan error) error {
 	defer func() {
-		c.cancel()
+		_ = c.Close()
 	}()
 
 	columnNames, err := c.ExtractCols(c.lineForColNo)
