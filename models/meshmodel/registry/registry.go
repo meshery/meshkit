@@ -266,7 +266,11 @@ func ModelDefinitionToV1beta2(m model.ModelDefinition) *modelv1beta2.ModelDefini
 // callers that still hold v1beta1 models, such as Meshery's v1beta1 design
 // bridge. SchemaVersion names the v1beta1 model again. The registrant is
 // adapted with RegistrantHostToV1beta1 plus the timestamps and organization
-// that RegistrantHostToV1beta3 carries, so a v1beta1 model survives the round
+// that RegistrantHostToV1beta3 carries. A registrant labelled
+// v1beta3.ConnectionSchemaVersion is relabelled v1beta1.ConnectionSchemaVersion,
+// since it is now a v1beta1 connection; any other label, including the empty
+// one of a registrant read from the database, is kept, because
+// Connection.GenerateID hashes it. A v1beta1 model therefore survives the round
 // trip unchanged. Metadata is converted in place, so the returned model shares
 // it with m.
 func ModelDefinitionToV1beta1(m modelv1beta2.ModelDefinition) *model.ModelDefinition {
@@ -277,6 +281,9 @@ func ModelDefinitionToV1beta1(m modelv1beta2.ModelDefinition) *model.ModelDefini
 	if m.Registrant.OrganizationID != uuid.Nil {
 		orgID := m.Registrant.OrganizationID
 		registrant.OrganizationID = &orgID
+	}
+	if registrant.SchemaVersion == v1beta3.ConnectionSchemaVersion {
+		registrant.SchemaVersion = v1beta1.ConnectionSchemaVersion
 	}
 	return &model.ModelDefinition{
 		ID:                 m.ID,
