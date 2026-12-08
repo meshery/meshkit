@@ -14,6 +14,7 @@ const (
 	ErrEnsureStreamCode         = "meshkit-11354"
 	ErrPublishDurableCode       = "meshkit-11355"
 	ErrJetStreamUnavailableCode = "meshkit-11356"
+	ErrSubscribeDurableCode     = "meshkit-11357"
 )
 
 func ErrConnect(err error) error {
@@ -58,9 +59,19 @@ func ErrJetStreamUnavailable(err error) error {
 		[]string{"JetStream is unavailable"},
 		[]string{err.Error()},
 		[]string{"JetStream is not enabled on the NATS server", "The stream has not been created yet"},
-		[]string{"Enable JetStream on the broker", "Create the stream with EnsureStream before publishing"},
+		[]string{"Enable JetStream on the broker", "Create the stream with EnsureStream before publishing or subscribing"},
 		nil)
 }
+
+func ErrSubscribeDurable(err error) error {
+	return errors.NewV2(ErrSubscribeDurableCode, errors.Alert,
+		[]string{"Durable subscribe failed"},
+		[]string{err.Error()},
+		[]string{"NATS is unhealthy", "The consumer configuration conflicts with an existing consumer of the same name"},
+		[]string{"Make sure NATS is up and running", "Check the existing consumer configuration or use another durable name"},
+		nil)
+}
+
 func IsJetStreamUnavailable(err error) bool {
 	return errors.GetCode(err) == ErrJetStreamUnavailableCode
 }

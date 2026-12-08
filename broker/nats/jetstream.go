@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/meshery/meshkit/broker"
@@ -15,20 +17,37 @@ import (
 
 const (
 	defaultMaxAge     = 24 * time.Hour
-	defaultMaxBytes   = 256 << 20 // 256 MiB
+	defaultMaxBytes   = 256 << 20
 	defaultReplicas   = 1
 	defaultDuplicates = 2 * time.Minute
+	defaultAckWait    = 30 * time.Second
+	defaultMaxDeliver = 10
+	defaultDLQMaxAge  = 7 * 24 * time.Hour
+	dlqPublishTimeout = 5 * time.Second
 )
 
-// JetStreamOptions configures the stream that EnsureStream creates
-// Zero values use the defaults above
+const (
+	metadataAckWait    = "meshkit.ack_wait"
+	metadataMaxDeliver = "meshkit.max_deliver"
+	metadataDLQSubject = "meshkit.dlq_subject"
+)
+
 type JetStreamOptions struct {
 	StreamName string
 	Subjects   []string
+	DLQSubject string // empty disables the DLQ
 	MaxAge     time.Duration
 	MaxBytes   int64
 	Replicas   int
-	Duplicates time.Duration // window in which a repeated idempotency key is dropped
+	Duplicates time.Duration
+	AckWait    time.Duration
+	MaxDeliver int
+}
+
+type consumerSettings struct {
+	AckWait    time.Duration
+	MaxDeliver int
+	DLQSubject string
 }
 
 func (options JetStreamOptions) streamConfig() jetstream.StreamConfig {
@@ -58,11 +77,61 @@ func (options JetStreamOptions) streamConfig() jetstream.StreamConfig {
 	if config.Duplicates > config.MaxAge {
 		config.Duplicates = config.MaxAge
 	}
+	config.Metadata = options.consumerSettings().withDefaults().metadata()
 	return config
 }
 
-// EnsureStream creates the stream, or updates it if it already exists.
-// safe to call from several services at startup
+func (options JetStreamOptions) dlqStreamConfig() jetstream.StreamConfig {
+	config := options.streamConfig()
+	config.Name = options.StreamName + "_DLQ"
+	config.Subjects = []string{options.DLQSubject}
+	config.MaxAge = defaultDLQMaxAge
+	config.Duplicates = min(config.Duplicates, config.MaxAge)
+	config.Metadata = nil
+	return config
+}
+
+func (settings consumerSettings) withDefaults() consumerSettings {
+	if settings.AckWait <= 0 {
+		settings.AckWait = defaultAckWait
+	}
+	if settings.MaxDeliver <= 0 {
+		settings.MaxDeliver = defaultMaxDeliver
+	}
+	return settings
+}
+
+func (settings consumerSettings) metadata() map[string]string {
+	metadata := map[string]string{
+		metadataAckWait:    settings.AckWait.String(),
+		metadataMaxDeliver: strconv.Itoa(settings.MaxDeliver),
+	}
+	if settings.DLQSubject != "" {
+		metadata[metadataDLQSubject] = settings.DLQSubject
+	}
+	return metadata
+}
+
+func consumerSettingsFromMetadata(metadata map[string]string) consumerSettings {
+	var settings consumerSettings
+	if ackWait, err := time.ParseDuration(metadata[metadataAckWait]); err == nil {
+		settings.AckWait = ackWait
+	}
+	if maxDeliver, err := strconv.Atoi(metadata[metadataMaxDeliver]); err == nil {
+		settings.MaxDeliver = maxDeliver
+	}
+	settings.DLQSubject = metadata[metadataDLQSubject]
+	return settings.withDefaults()
+}
+
+func (options JetStreamOptions) consumerSettings() consumerSettings {
+	return consumerSettings{
+		AckWait:    options.AckWait,
+		MaxDeliver: options.MaxDeliver,
+		DLQSubject: options.DLQSubject,
+	}
+}
+
 func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error {
 	if n == nil || n.nc == nil {
 		return ErrEnsureStream(fmt.Errorf("nats connection is not initialized"))
@@ -72,30 +141,62 @@ func (n *Nats) EnsureStream(ctx context.Context, options JetStreamOptions) error
 		return ErrEnsureStream(err)
 	}
 	config := options.streamConfig()
-	if options.Duplicates > config.Duplicates {
-		message := fmt.Sprintf("JetStream stream %s: Duplicates %v is longer than MaxAge %v, using %v",
-			config.Name, options.Duplicates, config.MaxAge, config.Duplicates)
-		if n.log != nil {
-			n.log.Warnf("%s", message)
-		} else {
-			log.Printf("%s", message)
+	n.warnIfDuplicatesCapped(options, config)
+	if options.DLQSubject != "" {
+		for _, subject := range config.Subjects {
+			if subjectsCollide(options.DLQSubject, subject) {
+				return ErrEnsureStream(fmt.Errorf("DLQSubject %q overlaps subject %q of stream %s", options.DLQSubject, subject, config.Name))
+			}
+		}
+		if err := ensureStreamConfig(ctx, jetStreamClient, options.dlqStreamConfig()); err != nil {
+			return err
 		}
 	}
+	return ensureStreamConfig(ctx, jetStreamClient, config)
+}
+
+func subjectsCollide(first, second string) bool {
+	firstTokens := strings.Split(first, ".")
+	secondTokens := strings.Split(second, ".")
+	for i := 0; i < len(firstTokens) && i < len(secondTokens); i++ {
+		if firstTokens[i] == ">" || secondTokens[i] == ">" {
+			return true
+		}
+		if firstTokens[i] != secondTokens[i] && firstTokens[i] != "*" && secondTokens[i] != "*" {
+			return false
+		}
+	}
+	return len(firstTokens) == len(secondTokens)
+}
+
+func (n *Nats) logWarnf(format string, args ...interface{}) {
+	if n.log != nil {
+		n.log.Warnf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
+}
+
+func (n *Nats) warnIfDuplicatesCapped(options JetStreamOptions, config jetstream.StreamConfig) {
+	if options.Duplicates <= config.Duplicates {
+		return
+	}
+	n.logWarnf("JetStream stream %s: Duplicates %v is longer than MaxAge %v, using %v",
+		config.Name, options.Duplicates, config.MaxAge, config.Duplicates)
+}
+
+func ensureStreamConfig(ctx context.Context, jetStreamClient jetstream.JetStream, config jetstream.StreamConfig) error {
 	if _, err := jetStreamClient.CreateOrUpdateStream(ctx, config); err != nil {
 		if jetStreamMissing(err) {
 			return ErrJetStreamUnavailable(err)
 		}
-		return ErrEnsureStream(err)
+		return ErrEnsureStream(fmt.Errorf("stream %s: %w", config.Name, err))
 	}
 	return nil
 }
 
-// PublishDurable publishes message to the stream that captures subject and
-// returns once the stream has stored it. A repeated idempotencyKey within the
-// stream's Duplicates window is stored once. An empty key disables this.
-// Call it only after EnsureStream succeeded: without a stream, a core
-// subscriber on subject receives the message but never acks it, and the call
-// times out with ErrPublishDurable.
+// Call PublishDurable only after EnsureStream succeeded: without a stream, a
+// core subscriber on subject gets the message but never acks it, so it times out.
 func (n *Nats) PublishDurable(ctx context.Context, subject string, message *broker.Message, idempotencyKey string) error {
 	if n == nil || n.nc == nil {
 		return ErrPublishDurable(fmt.Errorf("nats connection is not initialized"))
@@ -124,6 +225,7 @@ func (n *Nats) PublishDurable(ctx context.Context, subject string, message *brok
 
 func jetStreamMissing(err error) bool {
 	return errors.Is(err, nats.ErrNoResponders) ||
+		errors.Is(err, jetstream.ErrStreamNotFound) ||
 		errors.Is(err, jetstream.ErrNoStreamResponse) ||
 		errors.Is(err, jetstream.ErrJetStreamNotEnabled) ||
 		errors.Is(err, jetstream.ErrJetStreamNotEnabledForAccount)
