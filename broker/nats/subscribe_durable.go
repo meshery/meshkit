@@ -82,6 +82,7 @@ type durableSubscription struct {
 	handler         func(*broker.DurableMessage)
 	consumeContext  jetstream.ConsumeContext
 	stopOnce        sync.Once
+	handlers        sync.WaitGroup
 }
 
 func (subscription *durableSubscription) consumerConfig() jetstream.ConsumerConfig {
@@ -139,6 +140,8 @@ func (subscription *durableSubscription) onConsumeError(_ jetstream.ConsumeConte
 }
 
 func (subscription *durableSubscription) deliver(msg jetstream.Msg) {
+	subscription.handlers.Add(1)
+	defer subscription.handlers.Done()
 	var message broker.Message
 	if err := json.Unmarshal(msg.Data(), &message); err != nil {
 		subscription.natsHandler.logWarnf("failed to decode durable message on %s: %v", msg.Subject(), err)
@@ -222,12 +225,14 @@ func (subscription *durableSubscription) Drain() error {
 
 // Closed must be taken before stop: afterwards it can return an already closed
 // channel while a handler call is still running. The Once makes a later caller
-// wait for the first one instead of calling Closed again.
+// wait for the first one instead of calling Closed again. handlers covers the
+// case Closed cannot: CloseConnection invalidating the subscription first.
 func (subscription *durableSubscription) stopAndWait(stop func()) error {
 	subscription.stopOnce.Do(func() {
 		closed := subscription.consumeContext.Closed()
 		stop()
 		<-closed
+		subscription.handlers.Wait()
 	})
 	return nil
 }

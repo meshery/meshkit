@@ -520,17 +520,22 @@ func TestSubscribeDurableLogsDeletedConsumer(t *testing.T) {
 
 func TestSubscriptionStopWaitsForHandler(t *testing.T) {
 	testCases := []struct {
-		name string
-		stop func(broker.Subscription) error
+		name             string
+		closesConnection bool
+		stop             func(*Nats, broker.Subscription) error
 	}{
-		{name: "Drain", stop: broker.Subscription.Drain},
-		{name: "Unsubscribe", stop: broker.Subscription.Unsubscribe},
-		{name: "a second caller after shutdown started", stop: func(subscription broker.Subscription) error {
+		{name: "Drain", stop: func(_ *Nats, subscription broker.Subscription) error { return subscription.Drain() }},
+		{name: "Unsubscribe", stop: func(_ *Nats, subscription broker.Subscription) error { return subscription.Unsubscribe() }},
+		{name: "a second caller after shutdown started", stop: func(_ *Nats, subscription broker.Subscription) error {
 			results := make(chan error, 2)
 			go func() { results <- subscription.Unsubscribe() }()
 			time.Sleep(100 * time.Millisecond)
 			go func() { results <- subscription.Drain() }()
 			return <-results
+		}},
+		{name: "Unsubscribe after CloseConnection", closesConnection: true, stop: func(natsHandler *Nats, subscription broker.Subscription) error {
+			natsHandler.CloseConnection()
+			return subscription.Unsubscribe()
 		}},
 	}
 	for _, testCase := range testCases {
@@ -556,7 +561,7 @@ func TestSubscriptionStopWaitsForHandler(t *testing.T) {
 			}
 
 			stopped := make(chan error, 1)
-			go func() { stopped <- testCase.stop(subscription) }()
+			go func() { stopped <- testCase.stop(natsHandler, subscription) }()
 			select {
 			case <-stopped:
 				t.Fatalf("%s returned while the handler was still running", testCase.name)
@@ -572,7 +577,9 @@ func TestSubscriptionStopWaitsForHandler(t *testing.T) {
 			case <-time.After(receiveTimeout):
 				t.Fatalf("%s did not return after the handler finished", testCase.name)
 			}
-			waitForAcks(t, natsHandler)
+			if !testCase.closesConnection {
+				waitForAcks(t, natsHandler)
+			}
 		})
 	}
 }
