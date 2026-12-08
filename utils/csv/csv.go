@@ -47,7 +47,8 @@ func NewCSVParser[E any](filePath string, lineForColNo int, colToNameMapping map
 }
 
 // Close closes the underlying CSV file descriptor and cancels the parser context.
-// It is safe to call Close multiple times.
+// It is safe to call Close multiple times. Close is terminal: the parser
+// cannot be reused for Parse or ExtractCols after Close returns.
 func (c *CSV[E]) Close() error {
 	if c == nil {
 		return nil

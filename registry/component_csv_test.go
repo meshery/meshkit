@@ -101,6 +101,22 @@ func TestComponentCSVHelperGetColumnsReleasesFile(t *testing.T) {
 		t.Fatalf("GetColumns() = %#v, want %#v", cols, want)
 	}
 
+	// Verify via procfs when available (Linux CI) because os.Remove succeeds on
+	// Unix even if the descriptor is still open.
+	resolvedPath, err := filepath.EvalSymlinks(csvPath)
+	if err != nil {
+		resolvedPath = csvPath
+	}
+	if fds, err := os.ReadDir("/proc/self/fd"); err == nil {
+		for _, entry := range fds {
+			target, readErr := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
+			if readErr == nil && filepath.Clean(target) == filepath.Clean(resolvedPath) {
+				t.Fatalf("expected GetColumns() to close %s, still open at fd %s", csvPath, entry.Name())
+			}
+		}
+	}
+
+	// Keep os.Remove so Windows catches unclosed file handles directly.
 	if err := os.Remove(csvPath); err != nil {
 		t.Fatalf("expected GetColumns() to close CSV file descriptor so remove succeeds, got %v", err)
 	}
