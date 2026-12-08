@@ -59,9 +59,15 @@ func ProcessModelToComponentsMap(existingComponents map[string]map[string][]Comp
 }
 
 func addEntriesInCompUpdateList(modelEntry *ModelCSV, compEntries []component.ComponentDefinition, compList []*ComponentCSV) []*ComponentCSV {
+	if modelEntry == nil {
+		return compList
+	}
 	registrant := modelEntry.Registrant
 	model := modelEntry.Model
 
+	if RegistrantToModelsToComponentsMap[registrant] == nil {
+		RegistrantToModelsToComponentsMap[registrant] = make(map[string]map[string]bool)
+	}
 	if RegistrantToModelsToComponentsMap[registrant][model] == nil {
 		RegistrantToModelsToComponentsMap[registrant][model] = make(map[string]bool)
 	}
@@ -70,7 +76,6 @@ func addEntriesInCompUpdateList(modelEntry *ModelCSV, compEntries []component.Co
 		if !RegistrantToModelsToComponentsMap[registrant][model][comp.Component.Kind] {
 			RegistrantToModelsToComponentsMap[registrant][model][comp.Component.Kind] = true
 			compList = append(compList, ConvertCompDefToCompCSV(modelEntry, comp))
-			compBatchSize--
 		}
 	}
 
@@ -78,15 +83,30 @@ func addEntriesInCompUpdateList(modelEntry *ModelCSV, compEntries []component.Co
 }
 
 func addEntriesInModelUpdateList(modelEntry *ModelCSV, modelList []*ModelCSV) []*ModelCSV {
+	if modelEntry == nil {
+		return modelList
+	}
 	registrant := modelEntry.Registrant
 
 	if RegistrantToModelsMap[registrant] == nil {
 		RegistrantToModelsMap[registrant] = make(map[string]bool)
 	}
-	RegistrantToModelsMap[registrant][modelEntry.Model] = true
-	modelBatchSize--
+	if !RegistrantToModelsMap[registrant][modelEntry.Model] {
+		RegistrantToModelsMap[registrant][modelEntry.Model] = true
+		modelList = append(modelList, modelEntry)
+	}
 
 	return modelList
+}
+
+func flushSheetBatch[K any](entries []*K, minBatch int, updateFn func([]*K) error) []*K {
+	if len(entries) == 0 || len(entries) < minBatch {
+		return entries
+	}
+	if err := updateFn(entries); err != nil && Log != nil {
+		Log.Error(err)
+	}
+	return []*K{}
 }
 
 // Verifies if the component entry already exist in the spreadsheet, otherwise updates the spreadshhet to include new component entry.
@@ -96,69 +116,30 @@ func VerifyandUpdateSpreadsheet(cred string, wg *sync.WaitGroup, srv *sheets.Ser
 	entriesToBeAddedInCompSheet := []*ComponentCSV{}
 	entriesToBeAddedInModelSheet := []*ModelCSV{}
 
+	flushModels := func(minBatch int) {
+		entriesToBeAddedInModelSheet = flushSheetBatch(entriesToBeAddedInModelSheet, minBatch, func(batch []*ModelCSV) error {
+			return updateModelsSheet(srv, cred, sheetId, batch, modelCSVFilePath)
+		})
+	}
+	flushComps := func(minBatch int) {
+		entriesToBeAddedInCompSheet = flushSheetBatch(entriesToBeAddedInCompSheet, minBatch, func(batch []*ComponentCSV) error {
+			return updateComponentsSheet(srv, cred, sheetId, batch, componentCSVFilePath)
+		})
+	}
+
 	for data := range spreadsheetUpdateChan {
-		_, ok := RegistrantToModelsMap[data.Model.Registrant]
-		if !ok {
-			entriesToBeAddedInModelSheet = addEntriesInModelUpdateList(data.Model, entriesToBeAddedInModelSheet)
+		if data.Model == nil {
+			continue
 		}
+		entriesToBeAddedInModelSheet = addEntriesInModelUpdateList(data.Model, entriesToBeAddedInModelSheet)
+		entriesToBeAddedInCompSheet = addEntriesInCompUpdateList(data.Model, data.Components, entriesToBeAddedInCompSheet)
 
-		for _, comp := range data.Components {
-			existingModels, ok := RegistrantToModelsToComponentsMap[data.Model.Registrant] // replace with registrantr
-			if ok {
-				existingComps, ok := existingModels[data.Model.Model]
-
-				if ok {
-					entryExist := existingComps[comp.Component.Kind]
-
-					if !entryExist {
-						entriesToBeAddedInCompSheet = append(entriesToBeAddedInCompSheet, ConvertCompDefToCompCSV(data.Model, comp))
-						compBatchSize--
-						RegistrantToModelsToComponentsMap[data.Model.Registrant][data.Model.Model][comp.Component.Kind] = true
-					}
-				} else {
-					entriesToBeAddedInCompSheet = addEntriesInCompUpdateList(data.Model, data.Components, entriesToBeAddedInCompSheet)
-				}
-			} else {
-				RegistrantToModelsToComponentsMap[data.Model.Registrant] = make(map[string]map[string]bool)
-				entriesToBeAddedInCompSheet = addEntriesInCompUpdateList(data.Model, data.Components, entriesToBeAddedInCompSheet)
-			}
-		}
-
-		if modelBatchSize <= 0 {
-			err := updateModelsSheet(srv, cred, sheetId, entriesToBeAddedInModelSheet)
-			// Reset the list
-			entriesToBeAddedInModelSheet = []*ModelCSV{}
-			if err != nil {
-				Log.Error(err)
-			}
-		}
-
-		if compBatchSize <= 0 {
-			err := updateComponentsSheet(srv, cred, sheetId, entriesToBeAddedInCompSheet, componentCSVFilePath)
-			// update comp spreadsheet
-
-			// Reset the list
-			entriesToBeAddedInCompSheet = []*ComponentCSV{}
-			entriesToBeAddedInModelSheet = []*ModelCSV{}
-			if err != nil {
-				Log.Error(err)
-			}
-		}
+		flushModels(modelBatchSize)
+		flushComps(compBatchSize)
 	}
 
-	if len(entriesToBeAddedInModelSheet) > 0 {
-		err := updateModelsSheet(srv, cred, sheetId, entriesToBeAddedInModelSheet)
-		if err != nil {
-			Log.Error(err)
-		}
-	}
-
-	if len(entriesToBeAddedInCompSheet) > 0 {
-		err := updateComponentsSheet(srv, cred, sheetId, entriesToBeAddedInCompSheet, componentCSVFilePath)
-		if err != nil {
-			Log.Error(err)
-		}
-	}
+	flushModels(1)
+	flushComps(1)
 }
 func (mrh *RelationshipCSVHelper) UpdateRelationshipSheet(srv *sheets.Service, cred, sheetId, csvPath string) error {
 	if len(mrh.UpdatedRelationships) == 0 {
@@ -190,46 +171,68 @@ func (mrh *RelationshipCSVHelper) UpdateRelationshipSheet(srv *sheets.Service, c
 	return nil
 }
 
-func updateModelsSheet(srv *sheets.Service, cred, sheetId string, values []*ModelCSV) error {
-	marshalledValues, err := marshalStructToCSValues[ModelCSV](values)
+func marshalAndAppendSheet[K any](srv *sheets.Service, cred, sheetId, appendRange string, values []*K, csvPath string) ([][]interface{}, error) {
+	marshalledValues, err := marshalStructToCSValues[K](values)
+	if err != nil {
+		return nil, err
+	}
+	if err := appendSheet(srv, cred, sheetId, appendRange, marshalledValues, csvPath); err != nil {
+		return nil, err
+	}
+	return marshalledValues, nil
+}
+
+func updateModelsSheet(srv *sheets.Service, cred, sheetId string, values []*ModelCSV, csvPath string) error {
+	if len(values) == 0 {
+		if Log != nil {
+			Log.Info("No models to append, skipping update")
+		}
+		return nil
+	}
+
+	marshalledValues, err := marshalAndAppendSheet[ModelCSV](srv, cred, sheetId, ModelsSheetAppendRange, values, csvPath)
 	if err != nil {
 		return err
 	}
-	Log.Info("Appending", len(marshalledValues), "in the models sheet") // appendSheet or appendToCSVFile
-	err = appendSheet(srv, cred, sheetId, ModelsSheetAppendRange, marshalledValues)
-
-	return err
+	if Log != nil {
+		Log.Info("Appending", len(marshalledValues), "in the models sheet") // appendSheet or appendToCSVFile
+	}
+	return nil
 }
 
 func updateComponentsSheet(srv *sheets.Service, cred, sheetId string, values []*ComponentCSV, csvPath string) error {
-    if len(values) == 0 {
-        Log.Info("No components to append, skipping update")
-        return nil
-    }
+	if len(values) == 0 {
+		if Log != nil {
+			Log.Info("No components to append, skipping update")
+		}
+		return nil
+	}
 
-	marshalledValues, err := marshalStructToCSValues[ComponentCSV](values)
-	if err != nil {
+	if _, err := marshalAndAppendSheet[ComponentCSV](srv, cred, sheetId, ComponentsSheetAppendRange, values, csvPath); err != nil {
 		return err
 	}
 
-	err = appendSheet(srv, cred, sheetId, ComponentsSheetAppendRange, marshalledValues, csvPath)
-    if err != nil {
-        return err
-    }
-
 	componentNames := make([]string, 0, len(values))
-    modelName := values[0].Model
-    for _, comp := range values {
-        componentNames = append(componentNames, comp.Component)
-    }
-    Log.Infof("Successfully appended %d components for model [%s]: %s",
-        len(values), modelName, strings.Join(componentNames, ", "))
-    
-    return nil  
+	modelName := values[0].Model
+	for _, comp := range values {
+		componentNames = append(componentNames, comp.Component)
+	}
+	if Log != nil {
+		Log.Infof("Successfully appended %d components for model [%s]: %s",
+			len(values), modelName, strings.Join(componentNames, ", "))
+	}
+
+	return nil
 }
 
 func appendSheet(srv *sheets.Service, cred, sheetId, appendRange string, values [][]interface{}, csvPaths ...string) error {
-	csvPath := csvPaths[0]
+	if len(values) == 0 {
+		return nil
+	}
+	var csvPath string
+	if len(csvPaths) > 0 {
+		csvPath = csvPaths[0]
+	}
 	if csvPath != "" {
 		// Open the CSV file in append mode, create if it doesn't exist
 		file, err := os.OpenFile(csvPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
@@ -263,8 +266,8 @@ func appendSheet(srv *sheets.Service, cred, sheetId, appendRange string, values 
 
 		return nil
 	} else {
-		if len(values) == 0 {
-			return nil
+		if srv == nil {
+			return ErrAppendToSheet(fmt.Errorf("sheets service is nil"), sheetId)
 		}
 		_, err := srv.Spreadsheets.Values.Append(sheetId, appendRange, &sheets.ValueRange{
 			MajorDimension: "ROWS",
