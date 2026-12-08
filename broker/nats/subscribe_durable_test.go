@@ -496,7 +496,7 @@ func TestSubscribeDurableLogsDeletedConsumer(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	ensureTestStream(t, natsHandler, testStream)
 	subscribeToChannel(t, natsHandler, ack(t))
-	// The server reports a deletion only to a pull request it already holds, and Consume sends its first pull asynchronously.
+	// The server reports a deletion only to a pull request it already holds. Consume sends its first pull asynchronously.
 	deadline := time.Now().Add(receiveTimeout)
 	for testConsumerInfo(t, natsHandler).NumWaiting == 0 {
 		if time.Now().After(deadline) {
