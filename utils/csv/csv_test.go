@@ -1,6 +1,7 @@
 package csv
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -286,6 +287,15 @@ func TestCSVCloseAndDescriptorRelease(t *testing.T) {
 				if !tc.wantErr && err != nil {
 					t.Fatalf("Parse() returned unexpected error: %v", err)
 				}
+				f, ok := parser.file.(*os.File)
+				if !ok {
+					t.Fatalf("expected *os.File backing parser, got %T", parser.file)
+				}
+				var buf [1]byte
+				if _, readErr := f.Read(buf[:]); !errors.Is(readErr, os.ErrClosed) {
+					t.Fatalf("expected Read() after Parse() to return %v, got %v", os.ErrClosed, readErr)
+				}
+				// Also remove the file so Windows catches any lingering handle lock.
 				if err := os.Remove(path); err != nil {
 					t.Fatalf("expected Parse() to close file descriptor so remove succeeds, got %v", err)
 				}
