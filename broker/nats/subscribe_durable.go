@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/meshery/meshkit/broker"
@@ -141,19 +142,36 @@ func (subscription *durableSubscription) deliver(msg jetstream.Msg) {
 		_ = subscription.deadLetter(msg, "invalid message payload")
 		return
 	}
-	subscription.handler(&broker.DurableMessage{
+	var answered atomic.Bool
+	durableMessage := &broker.DurableMessage{
 		Message: &message,
-		Ack:     msg.Ack,
+		Ack: func() error {
+			answered.Store(true)
+			return msg.Ack()
+		},
 		Nak: func(delay time.Duration) error {
+			answered.Store(true)
 			if isLastDelivery(msg, subscription.settings.MaxDeliver) {
 				return subscription.deadLetter(msg, "max deliveries reached")
 			}
 			return msg.NakWithDelay(delay)
 		},
 		Term: func(reason string) error {
+			answered.Store(true)
 			return subscription.deadLetter(msg, reason)
 		},
-	})
+	}
+	// nats.go does not recover, so a handler panic would crash the process.
+	// The wrapped Nak sends the message to the DLQ on its last delivery.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			subscription.natsHandler.logWarnf("durable handler panicked on %s: %v", msg.Subject(), recovered)
+			if !answered.Load() {
+				_ = durableMessage.Nak(0)
+			}
+		}
+	}()
+	subscription.handler(durableMessage)
 }
 
 func isLastDelivery(msg jetstream.Msg, maxDeliver int) bool {

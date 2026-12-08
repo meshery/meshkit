@@ -561,3 +561,56 @@ func TestSubscriptionStopWaitsForHandler(t *testing.T) {
 		})
 	}
 }
+
+func TestSubscribeDurableRecoversHandlerPanic(t *testing.T) {
+	testCases := []struct {
+		name            string
+		maxDeliver      int
+		ackBeforePanic  bool
+		wantDeliveries  int
+		wantDeadLetters uint64
+	}{
+		{name: "panic before answering is Nak'd, then dead-lettered", maxDeliver: 2, ackBeforePanic: false, wantDeliveries: 2, wantDeadLetters: 1},
+		{name: "panic after Ack on the last delivery keeps the Ack", maxDeliver: 1, ackBeforePanic: true, wantDeliveries: 1, wantDeadLetters: 0},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			natsHandler := newTestHandler(t, true)
+			ensureTestStream(t, natsHandler, streamOptions(0, testCase.maxDeliver, testDLQSubject))
+			deliveries := make(chan struct{}, 10)
+			subscription, err := natsHandler.SubscribeDurable(context.Background(), testSubject, testDurableName,
+				func(message *broker.DurableMessage) {
+					deliveries <- struct{}{}
+					if testCase.ackBeforePanic {
+						_ = message.Ack()
+					}
+					panic("handler bug")
+				})
+			if err != nil {
+				t.Fatalf("SubscribeDurable: %v", err)
+			}
+			t.Cleanup(func() { _ = subscription.Unsubscribe() })
+
+			publishNamed(t, natsHandler, "pod-a")
+
+			for delivery := 1; delivery <= testCase.wantDeliveries; delivery++ {
+				select {
+				case <-deliveries:
+				case <-time.After(receiveTimeout):
+					t.Fatalf("delivery %d did not happen", delivery)
+				}
+			}
+			select {
+			case <-deliveries:
+				t.Fatal("unexpected extra delivery")
+			case <-time.After(time.Second):
+			}
+			if testCase.wantDeadLetters > 0 {
+				waitForDeadLetters(t, natsHandler, testCase.wantDeadLetters)
+			}
+			if count := streamMessageCount(t, natsHandler, testDLQStreamName); count != testCase.wantDeadLetters {
+				t.Errorf("DLQ holds %d messages, want %d", count, testCase.wantDeadLetters)
+			}
+		})
+	}
+}
