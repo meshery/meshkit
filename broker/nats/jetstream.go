@@ -92,10 +92,10 @@ func (options JetStreamOptions) dlqStreamConfig() jetstream.StreamConfig {
 }
 
 func (settings consumerSettings) withDefaults() consumerSettings {
-	if settings.AckWait == 0 {
+	if settings.AckWait <= 0 {
 		settings.AckWait = defaultAckWait
 	}
-	if settings.MaxDeliver == 0 {
+	if settings.MaxDeliver <= 0 {
 		settings.MaxDeliver = defaultMaxDeliver
 	}
 	return settings

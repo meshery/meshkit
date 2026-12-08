@@ -129,7 +129,9 @@ that subscribes reads them from the stream, whether or not it called
 | `MaxDeliver` | 10 | Deliveries per message, the first one included |
 | `DLQSubject` | empty (no DLQ) | Subject that receives the messages that failed for good |
 
-A stream that `EnsureStream` did not create gets the defaults. A running
+A zero or negative `AckWait` or `MaxDeliver` gets the default, so
+`MaxDeliver` is always bounded. A stream that `EnsureStream` did not create
+gets the defaults. A running
 subscription keeps the settings it read when it started, so subscribe again to
 apply new ones.
 

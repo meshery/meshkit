@@ -243,6 +243,11 @@ func TestConsumerSettingsFromMetadata(t *testing.T) {
 	}{
 		{name: "stream without metadata", metadata: nil, want: defaults},
 		{
+			name:     "negative values",
+			metadata: map[string]string{metadataAckWait: "-5s", metadataMaxDeliver: "-1"},
+			want:     defaults,
+		},
+		{
 			name:     "values that do not parse",
 			metadata: map[string]string{metadataAckWait: "soon", metadataMaxDeliver: "many"},
 			want:     defaults,
