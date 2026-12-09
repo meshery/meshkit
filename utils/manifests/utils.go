@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"cuelang.org/go/cue"
 	"github.com/meshery/meshkit/encoding"
@@ -161,7 +162,7 @@ func FormatToReadableString(input string) string {
 		return ""
 	}
 	input, found := useDictionary(input, false)
-	if found || len(input) <= 1 {
+	if found || utf8.RuneCountInString(input) <= 1 {
 		return input
 	}
 	finalWord := string(input[0])
