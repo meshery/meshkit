@@ -237,7 +237,9 @@ func TestHydrateComponentStylesChunkingOver500IDs(t *testing.T) {
 func TestComponentFilterGet_TrimHandlesNullOrEmptyComponentJSON(t *testing.T) {
 	db := seedComponentFilterTestDB(t, 1, 64)
 	// Corrupt/blank out the component JSON on the seeded row to verify json_valid guard.
-	require.NoError(t, db.Exec("UPDATE component_definition_dbs SET component = ''").Error)
+	res := db.Exec("UPDATE component_definition_dbs SET component = ''")
+	require.NoError(t, res.Error)
+	require.Equal(t, int64(1), res.RowsAffected)
 
 	trimmed, total, _, err := (&ComponentFilter{Trim: true}).Get(db)
 	require.NoError(t, err)

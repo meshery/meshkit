@@ -86,10 +86,10 @@ func seedModelGraph(tb testing.TB, db *database.Handler, numModels, compsPerMode
 		// Vary counts for the first model (0 components) if compsPerModel > 0 to exercise zero-count models too.
 		cCount := compsPerModel
 		rCount := relsPerModel
-		if i == 0 && compsPerModel > 1 {
+		if numModels > 2 && i == 0 && compsPerModel > 1 {
 			cCount = 0
 		}
-		if i == 1 && relsPerModel > 1 {
+		if numModels > 2 && i == 1 && relsPerModel > 1 {
 			rCount = 0
 		}
 
@@ -299,17 +299,23 @@ func TestModelFilterGet_CountMatchesFetchedLengthWithDeletedAt(t *testing.T) {
 	// Mark one component with a non-null DeletedAt; ComponentDefinition.DeletedAt is
 	// core.NullTime (not gorm.DeletedAt), so both countByModelID (Scan) and
 	// fetchComponentsByModelID (Find) must treat it identically and never diverge.
-	require.NoError(t, db.Exec(
+	res := db.Exec(
 		"UPDATE component_definition_dbs SET deleted_at = ? WHERE id = (SELECT id FROM component_definition_dbs WHERE model_id = ? LIMIT 1)",
 		time.Now().UTC(), modelIDs[0],
-	).Error)
+	)
+	require.NoError(t, res.Error)
+	require.Equal(t, int64(1), res.RowsAffected)
 
 	defs, _, _, err := (&ModelFilter{Components: true, Relationships: true}).Get(db)
 	require.NoError(t, err)
 	require.Len(t, defs, 1)
 	m := defs[0].(*model.ModelDefinition)
 	comps := m.Components.([]component.ComponentDefinition)
+	assert.Equal(t, 2, m.ComponentsCount)
+	assert.Len(t, comps, 2)
 	assert.Equal(t, m.ComponentsCount, len(comps))
+	assert.Equal(t, 1, m.RelationshipsCount)
+	assert.Len(t, m.Relationships, 1)
 }
 
 func BenchmarkModelFilterGet_20Models(b *testing.B) {
