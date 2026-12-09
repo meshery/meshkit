@@ -381,7 +381,7 @@ func TestApplyManifestRefreshesDiscoveryAfterCRD(t *testing.T) {
 	client := &Client{KubeClient: kubeClient, RestConfig: restConfig}
 
 	manifest := strings.Join([]string{
-		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\n",
+		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\nspec:\n  group: example.com\n  names:\n    kind: Widget\n",
 		"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: my-widget\n  namespace: demo\n",
 	}, "---\n")
 
@@ -527,6 +527,54 @@ func TestManifestHelperCacheReusesRestClientPerGroupVersion(t *testing.T) {
 	}
 	if h1.RESTClient != h2.RESTClient {
 		t.Fatalf("expected cached RESTClient to be reused for same GroupVersion")
+	}
+}
+
+func TestApplyManifestUninitializedClientDoesNotPanic(t *testing.T) {
+	var nilClient *Client
+
+	for _, tc := range []struct {
+		name    string
+		client  *Client
+		payload string
+		opts    ApplyOptions
+		wantErr bool
+	}{
+		{
+			name:    "nil client with empty manifest",
+			client:  nilClient,
+			payload: "# comment only\n",
+			wantErr: false,
+		},
+		{
+			name:    "nil client with valid document",
+			client:  nilClient,
+			payload: configMapDoc,
+			wantErr: true,
+		},
+		{
+			name:    "nil KubeClient with valid document",
+			client:  &Client{},
+			payload: configMapDoc,
+			wantErr: true,
+		},
+		{
+			name:    "nil KubeClient with IgnoreErrors",
+			client:  &Client{},
+			payload: configMapDoc,
+			opts:    ApplyOptions{IgnoreErrors: true},
+			wantErr: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.client.ApplyManifest([]byte(tc.payload), tc.opts)
+			if tc.wantErr && err == nil {
+				t.Fatalf("ApplyManifest() = nil, want error")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("ApplyManifest() = %v, want nil", err)
+			}
+		})
 	}
 }
 
