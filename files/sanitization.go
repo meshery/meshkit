@@ -82,6 +82,13 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 
 }
 
+// isRootDirEntry reports whether an archive entry is the "." or "./" directory
+// entry that names the extraction root itself. Other names that resolve to the
+// root, such as "sub/..", are not matched, so the containment check rejects them.
+func isRootDirEntry(name string, isDir bool) bool {
+	return isDir && strings.TrimSuffix(name, "/") == "."
+}
+
 // ExtractTar extracts a .tar, .tar.gz, or .tgz file into a temporary directory and returns the directory.
 func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 	// Open the archive file
@@ -126,7 +133,7 @@ func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 		// A "./" directory entry (written by tar -C dir .) names the output
 		// directory itself, which already exists, so there is nothing to extract
 		// for it. Any other entry that resolves to the root is still rejected below.
-		if absTargetPath == absOutputDir && header.FileInfo().IsDir() {
+		if isRootDirEntry(header.Name, header.FileInfo().IsDir()) {
 			continue
 		}
 		// Ensure the absolute target path is within the absolute output directory
@@ -201,7 +208,7 @@ func ExtractZipFromBytes(data []byte, outputDir string) error {
 		}
 		// A "./" directory entry names the output directory itself, which already
 		// exists. Any other entry that resolves to the root is still rejected below.
-		if absFilePath == absOutputDir && file.FileInfo().IsDir() {
+		if isRootDirEntry(file.Name, file.FileInfo().IsDir()) {
 			continue
 		}
 		// Ensure the absolute file path is within the absolute output directory

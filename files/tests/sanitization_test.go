@@ -404,3 +404,30 @@ func TestExtractZipFromBytesWithDotRootEntry(t *testing.T) {
 	}
 	assert.Equal(t, content, got)
 }
+
+func TestExtractRejectsDirEntryResolvingToRoot(t *testing.T) {
+	// "sub/.." resolves to the output directory but is not the root entry itself.
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	if err := tw.WriteHeader(&tar.Header{Name: "sub/..", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+		t.Fatalf("failed to write tar header: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("failed to close tar writer: %v", err)
+	}
+	err := files.ExtractTar(bytes.NewReader(tarBuf.Bytes()), "dotdot.tar", t.TempDir())
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "zip slip attempt")
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	if _, err := zw.CreateHeader(&zip.FileHeader{Name: "sub/../"}); err != nil {
+		t.Fatalf("failed to create zip directory entry: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("failed to close zip writer: %v", err)
+	}
+	err = files.ExtractZipFromBytes(zipBuf.Bytes(), t.TempDir())
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "zip slip attempt")
+}
