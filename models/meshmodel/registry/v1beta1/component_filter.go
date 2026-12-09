@@ -65,10 +65,32 @@ func countUniqueComponents(components []componentDefinitionWithModel) int {
 	return len(set)
 }
 
+func componentSelectClause(db *database.Handler, trim bool) string {
+	if !trim {
+		return "component_definition_dbs.*, model_dbs.*,category_dbs.*, connections.*"
+	}
+
+	// Strip the multi-KB component.schema JSON at the database layer so Trim queries
+	// do not transfer or unmarshal full schemas only to discard them in Go.
+	// On Postgres, Component.Component uses `serializer:json` (written via encoding/json),
+	// so stored non-empty values are valid JSON (existing `->>'kind'` filters already rely on this).
+	componentExpr := "CASE WHEN json_valid(CAST(component_definition_dbs.component AS TEXT)) THEN json_remove(CAST(component_definition_dbs.component AS TEXT), '$.schema') ELSE component_definition_dbs.component END AS component"
+	if db.Dialector != nil && db.Name() == "postgres" {
+		componentExpr = "CASE WHEN component_definition_dbs.component IS NOT NULL AND octet_length(component_definition_dbs.component) > 0 THEN convert_to((convert_from(component_definition_dbs.component, 'UTF8')::jsonb - 'schema')::text, 'UTF8') ELSE component_definition_dbs.component END AS component"
+	}
+
+	return "component_definition_dbs.id, component_definition_dbs.schema_version, component_definition_dbs.version, " +
+		"component_definition_dbs.display_name, component_definition_dbs.description, component_definition_dbs.format, " +
+		"component_definition_dbs.styles, component_definition_dbs.capabilities, component_definition_dbs.status, " +
+		"component_definition_dbs.metadata, component_definition_dbs.configuration, " + componentExpr + ", " +
+		"component_definition_dbs.created_at, component_definition_dbs.updated_at, component_definition_dbs.deleted_at, " +
+		"component_definition_dbs.model_id, model_dbs.*, category_dbs.*, connections.*"
+}
+
 func (componentFilter *ComponentFilter) Get(db *database.Handler) ([]entity.Entity, int64, int, error) {
 	var componentDefinitionsWithModel []componentDefinitionWithModel
 	finder := db.Model(&component.ComponentDefinition{}).
-		Select("component_definition_dbs.*, model_dbs.*,category_dbs.*, connections.*").
+		Select(componentSelectClause(db, componentFilter.Trim)).
 		Joins("JOIN model_dbs ON component_definition_dbs.model_id = model_dbs.id").
 		Joins("JOIN category_dbs ON model_dbs.category_id = category_dbs.id").
 		Joins("JOIN connections ON connections.id = model_dbs.connection_id")
@@ -130,7 +152,9 @@ func (componentFilter *ComponentFilter) Get(db *database.Handler) ([]entity.Enti
 	}
 
 	var count int64
-	finder.Count(&count)
+	if err := finder.Count(&count).Error; err != nil {
+		return nil, 0, 0, err
+	}
 
 	finder = finder.Offset(componentFilter.Offset)
 	if componentFilter.Limit != 0 {
@@ -197,10 +221,18 @@ func hydrateComponentStyles(db *database.Handler, defs []entity.Entity) error {
 	}
 
 	var rows []component.ComponentDefinition
-	if err := db.Model(&component.ComponentDefinition{}).
-		Select("id", "styles").
-		Find(&rows, "id IN ?", ids).Error; err != nil {
-		return err
+	for start := 0; start < len(ids); start += modelIDBatchSize {
+		end := start + modelIDBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		var batch []component.ComponentDefinition
+		if err := db.Model(&component.ComponentDefinition{}).
+			Select("id", "styles").
+			Find(&batch, "id IN ?", ids[start:end]).Error; err != nil {
+			return err
+		}
+		rows = append(rows, batch...)
 	}
 
 	stylesByID := make(map[core.Uuid]*component.ComponentDefinition, len(rows))
