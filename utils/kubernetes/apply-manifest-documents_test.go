@@ -207,11 +207,11 @@ func TestApplyManifestIgnoreErrorsAppliesDocumentsAroundABadOne(t *testing.T) {
 
 func TestApplyManifestCachesDiscoveryAndNamespaceAcrossDocuments(t *testing.T) {
 	var (
-		apiCalls       atomic.Int64
-		apisCalls      atomic.Int64
-		apiV1Calls     atomic.Int64
-		nsCreateCalls  atomic.Int64
-		cmCreateCalls  atomic.Int64
+		apiCalls      atomic.Int64
+		apisCalls     atomic.Int64
+		apiV1Calls    atomic.Int64
+		nsCreateCalls atomic.Int64
+		cmCreateCalls atomic.Int64
 	)
 
 	discovery := func(w http.ResponseWriter, body any) {
