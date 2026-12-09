@@ -161,7 +161,7 @@ func FormatToReadableString(input string) string {
 		return ""
 	}
 	input, found := useDictionary(input, false)
-	if found {
+	if found || len(input) <= 1 {
 		return input
 	}
 	finalWord := string(input[0])
