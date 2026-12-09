@@ -71,41 +71,42 @@ func ExtractZip(path, artifactPath string) error {
 	}()
 	buffer := make([]byte, 1<<4)
 	for _, file := range zipReader.File {
-		fd, err := openZipEntry(file)
-		if err != nil {
+		if err := extractZipEntry(path, file, buffer); err != nil {
 			return ErrExtractZip(err, path)
 		}
-		defer func() {
-			_ = fd.Close()
-		}()
-
-		filePath := filepath.Join(path, file.Name)
-
-		if file.FileInfo().IsDir() {
-			err := os.MkdirAll(filePath, file.Mode())
-			if err != nil {
-				return ErrExtractZip(err, path)
-			}
-		} else {
-			if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
-				return ErrExtractZip(err, path)
-			}
-			openedFile, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode())
-			if err != nil {
-				return ErrExtractZip(err, path)
-			}
-			defer func() {
-				_ = openedFile.Close()
-			}()
-			_, err = copyZipBuffer(openedFile, fd, buffer)
-			if err != nil {
-				return ErrExtractZip(err, path)
-			}
-		}
-
 	}
 	return nil
+}
 
+// extractZipEntry writes one zip entry under path. It closes the entry and the
+// output file before returning, so ExtractZip holds at most one of each open
+// no matter how many entries the archive has.
+func extractZipEntry(path string, file *zip.File, buffer []byte) error {
+	fd, err := openZipEntry(file)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = fd.Close()
+	}()
+
+	filePath := filepath.Join(path, file.Name)
+
+	if file.FileInfo().IsDir() {
+		return os.MkdirAll(filePath, file.Mode())
+	}
+	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+		return err
+	}
+	openedFile, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode())
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = openedFile.Close()
+	}()
+	_, err = copyZipBuffer(openedFile, fd, buffer)
+	return err
 }
 
 func ExtractTarGz(path, downloadfilePath string) error {
@@ -147,6 +148,7 @@ func ExtractTarGz(path, downloadfilePath string) error {
 				return ErrExtractTarXZ(err, path)
 			}
 			if _, err = copyTarContent(outFile, tarReader); err != nil {
+				_ = outFile.Close()
 				return ErrExtractTarXZ(err, path)
 			}
 			_ = outFile.Close()
