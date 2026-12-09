@@ -2,6 +2,7 @@ package walker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1398,4 +1399,166 @@ func TestStandInCloneRefusesARecursiveSymlinkedRoot(t *testing.T) {
 			t.Errorf("expected nothing to be delivered, got %v", delivered)
 		}
 	})
+}
+
+func TestGitWalkPropagatesFileInterceptorErrors(t *testing.T) {
+	baseDir := t.TempDir()
+	repoPath := filepath.Join(baseDir, "owner", "filters-repo")
+	createCommittedRepo(t, repoPath, map[string]string{
+		"filters/broken.yaml": "name: [",
+		"filters/valid.yaml":  "name: valid",
+	})
+
+	interceptorErr := errors.New("invalid filter yaml")
+
+	for _, tc := range []struct {
+		name string
+		root string
+	}{
+		{name: "single file root", root: "filters/broken.yaml"},
+		{name: "recursive directory root", root: "filters/**"},
+		{name: "non-recursive directory root", root: "filters"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGit().
+				BaseURL("file://" + baseDir).
+				Owner("owner").
+				Repo("filters-repo").
+				Root(tc.root).
+				RegisterFileInterceptor(func(file File) error {
+					if file.Name == "broken.yaml" {
+						return interceptorErr
+					}
+					return nil
+				})
+
+			err := g.Walk()
+			if err == nil {
+				t.Fatalf("Walk() with Root(%q) returned nil after file interceptor returned %v", tc.root, interceptorErr)
+			}
+			if code := meshkiterrors.GetCode(err); code != ErrCloningRepoCode {
+				t.Fatalf("expected error code %q, got %q: %v", ErrCloningRepoCode, code, err)
+			}
+			if desc := meshkiterrors.GetLDescription(err); !strings.Contains(desc, interceptorErr.Error()) {
+				t.Errorf("expected error description %q to contain %q", desc, interceptorErr.Error())
+			}
+		})
+	}
+}
+
+func TestGitWalkNonRecursiveOversizedFileError(t *testing.T) {
+	baseDir := t.TempDir()
+	repoPath := filepath.Join(baseDir, "owner", "sized-repo")
+	createCommittedRepo(t, repoPath, map[string]string{
+		"filters/large.yaml": "name: exceeds-limit",
+		"filters/small.yaml": "ok",
+	})
+
+	t.Run("ordinary clone propagates oversized file error", func(t *testing.T) {
+		g := NewGit().
+			BaseURL("file://" + baseDir).
+			Owner("owner").
+			Repo("sized-repo").
+			Root("filters").
+			MaxFileSize(4).
+			RegisterFileInterceptor(func(File) error { return nil })
+
+		err := clonewalkContext(context.Background(), g, false)
+		if err == nil {
+			t.Fatal("expected ordinary non-recursive clone to fail on oversized file")
+		}
+		if code := meshkiterrors.GetCode(err); code != ErrCloningRepoCode {
+			t.Fatalf("expected error code %q, got %q: %v", ErrCloningRepoCode, code, err)
+		}
+		if desc := meshkiterrors.GetLDescription(err); !strings.Contains(desc, "File exceeding size limit") {
+			t.Errorf("expected error description %q to mention size limit", desc)
+		}
+	})
+
+	t.Run("stand-in clone skips oversized file", func(t *testing.T) {
+		delivered := []string{}
+		g := NewGit().
+			BaseURL("file://" + baseDir).
+			Owner("owner").
+			Repo("sized-repo").
+			Root("filters").
+			MaxFileSize(4).
+			UseGithubAPI().
+			RegisterFileInterceptor(func(file File) error {
+				delivered = append(delivered, file.Name)
+				return nil
+			})
+
+		if err := clonewalkContext(context.Background(), g, true); err != nil {
+			t.Fatalf("expected stand-in clone to skip oversized file, got error: %v", err)
+		}
+		if want := []string{"small.yaml"}; !reflect.DeepEqual(delivered, want) {
+			t.Errorf("expected only %v to be delivered, got %v", want, delivered)
+		}
+	})
+}
+
+func TestGitWalkPropagatesDirInterceptorErrors(t *testing.T) {
+	baseDir := t.TempDir()
+	repoPath := filepath.Join(baseDir, "owner", "dirs-repo")
+	createCommittedRepo(t, repoPath, map[string]string{
+		"charts/bad-a/Chart.yaml": "name: a",
+		"charts/bad-b/Chart.yaml": "name: b",
+		"charts/good/Chart.yaml":  "name: good",
+		"charts/root.yaml":        "name: root",
+	})
+
+	for _, tc := range []struct {
+		name      string
+		root      string
+		wantErrs  []string
+		failNames map[string]error
+	}{
+		{
+			name:     "recursive directory root",
+			root:     "charts/**",
+			wantErrs: []string{"invalid chart bad-a"},
+			failNames: map[string]error{
+				"bad-a": errors.New("invalid chart bad-a"),
+			},
+		},
+		{
+			name:     "non-recursive directory root",
+			root:     "charts",
+			wantErrs: []string{"invalid chart bad-a", "invalid chart bad-b"},
+			failNames: map[string]error{
+				"bad-a": errors.New("invalid chart bad-a"),
+				"bad-b": errors.New("invalid chart bad-b"),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGit().
+				BaseURL("file://" + baseDir).
+				Owner("owner").
+				Repo("dirs-repo").
+				Root(tc.root).
+				RegisterFileInterceptor(func(File) error { return nil }).
+				RegisterDirInterceptor(func(dir Directory) error {
+					if err, ok := tc.failNames[dir.Name]; ok {
+						return err
+					}
+					return nil
+				})
+
+			err := g.Walk()
+			if err == nil {
+				t.Fatalf("Walk() with Root(%q) returned nil after dir interceptor returned error", tc.root)
+			}
+			if code := meshkiterrors.GetCode(err); code != ErrCloningRepoCode {
+				t.Fatalf("expected error code %q, got %q: %v", ErrCloningRepoCode, code, err)
+			}
+			desc := meshkiterrors.GetLDescription(err)
+			for _, want := range tc.wantErrs {
+				if !strings.Contains(desc, want) {
+					t.Errorf("expected error description %q to contain %q", desc, want)
+				}
+			}
+		})
+	}
 }
