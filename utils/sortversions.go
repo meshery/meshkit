@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +13,11 @@ func (d dottedStrings) Less(i, j int) bool {
 	sj := cleanup(d[j])
 	siarr := strings.Split(si, ".")
 	sjarr := strings.Split(sj, ".")
+	// A pre-release label with no number leaves an empty last segment ("rc"
+	// becomes "1.0.0.2."). It ranks after every number, so a bare label sorts
+	// after all its numbered forms, as "alpha" already sorts after "alpha.1".
+	bareI := bareSegment(siarr)
+	bareJ := bareSegment(sjarr)
 	diff := len(siarr) - len(sjarr)
 
 	//Making boths strings the same length
@@ -30,6 +34,12 @@ func (d dottedStrings) Less(i, j int) bool {
 	}
 	// The string will both be the same length
 	for i := range siarr {
+		if i == bareI || i == bareJ {
+			if bareI == bareJ {
+				continue
+			}
+			return i == bareJ
+		}
 		//We can be sure that siarr and sjarr are numeric string array, hence Atoi can be safely used
 		p, _ := strconv.Atoi(siarr[i])
 		q, _ := strconv.Atoi(sjarr[i])
@@ -41,6 +51,15 @@ func (d dottedStrings) Less(i, j int) bool {
 		}
 	}
 	return false
+}
+
+// bareSegment returns the index of an empty last segment, or -1 if there is none.
+func bareSegment(segments []string) int {
+	last := len(segments) - 1
+	if segments[last] == "" {
+		return last
+	}
+	return -1
 }
 
 func (d dottedStrings) Len() int {
@@ -67,12 +86,6 @@ func cleanup(s string) string {
 		if (s >= 48 && s <= 57) || s == 46 {
 			s1 += string(s)
 		}
-	}
-	// A label with no number ends in a dot ("rc" becomes ".2."). Give it the
-	// largest number, so a bare label sorts after every numbered form of it, as
-	// "alpha" already sorts after "alpha.1", and never ties with one such as "rc3".
-	if strings.HasSuffix(s1, ".") {
-		s1 += strconv.Itoa(math.MaxInt32)
 	}
 	return s1
 }
