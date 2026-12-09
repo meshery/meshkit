@@ -319,3 +319,38 @@ func TestZipSlipVulnerability(t *testing.T) {
 		assert.Contains(t, err.Error(), "zip slip attempt")
 	})
 }
+
+func TestExtractTarWithDotRootEntry(t *testing.T) {
+	// tar -czf model.tgz -C dir . writes a "./" entry first, then "./sub/" and "./sub/model.yaml".
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	content := []byte("kind: Model")
+	entries := []*tar.Header{
+		{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "./sub/", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "./sub/model.yaml", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(content))},
+	}
+	for _, header := range entries {
+		if err := tw.WriteHeader(header); err != nil {
+			t.Fatalf("failed to write tar header %q: %v", header.Name, err)
+		}
+		if header.Typeflag == tar.TypeReg {
+			if _, err := tw.Write(content); err != nil {
+				t.Fatalf("failed to write tar body: %v", err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("failed to close tar writer: %v", err)
+	}
+
+	outputDir := t.TempDir()
+	if err := files.ExtractTar(bytes.NewReader(buf.Bytes()), "model.tar", outputDir); err != nil {
+		t.Fatalf("expected the archive to extract, got: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(outputDir, "sub", "model.yaml"))
+	if err != nil {
+		t.Fatalf("expected sub/model.yaml to be extracted: %v", err)
+	}
+	assert.Equal(t, content, got)
+}
