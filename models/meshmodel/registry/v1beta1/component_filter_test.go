@@ -181,6 +181,7 @@ func TestComponentFilterGet_TrimStripsSchemaAtDBLayer(t *testing.T) {
 	assert.Contains(t, rawProjected, `"version"`)
 	assert.NotContains(t, rawProjected, `"schema"`)
 
+	executedSQL = ""
 	trimmed, total, uniqueCount, err := (&ComponentFilter{Trim: true}).Get(db)
 	require.NoError(t, err)
 	assert.NotEmpty(t, executedSQL, "expected Trim=true Get() to execute json_remove projection in SQL")
