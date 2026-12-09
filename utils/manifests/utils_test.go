@@ -42,6 +42,10 @@ func TestFormatToReadableString(t *testing.T) {
 			expectedOutput: "x",
 		},
 		{
+			input:          "é",
+			expectedOutput: "é",
+		},
+		{
 			input:          "",
 			expectedOutput: "",
 		},
