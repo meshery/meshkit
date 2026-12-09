@@ -200,11 +200,15 @@ func ReadRemoteFile(url string) (string, error) {
 	if err != nil {
 		return " ", err
 	}
+	defer func() { _ = response.Body.Close() }()
+
 	if response.StatusCode == http.StatusNotFound {
 		return " ", ErrRemoteFileNotFound(url)
 	}
-
-	defer func() { _ = response.Body.Close() }()
+	// Any other non-2xx answer (403, 500, ...) is an error page, not the file.
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return " ", ErrReadingRemoteFile(fmt.Errorf("unexpected status %d from %s", response.StatusCode, url))
+	}
 
 	buf := new(bytes.Buffer)
 	_, err = io.Copy(buf, response.Body)

@@ -452,6 +452,21 @@ func TestReadFileSourceAndRemoteHelpers(t *testing.T) {
 		t.Fatalf("expected error code %q, got %q", ErrRemoteFileNotFoundCode, got)
 	}
 
+	for _, status := range []int{http.StatusForbidden, http.StatusInternalServerError} {
+		errorPageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte("<html>error page</html>"))
+		}))
+		content, err := ReadRemoteFile(errorPageServer.URL)
+		errorPageServer.Close()
+		if err == nil {
+			t.Fatalf("expected ReadRemoteFile to fail for status %d, got content %q", status, content)
+		}
+		if got := meshkiterrors.GetCode(err); got != ErrReadingRemoteFileCode {
+			t.Fatalf("status %d: expected error code %q, got %q", status, ErrReadingRemoteFileCode, got)
+		}
+	}
+
 	withDefaultTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return httpResponse(http.StatusOK, &failingReadCloser{readErr: stderrors.New("copy failed")}), nil
 	}))
