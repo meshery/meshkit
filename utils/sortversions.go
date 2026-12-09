@@ -58,6 +58,8 @@ func cleanup(s string) string {
 	s = strings.ReplaceAll(s, "alpha", ".0.")
 	s = strings.ReplaceAll(s, "beta", ".1.")
 	s = strings.ReplaceAll(s, "rc", ".2.")
+	// "rc.2" became ".2..2"; collapse the dots so it matches "rc2".
+	s = strings.ReplaceAll(s, "..", ".")
 	s = strings.ReplaceAll(s, "stable", ".4")
 	s1 := ""
 	for _, s := range s {
@@ -65,7 +67,10 @@ func cleanup(s string) string {
 			s1 += string(s)
 		}
 	}
-	return s1
+	// A label with no number ends in a dot ("rc" becomes ".2."). Drop it so the
+	// bare label stays apart from "rc0" and sorts after its numbered forms, as
+	// "alpha" already sorts after "alpha.1".
+	return strings.TrimSuffix(s1, ".")
 }
 
 // SortDottedStringsByDigits takes version-like dot separated digits in string format and returns them in sorted normalized form.
