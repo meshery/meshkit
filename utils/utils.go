@@ -194,7 +194,8 @@ func ReadFileSource(uri string) (string, error) {
 // ReadRemoteFile takes in the location of a remote file
 // in the format 'http://location/of/file' or 'https://location/file'
 // and returns the content of the file if the location is valid and
-// no error occurs
+// no error occurs. A 404 answer returns ErrRemoteFileNotFound and any other
+// non-2xx answer returns ErrReadingRemoteFile.
 func ReadRemoteFile(url string) (string, error) {
 	response, err := http.Get(url)
 	if err != nil {
