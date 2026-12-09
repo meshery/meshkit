@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,10 +68,13 @@ func cleanup(s string) string {
 			s1 += string(s)
 		}
 	}
-	// A label with no number ends in a dot ("rc" becomes ".2."). Drop it so the
-	// bare label stays apart from "rc0" and sorts after its numbered forms, as
-	// "alpha" already sorts after "alpha.1".
-	return strings.TrimSuffix(s1, ".")
+	// A label with no number ends in a dot ("rc" becomes ".2."). Give it the
+	// largest number, so a bare label sorts after every numbered form of it, as
+	// "alpha" already sorts after "alpha.1", and never ties with one such as "rc3".
+	if strings.HasSuffix(s1, ".") {
+		s1 += strconv.Itoa(math.MaxInt32)
+	}
+	return s1
 }
 
 // SortDottedStringsByDigits takes version-like dot separated digits in string format and returns them in sorted normalized form.
