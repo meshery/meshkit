@@ -53,9 +53,11 @@ func cleanup(s string) string {
 		s = strings.TrimPrefix(s, "stable")
 		s += "stable"
 	}
-	s = strings.ReplaceAll(s, "alpha", ".0")
-	s = strings.ReplaceAll(s, "beta", ".1")
-	s = strings.ReplaceAll(s, "rc", ".2")
+	// Keep the number after a pre-release label in its own segment, so that
+	// "rc1" becomes ".2.1" and not ".21", which would rank above the release.
+	s = strings.ReplaceAll(s, "alpha", ".0.")
+	s = strings.ReplaceAll(s, "beta", ".1.")
+	s = strings.ReplaceAll(s, "rc", ".2.")
 	s = strings.ReplaceAll(s, "stable", ".4")
 	s1 := ""
 	for _, s := range s {

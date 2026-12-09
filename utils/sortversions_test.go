@@ -56,6 +56,18 @@ var testcases = []TestCases{
 		PassedArray:   []string{"v1.0.0-rc.2", "v1.0.0-rc.1", "v0.11.0-rc.1"},
 		ExpectedArray: []string{"v0.11.0-rc.1", "v1.0.0-rc.1", "v1.0.0-rc.2"},
 	},
+	{
+		PassedArray:   []string{"v1.0.0", "v1.0.0-rc1"},
+		ExpectedArray: []string{"v1.0.0-rc1", "v1.0.0"},
+	},
+	{
+		PassedArray:   []string{"v2.3.0", "v2.3.0-beta1", "v2.3.0-alpha1"},
+		ExpectedArray: []string{"v2.3.0-alpha1", "v2.3.0-beta1", "v2.3.0"},
+	},
+	{
+		PassedArray:   []string{"v1.0.0-rc10", "v1.0.0-rc2", "v1.0.0-beta3", "v1.0.0-rc1"},
+		ExpectedArray: []string{"v1.0.0-beta3", "v1.0.0-rc1", "v1.0.0-rc2", "v1.0.0-rc10"},
+	},
 }
 
 func TestSort(t *testing.T) {
