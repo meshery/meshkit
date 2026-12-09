@@ -33,6 +33,18 @@ func TestFormatToReadableString(t *testing.T) {
 			input:          "MeshSync",
 			expectedOutput: "MeshSync",
 		},
+		{
+			input:          "A",
+			expectedOutput: "A",
+		},
+		{
+			input:          "x",
+			expectedOutput: "x",
+		},
+		{
+			input:          "",
+			expectedOutput: "",
+		},
 	}
 	for _, tt := range testCases {
 		output := FormatToReadableString(tt.input)
