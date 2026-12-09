@@ -131,7 +131,11 @@ func registerQueryCounter(tb testing.TB, db *database.Handler) *atomic.Int64 {
 	tb.Helper()
 	var queries atomic.Int64
 	cbName := "test:query_counter:" + tb.Name()
-	require.NoError(tb, db.Callback().Query().After("gorm:query").Register(cbName, func(_ *gorm.DB) {
+	require.NoError(tb, db.Callback().Query().After("gorm:query").Register(cbName+":query", func(_ *gorm.DB) {
+		queries.Add(1)
+	}))
+	// Scan() (used by countByModelID) routes through Row callbacks rather than Query callbacks.
+	require.NoError(tb, db.Callback().Row().After("gorm:row").Register(cbName+":row", func(_ *gorm.DB) {
 		queries.Add(1)
 	}))
 	return &queries

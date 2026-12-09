@@ -166,8 +166,24 @@ func seedComponentFilterTestDB(tb testing.TB, count int, schemaSize int) *databa
 func TestComponentFilterGet_TrimStripsSchemaAtDBLayer(t *testing.T) {
 	db := seedComponentFilterTestDB(t, 4, 16*1024)
 
+	// Verify the SQL projection actually strips `schema` at the DB layer before Go unmarshaling.
+	// Scan() routes through GORM's Row() callback rather than Query().
+	var executedSQL string
+	require.NoError(t, db.Callback().Row().After("gorm:row").Register("test:capture_trim_sql", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "json_remove(") {
+			executedSQL = tx.Statement.SQL.String()
+		}
+	}))
+	// Also test the exact CASE expression directly via Raw to prove the DB result omits `schema`.
+	var rawProjected string
+	require.NoError(t, db.Raw("SELECT CASE WHEN json_valid(CAST(component_definition_dbs.component AS TEXT)) THEN json_remove(CAST(component_definition_dbs.component AS TEXT), '$.schema') ELSE component_definition_dbs.component END FROM component_definition_dbs LIMIT 1").Scan(&rawProjected).Error)
+	assert.Contains(t, rawProjected, `"kind"`)
+	assert.Contains(t, rawProjected, `"version"`)
+	assert.NotContains(t, rawProjected, `"schema"`)
+
 	trimmed, total, uniqueCount, err := (&ComponentFilter{Trim: true}).Get(db)
 	require.NoError(t, err)
+	assert.NotEmpty(t, executedSQL, "expected Trim=true Get() to execute json_remove projection in SQL")
 	assert.Equal(t, int64(4), total)
 	assert.Equal(t, 4, uniqueCount)
 	require.Len(t, trimmed, 4)
@@ -238,7 +254,9 @@ func TestComponentSelectClause_Dialects(t *testing.T) {
 	assert.Contains(t, componentSelectClause(&sqliteDB, true), "json_remove(")
 
 	pgDB := &database.Handler{DB: &gorm.DB{Config: &gorm.Config{Dialector: postgres.New(postgres.Config{})}}}
-	assert.Contains(t, componentSelectClause(pgDB, true), "::jsonb - 'schema'")
+	pgSelect := componentSelectClause(pgDB, true)
+	assert.Contains(t, pgSelect, "convert_from(component_definition_dbs.component, 'UTF8')::jsonb - 'schema'")
+	assert.Contains(t, pgSelect, "octet_length(component_definition_dbs.component) > 0")
 }
 
 func BenchmarkComponentFilterGet_Trim(b *testing.B) {
