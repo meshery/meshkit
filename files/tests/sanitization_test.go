@@ -374,3 +374,33 @@ func TestExtractTarRejectsFileEntryAtRoot(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "zip slip attempt")
 }
+
+func TestExtractZipFromBytesWithDotRootEntry(t *testing.T) {
+	// A "./" directory entry resolves to the output directory itself.
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	content := []byte("kind: Model")
+	if _, err := zw.CreateHeader(&zip.FileHeader{Name: "./"}); err != nil {
+		t.Fatalf("failed to create zip directory entry: %v", err)
+	}
+	writer, err := zw.CreateHeader(&zip.FileHeader{Name: "./sub/model.yaml", Method: zip.Store})
+	if err != nil {
+		t.Fatalf("failed to create zip file entry: %v", err)
+	}
+	if _, err := writer.Write(content); err != nil {
+		t.Fatalf("failed to write zip body: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("failed to close zip writer: %v", err)
+	}
+
+	outputDir := t.TempDir()
+	if err := files.ExtractZipFromBytes(buf.Bytes(), outputDir); err != nil {
+		t.Fatalf("expected the archive to extract, got: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(outputDir, "sub", "model.yaml"))
+	if err != nil {
+		t.Fatalf("expected sub/model.yaml to be extracted: %v", err)
+	}
+	assert.Equal(t, content, got)
+}

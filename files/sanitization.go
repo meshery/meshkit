@@ -199,6 +199,11 @@ func ExtractZipFromBytes(data []byte, outputDir string) error {
 		if err != nil {
 			return fmt.Errorf("failed to resolve absolute path: %w", err)
 		}
+		// A "./" directory entry names the output directory itself, which already
+		// exists. Any other entry that resolves to the root is still rejected below.
+		if absFilePath == absOutputDir && file.FileInfo().IsDir() {
+			continue
+		}
 		// Ensure the absolute file path is within the absolute output directory
 		if !strings.HasPrefix(absFilePath, absOutputDir+string(filepath.Separator)) {
 			return fmt.Errorf("zip slip attempt: path %q is outside output directory", file.Name)
