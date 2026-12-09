@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"cuelang.org/go/cue"
 	"github.com/meshery/meshkit/encoding"
@@ -198,10 +199,10 @@ const (
 )
 
 func isBig(ch rune) bool {
-	return ch >= 'A' && ch <= 'Z'
+	return unicode.IsUpper(ch)
 }
 func isSmall(ch rune) bool {
-	return ch >= 'a' && ch <= 'z'
+	return unicode.IsLower(ch)
 }
 
 func actionToPerform(prev int, curr int, next int, input []rune) int {
