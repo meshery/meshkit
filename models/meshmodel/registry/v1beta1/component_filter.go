@@ -72,6 +72,8 @@ func componentSelectClause(db *database.Handler, trim bool) string {
 
 	// Strip the multi-KB component.schema JSON at the database layer so Trim queries
 	// do not transfer or unmarshal full schemas only to discard them in Go.
+	// On Postgres, Component.Component uses `serializer:json` (written via encoding/json),
+	// so stored non-empty values are valid JSON (existing `->>'kind'` filters already rely on this).
 	componentExpr := "CASE WHEN json_valid(CAST(component_definition_dbs.component AS TEXT)) THEN json_remove(CAST(component_definition_dbs.component AS TEXT), '$.schema') ELSE component_definition_dbs.component END AS component"
 	if db.Dialector != nil && db.Name() == "postgres" {
 		componentExpr = "CASE WHEN component_definition_dbs.component IS NOT NULL AND octet_length(component_definition_dbs.component) > 0 THEN convert_to((convert_from(component_definition_dbs.component, 'UTF8')::jsonb - 'schema')::text, 'UTF8') ELSE component_definition_dbs.component END AS component"

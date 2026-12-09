@@ -255,9 +255,32 @@ func TestComponentSelectClause_Dialects(t *testing.T) {
 	assert.Contains(t, componentSelectClause(&sqliteDB, true), "json_remove(")
 
 	pgDB := &database.Handler{DB: &gorm.DB{Config: &gorm.Config{Dialector: postgres.New(postgres.Config{})}}}
+	// Unit tests run against in-memory SQLite without a live Postgres instance, so
+	// Postgres SQL generation is verified via the dialector string assertions below.
 	pgSelect := componentSelectClause(pgDB, true)
 	assert.Contains(t, pgSelect, "convert_from(component_definition_dbs.component, 'UTF8')::jsonb - 'schema'")
 	assert.Contains(t, pgSelect, "octet_length(component_definition_dbs.component) > 0")
+}
+
+// Safeguard against schema drift: ensure the explicit Trim column list in
+// componentSelectClause stays in sync with every DB column on ComponentDefinition.
+func TestComponentSelectClause_MatchesGormSchemaColumns(t *testing.T) {
+	db, err := database.New(database.Options{Engine: database.SQLITE, Filename: ":memory:"})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&component.ComponentDefinition{}))
+
+	colTypes, err := db.Migrator().ColumnTypes(&component.ComponentDefinition{})
+	require.NoError(t, err)
+
+	clause := componentSelectClause(&db, true)
+	for _, ct := range colTypes {
+		name := ct.Name()
+		if name == "component" {
+			assert.Contains(t, clause, " AS component", "Trim select clause must alias projected component column")
+			continue
+		}
+		assert.Containsf(t, clause, "component_definition_dbs."+name, "Trim select clause is missing ComponentDefinition column %q", name)
+	}
 }
 
 func BenchmarkComponentFilterGet_Trim(b *testing.B) {

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gofrs/uuid"
 	"github.com/meshery/meshkit/database"
@@ -288,6 +289,27 @@ func TestModelFilterBatchHelpers_ChunkingOver500IDs(t *testing.T) {
 	rels, err := fetchRelationshipsByModelID(db, ids)
 	require.NoError(t, err)
 	assert.Len(t, rels, total)
+}
+
+func TestModelFilterGet_CountMatchesFetchedLengthWithDeletedAt(t *testing.T) {
+	db := setupModelFilterTestDB(t)
+	modelIDs := seedModelGraph(t, db, 1, 2, 1)
+	require.Len(t, modelIDs, 1)
+
+	// Mark one component with a non-null DeletedAt; ComponentDefinition.DeletedAt is
+	// core.NullTime (not gorm.DeletedAt), so both countByModelID (Scan) and
+	// fetchComponentsByModelID (Find) must treat it identically and never diverge.
+	require.NoError(t, db.Exec(
+		"UPDATE component_definition_dbs SET deleted_at = ? WHERE id = (SELECT id FROM component_definition_dbs WHERE model_id = ? LIMIT 1)",
+		time.Now().UTC(), modelIDs[0],
+	).Error)
+
+	defs, _, _, err := (&ModelFilter{Components: true, Relationships: true}).Get(db)
+	require.NoError(t, err)
+	require.Len(t, defs, 1)
+	m := defs[0].(*model.ModelDefinition)
+	comps := m.Components.([]component.ComponentDefinition)
+	assert.Equal(t, m.ComponentsCount, len(comps))
 }
 
 func BenchmarkModelFilterGet_20Models(b *testing.B) {
