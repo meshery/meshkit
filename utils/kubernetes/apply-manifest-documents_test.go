@@ -2,13 +2,17 @@ package kubernetes
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -197,6 +201,277 @@ func TestApplyManifestIgnoreErrorsAppliesDocumentsAroundABadOne(t *testing.T) {
 	for _, request := range applied {
 		if request != "POST /api/v1/namespaces/demo/configmaps" {
 			t.Fatalf("unexpected request %q", request)
+		}
+	}
+}
+
+func TestApplyManifestCachesDiscoveryAndNamespaceAcrossDocuments(t *testing.T) {
+	var (
+		apiCalls       atomic.Int64
+		apisCalls      atomic.Int64
+		apiV1Calls     atomic.Int64
+		nsCreateCalls  atomic.Int64
+		cmCreateCalls  atomic.Int64
+	)
+
+	discovery := func(w http.ResponseWriter, body any) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Errorf("writing fake discovery response: %v", err)
+		}
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api":
+			apiCalls.Add(1)
+			discovery(w, &metav1.APIVersions{Versions: []string{"v1"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/apis":
+			apisCalls.Add(1)
+			discovery(w, &metav1.APIGroupList{})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1":
+			apiV1Calls.Add(1)
+			discovery(w, &metav1.APIResourceList{
+				GroupVersion: "v1",
+				APIResources: []metav1.APIResource{
+					{Name: "configmaps", Kind: "ConfigMap", Namespaced: true},
+					{Name: "namespaces", Kind: "Namespace"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces":
+			nsCreateCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"demo"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/demo/configmaps":
+			cmCreateCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm","namespace":"demo"}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	restConfig := rest.Config{Host: server.URL}
+	kubeClient, err := kubernetes.NewForConfig(&restConfig)
+	if err != nil {
+		t.Fatalf("building clientset: %v", err)
+	}
+	client := &Client{KubeClient: kubeClient, RestConfig: restConfig}
+
+	const numDocs = 15
+	var sb strings.Builder
+	for i := 0; i < numDocs; i++ {
+		if i > 0 {
+			sb.WriteString("---\n")
+		}
+		sb.WriteString(fmt.Sprintf(namedConfigMapDoc, fmt.Sprintf("cm-%d", i)))
+	}
+
+	if err := client.ApplyManifest([]byte(sb.String()), ApplyOptions{}); err != nil {
+		t.Fatalf("ApplyManifest() = %v, want nil", err)
+	}
+
+	if got := cmCreateCalls.Load(); got != numDocs {
+		t.Fatalf("ConfigMap creates = %d, want %d", got, numDocs)
+	}
+	if got := apiCalls.Load(); got != 1 {
+		t.Fatalf("GET /api = %d, want 1", got)
+	}
+	if got := apisCalls.Load(); got != 1 {
+		t.Fatalf("GET /apis = %d, want 1", got)
+	}
+	if got := apiV1Calls.Load(); got != 1 {
+		t.Fatalf("GET /api/v1 = %d, want 1", got)
+	}
+	if got := nsCreateCalls.Load(); got != 1 {
+		t.Fatalf("POST /api/v1/namespaces = %d, want 1", got)
+	}
+}
+
+func TestApplyManifestRefreshesDiscoveryAfterCRD(t *testing.T) {
+	var (
+		apisCalls     atomic.Int64
+		crdCreated    atomic.Bool
+		widgetCreated atomic.Bool
+	)
+
+	discovery := func(w http.ResponseWriter, body any) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Errorf("writing fake discovery response: %v", err)
+		}
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api":
+			discovery(w, &metav1.APIVersions{Versions: []string{"v1"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1":
+			discovery(w, &metav1.APIResourceList{
+				GroupVersion: "v1",
+				APIResources: []metav1.APIResource{
+					{Name: "namespaces", Kind: "Namespace"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/apis":
+			apisCalls.Add(1)
+			groups := []metav1.APIGroup{
+				{
+					Name: "apiextensions.k8s.io",
+					Versions: []metav1.GroupVersionForDiscovery{
+						{GroupVersion: "apiextensions.k8s.io/v1", Version: "v1"},
+					},
+					PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "apiextensions.k8s.io/v1", Version: "v1"},
+				},
+			}
+			if crdCreated.Load() {
+				groups = append(groups, metav1.APIGroup{
+					Name: "example.com",
+					Versions: []metav1.GroupVersionForDiscovery{
+						{GroupVersion: "example.com/v1", Version: "v1"},
+					},
+					PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "example.com/v1", Version: "v1"},
+				})
+			}
+			discovery(w, &metav1.APIGroupList{Groups: groups})
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/apiextensions.k8s.io/v1":
+			discovery(w, &metav1.APIResourceList{
+				GroupVersion: "apiextensions.k8s.io/v1",
+				APIResources: []metav1.APIResource{
+					{Name: "customresourcedefinitions", Kind: "CustomResourceDefinition", Namespaced: false},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/example.com/v1" && crdCreated.Load():
+			discovery(w, &metav1.APIResourceList{
+				GroupVersion: "example.com/v1",
+				APIResources: []metav1.APIResource{
+					{Name: "widgets", Kind: "Widget", Namespaced: true},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/apiextensions.k8s.io/v1/customresourcedefinitions":
+			crdCreated.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"widgets.example.com"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"demo"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/example.com/v1/namespaces/demo/widgets":
+			widgetCreated.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"example.com/v1","kind":"Widget","metadata":{"name":"my-widget","namespace":"demo"}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	restConfig := rest.Config{Host: server.URL}
+	kubeClient, err := kubernetes.NewForConfig(&restConfig)
+	if err != nil {
+		t.Fatalf("building clientset: %v", err)
+	}
+	client := &Client{KubeClient: kubeClient, RestConfig: restConfig}
+
+	manifest := strings.Join([]string{
+		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\n",
+		"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: my-widget\n  namespace: demo\n",
+	}, "---\n")
+
+	if err := client.ApplyManifest([]byte(manifest), ApplyOptions{}); err != nil {
+		t.Fatalf("ApplyManifest() = %v, want nil", err)
+	}
+	if !crdCreated.Load() || !widgetCreated.Load() {
+		t.Fatalf("expected both CRD (%v) and Widget CR (%v) to be created", crdCreated.Load(), widgetCreated.Load())
+	}
+	if got := apisCalls.Load(); got != 2 {
+		t.Fatalf("GET /apis = %d, want 2 (initial + post-CRD refresh)", got)
+	}
+}
+
+func TestManifestHelperCacheReusesRestClientPerGroupVersion(t *testing.T) {
+	client := newTestAPIClient(t, func(string, string) {})
+	cache := newManifestHelperCache(client.KubeClient, client.RestConfig)
+
+	cm1 := &unstructured.Unstructured{}
+	cm1.SetGroupVersionKind(schema.GroupVersionKind{Group: "", Version: "v1", Kind: "ConfigMap"})
+	cm2 := &unstructured.Unstructured{}
+	cm2.SetGroupVersionKind(schema.GroupVersionKind{Group: "", Version: "v1", Kind: "ConfigMap"})
+
+	h1, err := cache.helperForObject(cm1)
+	if err != nil {
+		t.Fatalf("helperForObject(cm1) = %v", err)
+	}
+	h2, err := cache.helperForObject(cm2)
+	if err != nil {
+		t.Fatalf("helperForObject(cm2) = %v", err)
+	}
+	if h1.RESTClient != h2.RESTClient {
+		t.Fatalf("expected cached RESTClient to be reused for same GroupVersion")
+	}
+}
+
+func BenchmarkApplyManifest_20Documents(b *testing.B) {
+	discovery := func(w http.ResponseWriter, body any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api":
+			discovery(w, &metav1.APIVersions{Versions: []string{"v1"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/apis":
+			discovery(w, &metav1.APIGroupList{})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1":
+			discovery(w, &metav1.APIResourceList{
+				GroupVersion: "v1",
+				APIResources: []metav1.APIResource{
+					{Name: "configmaps", Kind: "ConfigMap", Namespaced: true},
+					{Name: "namespaces", Kind: "Namespace"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"demo"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/demo/configmaps":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm","namespace":"demo"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	b.Cleanup(server.Close)
+
+	restConfig := rest.Config{Host: server.URL}
+	kubeClient, err := kubernetes.NewForConfig(&restConfig)
+	if err != nil {
+		b.Fatal(err)
+	}
+	client := &Client{KubeClient: kubeClient, RestConfig: restConfig}
+
+	var sb strings.Builder
+	for i := 0; i < 20; i++ {
+		if i > 0 {
+			sb.WriteString("---\n")
+		}
+		sb.WriteString(fmt.Sprintf(namedConfigMapDoc, fmt.Sprintf("cm-%d", i)))
+	}
+	payload := []byte(sb.String())
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := client.ApplyManifest(payload, ApplyOptions{}); err != nil {
+			b.Fatal(err)
 		}
 	}
 }
