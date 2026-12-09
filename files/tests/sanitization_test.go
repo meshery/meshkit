@@ -354,3 +354,23 @@ func TestExtractTarWithDotRootEntry(t *testing.T) {
 	}
 	assert.Equal(t, content, got)
 }
+
+func TestExtractTarRejectsFileEntryAtRoot(t *testing.T) {
+	// A regular file named "." would land on the output directory itself.
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	content := []byte("not a directory")
+	if err := tw.WriteHeader(&tar.Header{Name: ".", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(content))}); err != nil {
+		t.Fatalf("failed to write tar header: %v", err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		t.Fatalf("failed to write tar body: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("failed to close tar writer: %v", err)
+	}
+
+	err := files.ExtractTar(bytes.NewReader(buf.Bytes()), "root-file.tar", t.TempDir())
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "zip slip attempt")
+}

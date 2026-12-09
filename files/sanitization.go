@@ -123,9 +123,10 @@ func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 		if err != nil {
 			return fmt.Errorf("failed to resolve absolute path: %v", err)
 		}
-		// "./" (written by tar -C dir .) names the output directory itself,
-		// which already exists, so there is nothing to extract for it.
-		if absTargetPath == absOutputDir {
+		// A "./" directory entry (written by tar -C dir .) names the output
+		// directory itself, which already exists, so there is nothing to extract
+		// for it. Any other entry that resolves to the root is still rejected below.
+		if absTargetPath == absOutputDir && header.FileInfo().IsDir() {
 			continue
 		}
 		// Ensure the absolute target path is within the absolute output directory
