@@ -396,6 +396,118 @@ func TestApplyManifestRefreshesDiscoveryAfterCRD(t *testing.T) {
 	}
 }
 
+func TestApplyManifestRefreshesDiscoveryPerStaggeredCRD(t *testing.T) {
+	var (
+		apisCalls    atomic.Int64
+		alphaCreated atomic.Bool
+		betaCreated  atomic.Bool
+	)
+
+	discovery := func(w http.ResponseWriter, body any) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Errorf("writing fake discovery response: %v", err)
+		}
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api":
+			discovery(w, &metav1.APIVersions{Versions: []string{"v1"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1":
+			discovery(w, &metav1.APIResourceList{
+				GroupVersion: "v1",
+				APIResources: []metav1.APIResource{{Name: "namespaces", Kind: "Namespace"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/apis":
+			call := apisCalls.Add(1)
+			groups := []metav1.APIGroup{{
+				Name:             "apiextensions.k8s.io",
+				Versions:         []metav1.GroupVersionForDiscovery{{GroupVersion: "apiextensions.k8s.io/v1", Version: "v1"}},
+				PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "apiextensions.k8s.io/v1", Version: "v1"},
+			}}
+			// Call 2 (triggered by CR Alpha): Alpha is visible, Beta is still absent.
+			if call >= 2 {
+				groups = append(groups, metav1.APIGroup{
+					Name:             "alpha.example.com",
+					Versions:         []metav1.GroupVersionForDiscovery{{GroupVersion: "alpha.example.com/v1", Version: "v1"}},
+					PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "alpha.example.com/v1", Version: "v1"},
+				})
+			}
+			// Call 3 (triggered by CR Beta after Alpha was created): Beta becomes visible.
+			if call >= 3 || alphaCreated.Load() {
+				groups = append(groups, metav1.APIGroup{
+					Name:             "beta.example.com",
+					Versions:         []metav1.GroupVersionForDiscovery{{GroupVersion: "beta.example.com/v1", Version: "v1"}},
+					PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "beta.example.com/v1", Version: "v1"},
+				})
+			}
+			discovery(w, &metav1.APIGroupList{Groups: groups})
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/apiextensions.k8s.io/v1":
+			discovery(w, &metav1.APIResourceList{
+				GroupVersion: "apiextensions.k8s.io/v1",
+				APIResources: []metav1.APIResource{{Name: "customresourcedefinitions", Kind: "CustomResourceDefinition"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/alpha.example.com/v1":
+			discovery(w, &metav1.APIResourceList{
+				GroupVersion: "alpha.example.com/v1",
+				APIResources: []metav1.APIResource{{Name: "alphas", Kind: "Alpha", Namespaced: true}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/beta.example.com/v1":
+			discovery(w, &metav1.APIResourceList{
+				GroupVersion: "beta.example.com/v1",
+				APIResources: []metav1.APIResource{{Name: "betas", Kind: "Beta", Namespaced: true}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/apiextensions.k8s.io/v1/customresourcedefinitions":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"crd"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"demo"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/alpha.example.com/v1/namespaces/demo/alphas":
+			alphaCreated.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"alpha.example.com/v1","kind":"Alpha","metadata":{"name":"a","namespace":"demo"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/beta.example.com/v1/namespaces/demo/betas":
+			betaCreated.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"beta.example.com/v1","kind":"Beta","metadata":{"name":"b","namespace":"demo"}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	restConfig := rest.Config{Host: server.URL}
+	kubeClient, err := kubernetes.NewForConfig(&restConfig)
+	if err != nil {
+		t.Fatalf("building clientset: %v", err)
+	}
+	client := &Client{KubeClient: kubeClient, RestConfig: restConfig}
+
+	manifest := strings.Join([]string{
+		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: alphas.alpha.example.com\nspec:\n  group: alpha.example.com\n  names:\n    kind: Alpha\n",
+		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: betas.beta.example.com\nspec:\n  group: beta.example.com\n  names:\n    kind: Beta\n",
+		"apiVersion: alpha.example.com/v1\nkind: Alpha\nmetadata:\n  name: a\n  namespace: demo\n",
+		"apiVersion: beta.example.com/v1\nkind: Beta\nmetadata:\n  name: b\n  namespace: demo\n",
+	}, "---\n")
+
+	if err := client.ApplyManifest([]byte(manifest), ApplyOptions{}); err != nil {
+		t.Fatalf("ApplyManifest() = %v, want nil", err)
+	}
+	if !alphaCreated.Load() || !betaCreated.Load() {
+		t.Fatalf("expected both Alpha (%v) and Beta (%v) CRs to be created", alphaCreated.Load(), betaCreated.Load())
+	}
+	if got := apisCalls.Load(); got != 3 {
+		t.Fatalf("GET /apis = %d, want 3 (initial + Alpha refresh + Beta refresh)", got)
+	}
+}
+
 func TestManifestHelperCacheReusesRestClientPerGroupVersion(t *testing.T) {
 	client := newTestAPIClient(t, func(string, string) {})
 	cache := newManifestHelperCache(client.KubeClient, client.RestConfig)

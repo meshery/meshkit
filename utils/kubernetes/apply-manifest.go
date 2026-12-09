@@ -119,7 +119,7 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 			}
 			if object.GetObjectKind().GroupVersionKind().Kind == "CustomResourceDefinition" {
 				// A newly applied CRD may be referenced by subsequent documents in the same manifest.
-				cache.crdApplied = true
+				cache.recordAppliedCRD(object)
 			}
 		}
 	}
@@ -206,7 +206,8 @@ type manifestHelperCache struct {
 	restConfig    rest.Config
 	restMapper    meta.RESTMapper
 	restClients   map[schema.GroupVersion]rest.Interface
-	crdApplied    bool
+	pendingCRDs   map[schema.GroupKind]struct{}
+	hasUnknownCRD bool
 }
 
 func newManifestHelperCache(kubeClientset kubernetes.Interface, restConfig rest.Config) *manifestHelperCache {
@@ -214,7 +215,27 @@ func newManifestHelperCache(kubeClientset kubernetes.Interface, restConfig rest.
 		kubeClientset: kubeClientset,
 		restConfig:    restConfig,
 		restClients:   make(map[schema.GroupVersion]rest.Interface),
+		pendingCRDs:   make(map[schema.GroupKind]struct{}),
 	}
+}
+
+func (c *manifestHelperCache) recordAppliedCRD(obj runtime.Object) {
+	if u, ok := obj.(*unstructured.Unstructured); ok {
+		group, _, _ := unstructured.NestedString(u.Object, "spec", "group")
+		kind, _, _ := unstructured.NestedString(u.Object, "spec", "names", "kind")
+		if group != "" && kind != "" {
+			c.pendingCRDs[schema.GroupKind{Group: group, Kind: kind}] = struct{}{}
+			return
+		}
+	}
+	c.hasUnknownCRD = true
+}
+
+func (c *manifestHelperCache) canRefreshFor(gk schema.GroupKind) bool {
+	if _, ok := c.pendingCRDs[gk]; ok {
+		return true
+	}
+	return c.hasUnknownCRD
 }
 
 func (c *manifestHelperCache) refreshMapper() error {
@@ -226,7 +247,6 @@ func (c *manifestHelperCache) refreshMapper() error {
 		return err
 	}
 	c.restMapper = restmapper.NewDiscoveryRESTMapper(groupResources)
-	c.crdApplied = false
 	return nil
 }
 
@@ -240,10 +260,12 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 	gvk := obj.GetObjectKind().GroupVersionKind()
 	gk := schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}
 	mapping, err := c.restMapper.RESTMapping(gk, gvk.Version)
-	if err != nil && meta.IsNoMatchError(err) && c.crdApplied {
+	if err != nil && meta.IsNoMatchError(err) && c.canRefreshFor(gk) {
 		if refreshErr := c.refreshMapper(); refreshErr != nil {
 			return nil, refreshErr
 		}
+		delete(c.pendingCRDs, gk)
+		c.hasUnknownCRD = false
 		mapping, err = c.restMapper.RESTMapping(gk, gvk.Version)
 	}
 	if err != nil {
