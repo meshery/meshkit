@@ -76,7 +76,6 @@ func ExtractZip(path, artifactPath string) error {
 		}
 	}
 	return nil
-
 }
 
 // extractZipEntry writes one zip entry under path. It closes the entry and the
