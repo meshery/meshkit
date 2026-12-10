@@ -16,7 +16,7 @@ type RegistrationErrorStore interface {
 type RegisterableEntity interface {
 	/*
 		1. `err` - this is a breaking error, which signifies that the given entity is invalid and cannot be registered
-		2. Errors encountered while parsing items into meshmodel entites are stored in the RegistrationErrorStore
+		2. Errors encountered while parsing items into meshmodel entities are stored in the RegistrationErrorStore
 	*/
 	PkgUnit(RegistrationErrorStore) (PackagingUnit, error)
 }

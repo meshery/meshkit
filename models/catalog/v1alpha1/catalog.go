@@ -23,7 +23,7 @@ type CatalogData struct {
 	PatternInfo string `json:"patternInfo"`
 
 	// Contains reference to the dark and light mode snapshots of the catalog.
-	SnapshotURL []string `json:"imageURL,omitempty"` // this will require updating exisitng catalog data as well. updated the json tag to match previous key name, so changes will not be required in exisitng catgalogs
+	SnapshotURL []string `json:"imageURL,omitempty"` // this will require updating existing catalog data as well. updated the json tag to match previous key name, so changes will not be required in existing catalogs
 
 	// Type Categorization of the type of design or operational flow depicted in this design.
 	Type CatalogDataType `json:"type"`

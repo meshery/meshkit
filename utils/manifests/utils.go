@@ -42,7 +42,7 @@ func getDefinitions(parsedCrd cue.Value, resource int, cfg Config, ctx context.C
 	if err != nil {
 		return "", ErrGetAPIGroup(err)
 	}
-	//getting defintions for different native resources
+	//getting definitions for different native resources
 	def.Spec.DefinitionRef.Name = definitionRef
 	def.Name = resourceId
 	def.APIVersion = "core.oam.dev/v1alpha1"
@@ -113,7 +113,7 @@ func getSchema(parsedCrd cue.Value, cfg Config, ctx context.Context) (string, er
 }
 
 // removeMetadataFromCRD is used because in few cases (like linkerd), helm templating might be used there which makes the yaml invalid.
-// As those templates are useless for component creatin, we can replace them with "meshery" to make the YAML valid
+// As those templates are useless for component creation, we can replace them with "meshery" to make the YAML valid
 func RemoveHelmTemplatingFromCRD(crdyaml *string) {
 	y := strings.Split(*crdyaml, "\n---\n")
 	var yamlArr []string
@@ -127,7 +127,7 @@ func RemoveHelmTemplatingFromCRD(crdyaml *string) {
 	*crdyaml = strings.Join(yamlArr, "\n---\n")
 }
 
-// This helps in formating the leftover fields using a pre-defined dictionary
+// This helps in formatting the leftover fields using a pre-defined dictionary
 // If dictionary returns true then any other formatting should be skipped
 // The key in the dictionary contains completely unedited fields that are expected in certain input files
 // The value is then the in-place replacement for those specific words

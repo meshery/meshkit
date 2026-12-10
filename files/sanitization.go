@@ -21,7 +21,7 @@ type SanitizedFile struct {
 	FileExt  string
 	FileName string
 	RawData  []byte
-	// incase of bundle like tar
+	// in case of bundle like tar
 	ExtractedContentPath string
 }
 

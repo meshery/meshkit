@@ -384,7 +384,7 @@ func getHelmChartURL(cfg ApplyHelmChartConfig) (string, error) {
 func fetchHelmChart(chartURL, downloadPath string) (string, error) {
 	filename := filepath.Base(chartURL)
 
-	// This allows the caller of the function to use the perfered location to download the helm chart, e.g. "~/.meshery/manifests"
+	// This allows the caller of the function to use the preferred location to download the helm chart, e.g. "~/.meshery/manifests"
 	if downloadPath == "" {
 		downloadPath = filepath.Join(downloadLocation, filename)
 	} else {

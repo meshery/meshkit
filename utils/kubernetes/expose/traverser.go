@@ -53,7 +53,7 @@ func (traverser *Traverser) Visit(f VisitCB, continueOnError bool) ([]*v1.Servic
 	var accumulatedSvcs []*v1.Service
 
 	for _, res := range traverser.Resources {
-		ns := res.Namespace // Namespace in which the resoruce should be searched
+		ns := res.Namespace // Namespace in which the resource should be searched
 		typ := res.Type     // Type of the resource
 		name := res.Name    // Name of the resource
 
