@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -43,12 +44,13 @@ func (b *lockedBuffer) String() string {
 // model.json is pre-created as a FIFO so the write phase blocks on it. Writing
 // a model first reads back any existing model.json and then writes the new one;
 // each step blocks on the FIFO until the test opens its other end, so the test
-// decides when the in-progress write may finish.
+// decides when the in-progress write may finish. Both the start of the write
+// phase and the deadline firing during it are observed explicitly rather than
+// assumed from elapsed time.
 func TestTimeoutDuringWriteWaitsAndReportsActualOutcome(t *testing.T) {
 	const timeout = 100 * time.Millisecond
 	kinds := []string{"Widget", "Gadget"}
-	generated := make(chan struct{})
-	pm := fakePackageManager{pkg: fakePackage{kinds: kinds, generated: generated}}
+	pm := fakePackageManager{pkg: fakePackage{kinds: kinds}}
 
 	logs := &lockedBuffer{}
 	run, modelDir := setupFakeGeneration(t, pm, timeout, logs)
@@ -60,20 +62,32 @@ func TestTimeoutDuringWriteWaitsAndReportsActualOutcome(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- run() }()
 
-	// Components are generated well within the timeout, so writing starts
-	// before the deadline and then blocks on model.json past it.
-	<-generated
+	// Wait for the write phase to start. A non-blocking write-only open of a
+	// FIFO fails until a reader has it open, so it succeeds only once the
+	// generator is reading model.json back. Holding this end open keeps that
+	// read, and so the write phase, blocked.
+	var w *os.File
+	require.Eventually(t, func() bool {
+		f, err := os.OpenFile(modelJSON, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return false
+		}
+		w = f
+		return true
+	}, 10*time.Second, 5*time.Millisecond, "the model should start writing before its timeout")
+
+	// Wait for the deadline to fire while the write is still blocked.
+	require.Eventually(t, func() bool {
+		return strings.Contains(logs.String(), "reached while writing definitions, waiting for writes to finish")
+	}, 10*time.Second, 5*time.Millisecond, "the timeout should fire while the model is being written")
 	select {
 	case err := <-done:
 		t.Fatalf("generation returned (err: %v) while the model was still being written", err)
-	case <-time.After(4 * timeout):
+	default:
 	}
-	assert.Contains(t, logs.String(), "reached while writing definitions, waiting for writes to finish")
 
-	// Let the read-back of the existing model.json finish with empty content,
-	// so the model is treated as new and written in full.
-	w, err := os.OpenFile(modelJSON, os.O_WRONLY, 0)
-	require.NoError(t, err)
+	// Let the read-back finish with empty content, so the model is treated as
+	// new and written in full.
 	require.NoError(t, w.Close())
 
 	// Receive the new model definition the generator writes to model.json.
