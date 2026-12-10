@@ -120,6 +120,9 @@ func ProcessRelationships(relationshipCSVHelper *RelationshipCSVHelper, spreadsh
 	if path == "" {
 		path = "../../meshery/models"
 	}
+	// Selector kinds are checked against the component kinds already generated
+	// under path, so a casing typo in the sheet cannot be written through.
+	kindLookup := newComponentKindLookup(path)
 	for _, relationship := range relationshipCSVHelper.Relationships {
 		var versions []string
 		if relationship.Version == "*" {
@@ -200,6 +203,7 @@ func ProcessRelationships(relationshipCSVHelper *RelationshipCSVHelper, spreadsh
 					continue
 				}
 				rel.Selectors = &selectorSet
+				reportSelectorKinds(relationship, rel.Selectors, kindLookup)
 			}
 
 			filenameGenerated := false
@@ -231,6 +235,20 @@ func ProcessRelationships(relationshipCSVHelper *RelationshipCSVHelper, spreadsh
 				spreadsheetUpdateChan <- relationship
 			}
 		}
+	}
+}
+
+// reportSelectorKinds canonicalizes the selector kinds of one relationship row
+// and reports, in the sync output, every kind it corrected and every kind it
+// could not resolve.
+func reportSelectorKinds(relationship RelationshipCSV, selectors *_rel.SelectorSet, lookup componentKindLookup) {
+	corrections, unresolved := CanonicalizeSelectorKinds(selectors, lookup)
+	source := fmt.Sprintf("in sheet row %d (model %s)", relationship.RowIndex, relationship.Model)
+	for _, c := range corrections {
+		Log.Infof("Relationship %s: selector kind %q corrected to %q, the kind model %s registers", source, c.From, c.To, c.Model)
+	}
+	for _, u := range unresolved {
+		Log.Error(ErrUnresolvedSelectorKind(source, u.Model, u.Kind, u.Candidates))
 	}
 }
 
