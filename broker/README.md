@@ -38,7 +38,7 @@ type Handler interface {
 created for `subject` (across all queue groups) and releases the resources they
 hold: for the NATS handler the underlying `nats.Subscription`(s); for the channel
 handler the per-queue delivery channels (which ends the goroutines started by
-`SubscribeWithChannel`).
+`SubscribeWithChannel`, and waits for them to exit).
 
 It is:
 

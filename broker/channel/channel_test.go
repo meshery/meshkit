@@ -397,3 +397,37 @@ func TestChannelBrokerHandler_Unsubscribe(t *testing.T) {
 	require.NoError(t, handler.Unsubscribe(subject))
 	require.NoError(t, handler.Unsubscribe("no-such-subject"))
 }
+
+func TestChannelBrokerHandler_StopEndsDelivery(t *testing.T) {
+	stops := map[string]func(t *testing.T, h *ChannelBrokerHandler, subject string){
+		"Unsubscribe": func(t *testing.T, h *ChannelBrokerHandler, subject string) {
+			require.NoError(t, h.Unsubscribe(subject))
+		},
+		"CloseConnection": func(_ *testing.T, h *ChannelBrokerHandler, _ string) { h.CloseConnection() },
+	}
+	for name, stop := range stops {
+		t.Run(name, func(t *testing.T) {
+			handler := NewChannelBrokerHandler()
+			const subject = "test-subject"
+			// Two consumers on one queue, neither reading.
+			msgchs := []chan *broker.Message{make(chan *broker.Message), make(chan *broker.Message)}
+			for _, msgch := range msgchs {
+				require.NoError(t, handler.SubscribeWithChannel(subject, "q", msgch))
+			}
+			for i := range msgchs {
+				require.NoError(t, handler.Publish(subject, &broker.Message{Object: fmt.Sprintf("pending-%d", i)}))
+			}
+
+			stop(t, handler, subject)
+
+			for _, msgch := range msgchs {
+				select {
+				case msg := <-msgch:
+					t.Fatalf("message %v delivered after %s returned", msg.Object, name)
+				case <-time.After(200 * time.Millisecond):
+				}
+				close(msgch) // must not make a delivery goroutine panic
+			}
+		})
+	}
+}
