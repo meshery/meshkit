@@ -127,9 +127,12 @@ files and calling that a success:
   `MaxFileSize`. The code differs by route, because the ordinary clone re-wraps what `readFile`
   returns: the API route and the truncated-tree clone standing in for it both fail with
   `ErrInvalidSizeFile`, while the ordinary clone fails with `ErrCloningRepo` carrying the size
-  message as its cause. **A directory root is unaffected**: it asks for whatever is interesting
-  underneath it, so an oversized file there is still skipped silently and the walk still succeeds
-  with the rest - the rule described under the truncated-tree clone above.
+  message as its cause. **A directory root on the API route and the truncated-tree clone is
+  unaffected**: it asks for whatever is interesting underneath it, so an oversized file there is
+  still skipped silently and the walk still succeeds with the rest - the rule described under the
+  truncated-tree clone above. An ordinary clone takes no such skip: an oversized file under a
+  directory root fails the walk with `ErrCloningRepo` carrying the size message as its cause, as
+  an ordinary single-file root does.
 
 **A `Root` that is itself a committed symlink** behaves as follows. A root escaping the copy or
 resolving to nothing fails with `ErrRootNotFound` everywhere, as any other escaping root does; the
