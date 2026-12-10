@@ -3,8 +3,9 @@ package policies
 import "github.com/meshery/meshkit/errors"
 
 const (
-	ErrPrepareForEvalCode = "meshkit-11144"
-	ErrEvalCode           = "meshkit-11145"
+	ErrPrepareForEvalCode     = "meshkit-11144"
+	ErrEvalCode               = "meshkit-11145"
+	ErrNilRegistryManagerCode = "meshkit-11146"
 )
 
 func ErrPrepareForEval(err error) error {
@@ -13,4 +14,8 @@ func ErrPrepareForEval(err error) error {
 
 func ErrEval(err error) error {
 	return errors.New(ErrEvalCode, errors.Alert, []string{"error evaluating policy for the given input"}, []string{err.Error()}, []string{"The policy query is invalid, see: https://github.com/open-policy-agent/opa/blob/main/rego/resultset.go (Allowed func)"}, []string{"please provide a valid non-empty query"})
+}
+
+func ErrNilRegistryManager() error {
+	return errors.New(ErrNilRegistryManagerCode, errors.Alert, []string{"registry manager is not initialized"}, []string{"nil RegistryManager passed to NewRegoInstance"}, []string{"caller did not initialize RegistryManager before creating Rego instance"}, []string{"initialize a valid RegistryManager and pass it to NewRegoInstance"})
 }

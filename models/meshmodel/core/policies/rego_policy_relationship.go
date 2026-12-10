@@ -27,18 +27,30 @@ import (
 // Deprecated: RegoPolicyHandler is concurrency-safe without external locking.
 var SyncRelationship sync.Mutex
 
+// Rego evaluates MeshModel relationship policies using a pre-compiled query cache.
+//
+// Compiled PreparedEvalQuery entries are cached for the lifetime of this Rego
+// instance and are never evicted or reloaded from disk. Callers must create a
+// new instance via NewRegoInstance to pick up policy file edits or updated
+// relationships. The cache is keyed by query string and assumes a small, fixed
+// set of evaluation queries per instance.
 type Rego struct {
-	store           storagepkg.Store
-	ctx             context.Context
-	policyDir       string
-	mu              sync.RWMutex
+	store     storagepkg.Store
+	ctx       context.Context
+	policyDir string
+	mu        sync.RWMutex
+	// preparedQueries caches compiled queries for the lifetime of Rego; assumes a
+	// small fixed set of queries and static policyDir contents.
 	preparedQueries map[string]rego.PreparedEvalQuery
 }
 
 // NewRegoInstance creates a new Rego evaluator with relationships loaded.
+// Policy files in policyDir are loaded and compiled lazily per query on first
+// evaluation and cached for the lifetime of the returned Rego instance; create a
+// new instance to pick up policy file changes on disk.
 func NewRegoInstance(policyDir string, regManager *registry.RegistryManager) (*Rego, error) {
 	if regManager == nil {
-		return nil, fmt.Errorf("registry manager is not initialized")
+		return nil, ErrNilRegistryManager()
 	}
 	ctx := context.Background()
 
@@ -86,15 +98,11 @@ func (r *Rego) preparedQuery(query string) (rego.PreparedEvalQuery, error) {
 		return pq, nil
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if pq, ok = r.preparedQueries[query]; ok {
-		return pq, nil
-	}
-
+	// Prepare outside r.mu so slow disk/AST compilation does not stall cache hits
+	// for other queries; inmem.Store serializes WriteParams transactions internally.
 	txn, err := r.store.NewTransaction(r.ctx, storagepkg.WriteParams)
 	if err != nil {
-		return rego.PreparedEvalQuery{}, fmt.Errorf("failed to start transaction: %w", err)
+		return rego.PreparedEvalQuery{}, ErrPrepareForEval(fmt.Errorf("failed to start transaction: %w", err))
 	}
 
 	pq, err = rego.New(
@@ -107,13 +115,19 @@ func (r *Rego) preparedQuery(query string) (rego.PreparedEvalQuery, error) {
 	if err != nil {
 		r.store.Abort(r.ctx, txn)
 		logrus.Error("error preparing Rego evaluation:", err)
-		return rego.PreparedEvalQuery{}, err
+		return rego.PreparedEvalQuery{}, ErrPrepareForEval(err)
 	}
 	if err := r.store.Commit(r.ctx, txn); err != nil {
-		return rego.PreparedEvalQuery{}, fmt.Errorf("failed to commit transaction: %w", err)
+		return rego.PreparedEvalQuery{}, ErrPrepareForEval(fmt.Errorf("failed to commit transaction: %w", err))
 	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.preparedQueries == nil {
 		r.preparedQueries = make(map[string]rego.PreparedEvalQuery)
+	}
+	if existing, exists := r.preparedQueries[query]; exists {
+		return existing, nil
 	}
 	r.preparedQueries[query] = pq
 	return pq, nil
@@ -182,8 +196,8 @@ func (r *Rego) RegoPolicyHandler(
 		var patches []patching.Patch
 		for _, up := range updates {
 			if up.Id == comp.ID.String() {
-				if len(up.Path) == 0 {
-					logrus.Warn("ignoring update_component_configuration action with empty path")
+				if len(up.Path) < 2 {
+					logrus.Warn("ignoring update_component_configuration action with missing configuration path")
 					continue
 				}
 				patches = append(patches, patching.Patch{Path: up.Path[1:], Value: up.Value})

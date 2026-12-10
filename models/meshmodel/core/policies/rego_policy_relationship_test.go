@@ -9,6 +9,7 @@ import (
 
 	"github.com/gofrs/uuid"
 	"github.com/meshery/meshkit/database"
+	"github.com/meshery/meshkit/errors"
 	"github.com/meshery/meshkit/models/meshmodel/registry"
 	"github.com/meshery/schemas/models/v1beta1/component"
 	"github.com/meshery/schemas/models/v1beta1/pattern"
@@ -92,6 +93,7 @@ func makeTestDesign(tb testing.TB, name string) pattern.PatternFile {
 func TestNewRegoInstance_GuardsNilRegistryManager(t *testing.T) {
 	r, err := NewRegoInstance(t.TempDir(), nil)
 	require.Error(t, err)
+	assert.Equal(t, ErrNilRegistryManagerCode, errors.GetCode(err))
 	assert.Nil(t, r)
 }
 
@@ -194,6 +196,60 @@ func TestRegoPolicyHandler_ConcurrentDistinctQueries(t *testing.T) {
 	for evalErr := range errs {
 		require.NoError(t, evalErr)
 	}
+}
+
+func TestRegoPolicyHandler_SkipsShortActionPath(t *testing.T) {
+	const shortPathPolicy = `package short_path_eval
+
+import rego.v1
+
+evaluate := {
+	"design": input,
+	"actions": [
+		{
+			"op": "update_component_configuration",
+			"value": {
+				"id": input.components[0].id,
+				"path": [],
+				"value": "ignored-empty",
+			},
+		},
+		{
+			"op": "update_component_configuration",
+			"value": {
+				"id": input.components[0].id,
+				"path": ["configuration"],
+				"value": "ignored-single",
+			},
+		},
+		{
+			"op": "update_component_configuration",
+			"value": {
+				"id": input.components[0].id,
+				"path": ["configuration", "spec", "replicas"],
+				"value": 5,
+			},
+		},
+	],
+}
+`
+	rm := setupTestRegistryManager(t)
+	policyDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(policyDir, "short_path.rego"), []byte(shortPathPolicy), 0o600))
+
+	engine, err := NewRegoInstance(policyDir, rm)
+	require.NoError(t, err)
+
+	design := makeTestDesign(t, "short-path")
+	design.Components[0].Configuration["keep"] = "unchanged"
+
+	resp, err := engine.RegoPolicyHandler(design, "data.short_path_eval")
+	require.NoError(t, err)
+	require.Len(t, resp.Design.Components, 1)
+	assert.Equal(t, "unchanged", resp.Design.Components[0].Configuration["keep"])
+	spec, ok := resp.Design.Components[0].Configuration["spec"].(map[string]interface{})
+	require.True(t, ok)
+	assert.EqualValues(t, 5, spec["replicas"])
 }
 
 func BenchmarkRegoPolicyHandler_Precompiled(b *testing.B) {
