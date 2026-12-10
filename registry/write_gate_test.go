@@ -103,14 +103,18 @@ func (fakePackage) GetSourceURL() string { return "https://example.invalid/fake"
 func (fakePackage) GetName() string      { return "fake" }
 
 // setupFakeGeneration prepares InvokeGenerationFromSheetWithOptions for a
-// single "github" model served by pm. It returns a function that runs the
-// generation and the directory the model is written to.
-func setupFakeGeneration(t *testing.T, pm models.PackageManager, timeout time.Duration) (func() error, string) {
+// single "github" model served by pm, logging to logs (discarded when nil). It
+// returns a function that runs the generation and the directory the model is
+// written to.
+func setupFakeGeneration(t *testing.T, pm models.PackageManager, timeout time.Duration, logs io.Writer) (func() error, string) {
 	t.Helper()
 
 	previousLog, previousLogError, previousGenerator := Log, LogError, newGenerator
 	previousRegistrants := RegistrantToModelsMap
-	Log = SetupLogger("write-gate-test", false, io.Discard)
+	if logs == nil {
+		logs = io.Discard
+	}
+	Log = SetupLogger("write-gate-test", false, logs)
 	LogError = Log
 	newGenerator = func(string, string, string) (models.PackageManager, error) { return pm, nil }
 	// Mark the model and its component as already listed in the sheet so the
@@ -160,7 +164,7 @@ func TestTimedOutModelWritesNothingAfterReturn(t *testing.T) {
 		release:  release,
 	}
 
-	run, modelDir := setupFakeGeneration(t, pm, 50*time.Millisecond)
+	run, modelDir := setupFakeGeneration(t, pm, 50*time.Millisecond, nil)
 	done := make(chan error, 1)
 	go func() { done <- run() }()
 
@@ -187,7 +191,7 @@ func TestTimedOutModelWritesNothingAfterReturn(t *testing.T) {
 // before generation returns.
 func TestModelWithinTimeoutIsWrittenBeforeReturn(t *testing.T) {
 	kinds := []string{"Widget", "Gadget", "Gizmo"}
-	run, modelDir := setupFakeGeneration(t, fakePackageManager{pkg: fakePackage{kinds: kinds}}, time.Minute)
+	run, modelDir := setupFakeGeneration(t, fakePackageManager{pkg: fakePackage{kinds: kinds}}, time.Minute, nil)
 	require.NoError(t, run())
 
 	require.FileExists(t, filepath.Join(modelDir, "v1.0.0", "v1.0.0", "model.json"))

@@ -96,7 +96,9 @@ the model by its actual result, so a model is never left half-written. Either wa
 nothing is written to the output path after the function returns, which
 `ProcessRelationships` and downstream callers such as `mesheryctl registry generate`
 rely on. Core (`meshery`) registrant models are built from the local sheet and are
-gated as a single write phase. Covered by `registry/write_gate_test.go`.
+gated as a single write phase. Covered by `registry/write_gate_test.go`; the
+timeout-during-write case is in `registry/write_gate_fifo_test.go`, which blocks
+the write on a FIFO and so runs on Linux and macOS only.
 
 `RelationshipCSVHelper.ParseRelationshipsSheet` returns CSV parsing and read failures,
 including failures after the file opens. Rows read before a failure can already
