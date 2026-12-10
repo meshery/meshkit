@@ -37,7 +37,20 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 
 	// Number the documents that hold something to apply, so an error names the
 	// manifest a reader can find in the file rather than a chunk index.
+	var (
+		kubeClient kubernetes.Interface
+		restConfig rest.Config
+	)
+	if client != nil {
+		if client.KubeClient != nil {
+			kubeClient = client.KubeClient
+		}
+		restConfig = client.RestConfig
+	}
+
 	document := 0
+	cache := newManifestHelperCache(kubeClient, restConfig)
+	ensuredNamespaces := make(map[string]struct{})
 
 	for _, manifest := range manifests {
 		if isEmptyDocument(manifest) {
@@ -58,7 +71,7 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 			return fmt.Errorf("document %d: %w", document, err)
 		}
 
-		helper, err := constructObject(client.KubeClient, client.RestConfig, object)
+		helper, err := cache.helperForObject(object)
 		if err != nil {
 			if recvOptions.IgnoreErrors {
 				continue
@@ -84,13 +97,18 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 			}
 		}
 
-		// Create namespace if it doesnt already exist
-		if err = createNamespaceIfNotExist(context.TODO(), client.KubeClient, options.Namespace); err != nil {
-			if recvOptions.IgnoreErrors {
-				continue
-			}
+		// Create namespace if it doesnt already exist (at most once per namespace in this ApplyManifest call)
+		if options.Namespace != "" {
+			if _, ok := ensuredNamespaces[options.Namespace]; !ok {
+				if err = createNamespaceIfNotExist(context.TODO(), kubeClient, options.Namespace); err != nil {
+					if recvOptions.IgnoreErrors {
+						continue
+					}
 
-			return err
+					return err
+				}
+				ensuredNamespaces[options.Namespace] = struct{}{}
+			}
 		}
 
 		if options.Delete {
@@ -109,6 +127,10 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 					continue
 				}
 				return err
+			}
+			if object.GetObjectKind().GroupVersionKind().Kind == "CustomResourceDefinition" {
+				// A newly applied CRD may be referenced by subsequent documents in the same manifest.
+				cache.recordAppliedCRD(object)
 			}
 		}
 	}
@@ -188,29 +210,82 @@ func GetObjectFromManifest(manifest string) (runtime.Object, *unstructured.Unstr
 	return object, obj, nil
 }
 
-func constructObject(kubeClientset kubernetes.Interface, restConfig rest.Config, obj runtime.Object) (*resource.Helper, error) {
-	// Create a REST mapper that tracks information about the available resources in the cluster.
-	groupResources, err := restmapper.GetAPIGroupResources(kubeClientset.Discovery())
-	if err != nil {
-		return nil, err
-	}
-	rm := restmapper.NewDiscoveryRESTMapper(groupResources)
+// manifestHelperCache caches API discovery and per-GroupVersion REST clients
+// across all documents of a single ApplyManifest call.
+type manifestHelperCache struct {
+	kubeClientset kubernetes.Interface
+	restConfig    rest.Config
+	restMapper    meta.RESTMapper
+	restClients   map[schema.GroupVersion]rest.Interface
+	pendingCRDs   map[schema.GroupKind]struct{}
+}
 
-	// Get some metadata needed to make the REST request.
+func newManifestHelperCache(kubeClientset kubernetes.Interface, restConfig rest.Config) *manifestHelperCache {
+	return &manifestHelperCache{
+		kubeClientset: kubeClientset,
+		restConfig:    restConfig,
+		restClients:   make(map[schema.GroupVersion]rest.Interface),
+		pendingCRDs:   make(map[schema.GroupKind]struct{}),
+	}
+}
+
+func (c *manifestHelperCache) recordAppliedCRD(obj runtime.Object) {
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok {
+		return
+	}
+	group, _, _ := unstructured.NestedString(u.Object, "spec", "group")
+	kind, _, _ := unstructured.NestedString(u.Object, "spec", "names", "kind")
+	if group != "" && kind != "" {
+		c.pendingCRDs[schema.GroupKind{Group: group, Kind: kind}] = struct{}{}
+	}
+}
+
+func (c *manifestHelperCache) refreshMapper() error {
+	if c.kubeClientset == nil {
+		return fmt.Errorf("kubernetes client is not initialized")
+	}
+	groupResources, err := restmapper.GetAPIGroupResources(c.kubeClientset.Discovery())
+	if err != nil {
+		return err
+	}
+	c.restMapper = restmapper.NewDiscoveryRESTMapper(groupResources)
+	return nil
+}
+
+func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Helper, error) {
+	if c.restMapper == nil {
+		if err := c.refreshMapper(); err != nil {
+			return nil, err
+		}
+	}
+
 	gvk := obj.GetObjectKind().GroupVersionKind()
 	gk := schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}
-	mapping, err := rm.RESTMapping(gk, gvk.Version)
+	mapping, err := c.restMapper.RESTMapping(gk, gvk.Version)
+	if err != nil && meta.IsNoMatchError(err) {
+		if _, ok := c.pendingCRDs[gk]; ok {
+			if refreshErr := c.refreshMapper(); refreshErr != nil {
+				return nil, refreshErr
+			}
+			delete(c.pendingCRDs, gk)
+			mapping, err = c.restMapper.RESTMapping(gk, gvk.Version)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 
-	// Create a client specifically for creating the object.
-	restClient, err := newRestClient(restConfig, mapping.GroupVersionKind.GroupVersion())
-	if err != nil {
-		return nil, err
+	gv := mapping.GroupVersionKind.GroupVersion()
+	restClient, ok := c.restClients[gv]
+	if !ok {
+		restClient, err = newRestClient(c.restConfig, gv)
+		if err != nil {
+			return nil, err
+		}
+		c.restClients[gv] = restClient
 	}
 
-	// Use the REST helper to create the object in the "default" namespace.
 	return resource.NewHelper(restClient, mapping), nil
 }
 
@@ -265,6 +340,9 @@ func deleteObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 func createNamespaceIfNotExist(ctx context.Context, kubeClientset kubernetes.Interface, namespace string) error {
 	if namespace == "" {
 		return nil
+	}
+	if kubeClientset == nil {
+		return fmt.Errorf("kubernetes client is not initialized")
 	}
 
 	nsSpec := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
