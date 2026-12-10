@@ -789,6 +789,12 @@ func logModelGenerationSummary(modelToCompGenerateTracker *store.GenerticThreadS
 // replace it to simulate slow or failing sources without network access.
 var newGenerator = generators.NewGenerator
 
+// newModelDeadline starts the per-model timeout. Tests replace it to fire the
+// deadline at a chosen point in generation rather than after wall-clock time.
+var newModelDeadline = func(timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), timeout)
+}
+
 // This function serves dual purposes: it is invoked either via the UI generation or a spreadsheet. Based on the invocation source, the logger configuration is dynamically set to either output solely to the terminal or to a multi-writer.
 
 // Steps Involved:
@@ -912,7 +918,7 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 			Log.Debug(fmt.Sprintf("[%d/%d] Starting generation for model: %s at %s", modelNum, totalModelsToProcess, model.Model, modelStartTime.Format("15:04:05")))
 
 			// Create context with per-model timeout
-			modelCtx, modelCancel := context.WithTimeout(context.Background(), opts.ModelTimeout)
+			modelCtx, modelCancel := newModelDeadline(opts.ModelTimeout)
 			defer modelCancel()
 
 			// Channel to receive generation result

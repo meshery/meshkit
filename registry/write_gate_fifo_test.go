@@ -4,6 +4,7 @@ package registry
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -44,16 +45,25 @@ func (b *lockedBuffer) String() string {
 // model.json is pre-created as a FIFO so the write phase blocks on it. Writing
 // a model first reads back any existing model.json and then writes the new one;
 // each step blocks on the FIFO until the test opens its other end, so the test
-// decides when the in-progress write may finish. Both the start of the write
-// phase and the deadline firing during it are observed explicitly rather than
-// assumed from elapsed time.
+// decides when the in-progress write may finish. The deadline is fired by the
+// test, only after the write phase has started, so the ordering does not
+// depend on wall-clock timing.
 func TestTimeoutDuringWriteWaitsAndReportsActualOutcome(t *testing.T) {
-	const timeout = 100 * time.Millisecond
 	kinds := []string{"Widget", "Gadget"}
 	pm := fakePackageManager{pkg: fakePackage{kinds: kinds}}
 
+	// Replace the per-model timer with a deadline the test fires itself.
+	fireDeadline := make(chan context.CancelFunc, 1)
+	previousDeadline := newModelDeadline
+	newModelDeadline = func(time.Duration) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(context.Background())
+		fireDeadline <- cancel
+		return ctx, cancel
+	}
+	t.Cleanup(func() { newModelDeadline = previousDeadline })
+
 	logs := &lockedBuffer{}
-	run, modelDir := setupFakeGeneration(t, pm, timeout, logs)
+	run, modelDir := setupFakeGeneration(t, pm, time.Minute, logs)
 	versionDir := filepath.Join(modelDir, "v1.0.0", "v1.0.0")
 	require.NoError(t, os.MkdirAll(versionDir, 0o755))
 	modelJSON := filepath.Join(versionDir, "model.json")
@@ -74,9 +84,11 @@ func TestTimeoutDuringWriteWaitsAndReportsActualOutcome(t *testing.T) {
 		}
 		w = f
 		return true
-	}, 10*time.Second, 5*time.Millisecond, "the model should start writing before its timeout")
+	}, 10*time.Second, 5*time.Millisecond, "the model should start writing")
 
-	// Wait for the deadline to fire while the write is still blocked.
+	// Fire the deadline while the write is blocked, and wait for generation to
+	// notice it.
+	(<-fireDeadline)()
 	require.Eventually(t, func() bool {
 		return strings.Contains(logs.String(), "reached while writing definitions, waiting for writes to finish")
 	}, 10*time.Second, 5*time.Millisecond, "the timeout should fire while the model is being written")
