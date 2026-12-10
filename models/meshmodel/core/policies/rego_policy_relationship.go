@@ -22,6 +22,7 @@ import (
 	inmem "github.com/open-policy-agent/opa/v1/storage/inmem"
 	printpkg "github.com/open-policy-agent/opa/v1/topdown/print"
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sync/singleflight"
 )
 
 // Deprecated: RegoPolicyHandler is concurrency-safe without external locking.
@@ -39,6 +40,8 @@ type Rego struct {
 	ctx       context.Context
 	policyDir string
 	mu        sync.RWMutex
+	// prepGroup coalesces concurrent cache misses for the same query string.
+	prepGroup singleflight.Group
 	// preparedQueries caches compiled queries for the lifetime of Rego; assumes a
 	// small fixed set of queries and static policyDir contents.
 	preparedQueries map[string]rego.PreparedEvalQuery
@@ -98,39 +101,49 @@ func (r *Rego) preparedQuery(query string) (rego.PreparedEvalQuery, error) {
 		return pq, nil
 	}
 
-	// Prepare outside r.mu so slow disk/AST compilation does not stall cache hits
-	// for other queries; inmem.Store serializes WriteParams transactions internally.
-	txn, err := r.store.NewTransaction(r.ctx, storagepkg.WriteParams)
-	if err != nil {
-		return rego.PreparedEvalQuery{}, ErrPrepareForEval(fmt.Errorf("failed to start transaction: %w", err))
-	}
+	// Coalesce concurrent cache misses for the same query while keeping r.mu
+	// unlocked during preparation so cache hits for other queries never stall.
+	v, err, _ := r.prepGroup.Do(query, func() (interface{}, error) {
+		r.mu.RLock()
+		cached, exists := r.preparedQueries[query]
+		r.mu.RUnlock()
+		if exists {
+			return cached, nil
+		}
 
-	pq, err = rego.New(
-		rego.Query(query),
-		rego.Load([]string{r.policyDir}, nil),
-		rego.Store(r.store),
-		rego.Transaction(txn),
-		rego.EnablePrintStatements(true),
-	).PrepareForEval(r.ctx)
-	if err != nil {
-		r.store.Abort(r.ctx, txn)
-		logrus.Error("error preparing Rego evaluation:", err)
-		return rego.PreparedEvalQuery{}, ErrPrepareForEval(err)
-	}
-	if err := r.store.Commit(r.ctx, txn); err != nil {
-		return rego.PreparedEvalQuery{}, ErrPrepareForEval(fmt.Errorf("failed to commit transaction: %w", err))
-	}
+		txn, err := r.store.NewTransaction(r.ctx, storagepkg.WriteParams)
+		if err != nil {
+			return rego.PreparedEvalQuery{}, ErrPrepareForEval(fmt.Errorf("failed to start transaction: %w", err))
+		}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.preparedQueries == nil {
-		r.preparedQueries = make(map[string]rego.PreparedEvalQuery)
+		compiled, err := rego.New(
+			rego.Query(query),
+			rego.Load([]string{r.policyDir}, nil),
+			rego.Store(r.store),
+			rego.Transaction(txn),
+			rego.EnablePrintStatements(true),
+		).PrepareForEval(r.ctx)
+		if err != nil {
+			r.store.Abort(r.ctx, txn)
+			logrus.Error("error preparing Rego evaluation:", err)
+			return rego.PreparedEvalQuery{}, ErrPrepareForEval(err)
+		}
+		if err := r.store.Commit(r.ctx, txn); err != nil {
+			return rego.PreparedEvalQuery{}, ErrPrepareForEval(fmt.Errorf("failed to commit transaction: %w", err))
+		}
+
+		r.mu.Lock()
+		if r.preparedQueries == nil {
+			r.preparedQueries = make(map[string]rego.PreparedEvalQuery)
+		}
+		r.preparedQueries[query] = compiled
+		r.mu.Unlock()
+		return compiled, nil
+	})
+	if err != nil {
+		return rego.PreparedEvalQuery{}, err
 	}
-	if existing, exists := r.preparedQueries[query]; exists {
-		return existing, nil
-	}
-	r.preparedQueries[query] = pq
-	return pq, nil
+	return v.(rego.PreparedEvalQuery), nil
 }
 
 // RegoPolicyHandler evaluates the given policy query against the design

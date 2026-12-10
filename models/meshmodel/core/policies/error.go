@@ -5,7 +5,7 @@ import "github.com/meshery/meshkit/errors"
 const (
 	ErrPrepareForEvalCode     = "meshkit-11144"
 	ErrEvalCode               = "meshkit-11145"
-	ErrNilRegistryManagerCode = "meshkit-11146"
+	ErrNilRegistryManagerCode = "meshkit-11358"
 )
 
 func ErrPrepareForEval(err error) error {
