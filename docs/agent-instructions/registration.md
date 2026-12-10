@@ -82,6 +82,22 @@ relationship CSV takes precedence; otherwise, a supplied spreadsheet ID retains
 relationship-sheet processing. The local CSV cases are covered by
 `TestInvokeGenerationFromLocalCSVs` in `registry/model_generation_test.go`.
 
+## Per-model timeout
+
+`GenerationOptions.ModelTimeout` bounds how long `InvokeGenerationFromSheetWithOptions`
+waits for each model. Fetching a package (`GetPackage` / `GenerateComponents`) takes
+no context and cannot be interrupted, so a model that times out during the fetch is
+reported with `ErrModelTimeout` and its goroutine is left behind. A `modelWriteGate`
+(`registry/write_gate.go`) guarantees that goroutine never writes: when the fetch
+eventually returns, it finds the gate abandoned and exits without creating the
+model's directory or sending to the spreadsheet channel. If the timeout fires after
+writing has started, the function waits for the local writes to finish and reports
+the model by its actual result, so a model is never left half-written. Either way,
+nothing is written to the output path after the function returns, which
+`ProcessRelationships` and downstream callers such as `mesheryctl registry generate`
+rely on. Core (`meshery`) registrant models are built from the local sheet and are
+gated as a single write phase. Covered by `registry/write_gate_test.go`.
+
 `RelationshipCSVHelper.ParseRelationshipsSheet` returns CSV parsing and read failures,
 including failures after the file opens. Rows read before a failure can already
 be present in `Relationships`, so callers must check the returned error before
