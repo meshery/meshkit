@@ -2,6 +2,7 @@ package registry
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/meshery/meshkit/errors"
@@ -17,6 +18,7 @@ var (
 	ErrUpdateRelationshipFileCode = "meshkit-11310"
 	ErrModelTimeoutCode           = "meshkit-11311"
 	ErrModelSkippedCode           = "meshkit-11312"
+	ErrUnresolvedSelectorKindCode = "meshkit-11359"
 )
 
 func ErrAppendToSheet(err error, id string) error {
@@ -72,4 +74,16 @@ func ErrModelSkipped(modelName, reason string) error {
 		[]string{fmt.Sprintf("Model '%s' was skipped during generation: %s", modelName, reason)},
 		[]string{"Model already exists and LatestVersionOnly is enabled"},
 		[]string{"This is expected behavior when LatestVersionOnly option is used"})
+}
+
+func ErrUnresolvedSelectorKind(relationshipFile, modelName, kind string, candidates []string) error {
+	cause := fmt.Sprintf("Model '%s' registers no component kind '%s', and no single kind matches it ignoring case", modelName, kind)
+	if len(candidates) > 1 {
+		cause = fmt.Sprintf("Model '%s' registers no component kind '%s'; ignoring case it matches more than one (%s), so it was not corrected", modelName, kind, strings.Join(candidates, ", "))
+	}
+	return errors.New(ErrUnresolvedSelectorKindCode, errors.Alert,
+		[]string{fmt.Sprintf("relationship %s selects kind %s, which model %s does not register", relationshipFile, kind, modelName)},
+		[]string{cause},
+		[]string{"The kind is misspelled in the relationship's selector in the source spreadsheet", "The model does not model this kind"},
+		[]string{"Correct the selector kind in the Relationships sheet to a component kind the model registers", "If the model genuinely lacks this kind, remove the selector or add the component to the model"})
 }
