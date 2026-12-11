@@ -1,8 +1,10 @@
 package csv
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	meshkiterrors "github.com/meshery/meshkit/errors"
@@ -36,10 +38,14 @@ func TestExtractCols(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewCSVParser() returned error: %v", err)
 		}
+		t.Cleanup(func() { _ = parser.Close() })
 
 		cols, err := parser.ExtractCols(0)
 		if err != nil {
 			t.Fatalf("ExtractCols() returned error: %v", err)
+		}
+		if err := parser.Close(); err != nil {
+			t.Fatalf("Close() returned error: %v", err)
 		}
 
 		if len(cols) != 3 {
@@ -56,10 +62,14 @@ func TestExtractCols(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewCSVParser() returned error: %v", err)
 		}
+		t.Cleanup(func() { _ = parser.Close() })
 
 		_, err = parser.ExtractCols(1)
 		if err == nil {
 			t.Fatal("expected ExtractCols to return an error when the requested header row is missing")
+		}
+		if err := parser.Close(); err != nil {
+			t.Fatalf("Close() returned error: %v", err)
 		}
 		if got := meshkiterrors.GetCode(err); got != utils.ErrReadFileCode {
 			t.Fatalf("expected error code %q, got %q", utils.ErrReadFileCode, got)
@@ -179,4 +189,117 @@ func writeCSVFixture(t *testing.T, content string) string {
 	}
 
 	return path
+}
+
+func TestCSVCloseAndDescriptorRelease(t *testing.T) {
+	t.Run("Close releases descriptor, cancels context, and is idempotent", func(t *testing.T) {
+		var sb strings.Builder
+		sb.WriteString("Name,Age,Include\n")
+		// Exceed csv.Reader's 4 KiB bufio buffer so subsequent reads must hit the underlying file.
+		row := "Alice," + strings.Repeat("x", 120) + ",yes\n"
+		for i := 0; i < 80; i++ {
+			sb.WriteString(row)
+		}
+		path := writeCSVFixture(t, sb.String())
+
+		parser, err := NewCSVParser[mappedRow](path, 0, nil, func(_ []string, _ []string) bool {
+			return true
+		})
+		if err != nil {
+			t.Fatalf("NewCSVParser() returned error: %v", err)
+		}
+
+		if _, err := parser.ExtractCols(0); err != nil {
+			t.Fatalf("ExtractCols() returned error: %v", err)
+		}
+		if err := parser.Close(); err != nil {
+			t.Fatalf("first Close() returned error: %v", err)
+		}
+		if err := parser.Close(); err != nil {
+			t.Fatalf("second Close() returned error: %v", err)
+		}
+
+		select {
+		case <-parser.Context.Done():
+		default:
+			t.Fatal("expected Close() to cancel parser context")
+		}
+
+		rows := make(chan mappedRow, 100)
+		errs := make(chan error, 1)
+		err = parser.Parse(rows, errs)
+		if err == nil {
+			t.Fatal("expected Parse() after Close() to fail reading from closed file")
+		}
+		if got := meshkiterrors.GetCode(err); got != utils.ErrReadFileCode {
+			t.Fatalf("expected error code %q, got %q", utils.ErrReadFileCode, got)
+		}
+		if !strings.Contains(err.Error(), os.ErrClosed.Error()) {
+			t.Fatalf("expected error to wrap closed-file error %q, got %v", os.ErrClosed.Error(), err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatalf("expected file descriptor to be released before remove, got %v", err)
+		}
+	})
+
+	t.Run("nil receiver Close is a no-op", func(t *testing.T) {
+		var nilParser *CSV[mappedRow]
+		if err := nilParser.Close(); err != nil {
+			t.Fatalf("nil Close() returned error: %v", err)
+		}
+	})
+
+	t.Run("Parse automatically closes file descriptor on completion and failure", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			lineForColNo int
+			content      string
+			wantErr      bool
+		}{
+			{
+				name:         "success",
+				lineForColNo: 0,
+				content:      "Name,Age,Include\nAlice,30,yes\n",
+				wantErr:      false,
+			},
+			{
+				name:         "header read failure",
+				lineForColNo: 2,
+				content:      "Name,Age\n",
+				wantErr:      true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				path := writeCSVFixture(t, tc.content)
+				parser, err := NewCSVParser[mappedRow](path, tc.lineForColNo, nil, func(_ []string, _ []string) bool {
+					return true
+				})
+				if err != nil {
+					t.Fatalf("NewCSVParser() returned error: %v", err)
+				}
+
+				rows := make(chan mappedRow, 2)
+				errs := make(chan error, 1)
+				err = parser.Parse(rows, errs)
+				if tc.wantErr && err == nil {
+					t.Fatal("expected Parse() to fail")
+				}
+				if !tc.wantErr && err != nil {
+					t.Fatalf("Parse() returned unexpected error: %v", err)
+				}
+				f, ok := parser.file.(*os.File)
+				if !ok {
+					t.Fatalf("expected *os.File backing parser, got %T", parser.file)
+				}
+				var buf [1]byte
+				if _, readErr := f.Read(buf[:]); !errors.Is(readErr, os.ErrClosed) {
+					t.Fatalf("expected Read() after Parse() to return %v, got %v", os.ErrClosed, readErr)
+				}
+				// Also remove the file so Windows catches any lingering handle lock.
+				if err := os.Remove(path); err != nil {
+					t.Fatalf("expected Parse() to close file descriptor so remove succeeds, got %v", err)
+				}
+			})
+		}
+	})
 }
