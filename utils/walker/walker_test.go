@@ -1562,3 +1562,74 @@ func TestGitWalkPropagatesDirInterceptorErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestGitWalkNonRecursiveCombinesEarlierDirAndFileErrors(t *testing.T) {
+	baseDir := t.TempDir()
+	repoPath := filepath.Join(baseDir, "owner", "mixed-repo")
+	createCommittedRepo(t, repoPath, map[string]string{
+		"mixed/a-bad-dir/Chart.yaml":   "name: a",
+		"mixed/b-broken.yaml":          "name: [",
+		"mixed/c-later-dir/Chart.yaml": "name: c",
+		"mixed/d-later.yaml":           "name: d",
+	})
+
+	fileFailed := make(chan struct{})
+	var mu sync.Mutex
+	visitedDirs := []string{}
+	visitedFiles := []string{}
+
+	g := NewGit().
+		BaseURL("file://" + baseDir).
+		Owner("owner").
+		Repo("mixed-repo").
+		Root("mixed").
+		RegisterDirInterceptor(func(dir Directory) error {
+			mu.Lock()
+			visitedDirs = append(visitedDirs, dir.Name)
+			mu.Unlock()
+			if dir.Name == "a-bad-dir" {
+				select {
+				case <-fileFailed:
+				case <-time.After(5 * time.Second):
+					return errors.New("timed out waiting for file failure")
+				}
+				return errors.New("earlier dir failed")
+			}
+			return nil
+		}).
+		RegisterFileInterceptor(func(file File) error {
+			mu.Lock()
+			visitedFiles = append(visitedFiles, file.Name)
+			mu.Unlock()
+			if file.Name == "b-broken.yaml" {
+				close(fileFailed)
+				return errors.New("file read failed")
+			}
+			return nil
+		})
+
+	err := g.Walk()
+	if err == nil {
+		t.Fatal("Walk() returned nil after both earlier directory and file interceptors failed")
+	}
+	if code := meshkiterrors.GetCode(err); code != ErrCloningRepoCode {
+		t.Fatalf("expected error code %q, got %q: %v", ErrCloningRepoCode, code, err)
+	}
+
+	desc := meshkiterrors.GetLDescription(err)
+	dirIdx := strings.Index(desc, "earlier dir failed")
+	fileIdx := strings.Index(desc, "file read failed")
+	if dirIdx < 0 || fileIdx < 0 {
+		t.Fatalf("expected error description %q to include both earlier dir and file errors", desc)
+	}
+	if dirIdx > fileIdx {
+		t.Errorf("expected earlier dir error before file error in %q", desc)
+	}
+
+	if want := []string{"a-bad-dir"}; !reflect.DeepEqual(visitedDirs, want) {
+		t.Errorf("expected only directories before the failing file (%v) to run, got %v", want, visitedDirs)
+	}
+	if want := []string{"b-broken.yaml"}; !reflect.DeepEqual(visitedFiles, want) {
+		t.Errorf("expected walk to stop at failing file (%v), got %v", want, visitedFiles)
+	}
+}
