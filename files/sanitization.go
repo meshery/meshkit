@@ -26,15 +26,13 @@ type SanitizedFile struct {
 }
 
 var ValidIacExtensions = map[string]bool{
-	".yml":     true,
-	".yaml":    true,
-	".json":    true,
-	".tar":     true,
-	".tar.gz":  true,
-	".tar.tgz": true,
-	".zip":     true,
-	".gz":      true,
-	".tgz":     true,
+	".yml":  true,
+	".yaml": true,
+	".json": true,
+	".tar":  true,
+	".zip":  true,
+	".gz":   true,
+	".tgz":  true,
 }
 
 func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[string]bool) (SanitizedFile, error) {
@@ -72,7 +70,7 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 			FileName: fileName,
 		}, nil
 
-	case ".tar", ".tar.gz", ".zip", ".gz", ".tgz":
+	case ".tar", ".zip", ".gz", ".tgz":
 
 		return SanitizeBundle(data, fileName, ext, tempDir)
 
@@ -258,6 +256,13 @@ func GetFirstTopLevelDir(extractedPath string) (string, error) {
 }
 
 func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (SanitizedFile, error) {
+	// Preserve the exported contract for direct callers passing compound suffixes.
+	switch ext {
+	case ".tar.gz":
+		ext = ".gz"
+	case ".tar.tgz":
+		ext = ".tgz"
+	}
 
 	outputDir, err := os.MkdirTemp(tempDir, fileName)
 
@@ -267,7 +272,7 @@ func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (S
 
 	switch ext {
 
-	case ".tar", ".tar.gz", ".tgz", ".gz":
+	case ".tar", ".tgz", ".gz":
 		err = ExtractTar(bytes.NewReader(data), fileName, outputDir)
 	case ".zip":
 		err = ExtractZipFromBytes(data, outputDir)
