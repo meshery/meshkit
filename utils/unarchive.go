@@ -64,15 +64,56 @@ func readData(name string) (buffer []byte, err error) {
 // containedPath joins an archive entry name onto dest and verifies the
 // result stays inside dest, matching the containment check in
 // files/sanitization.go. The destination itself is allowed so archives
-// carrying a "./" entry still extract.
+// carrying a "./" entry still extract. Existing path components are also
+// resolved, so an entry cannot escape through a symlink already inside
+// the destination.
 func containedPath(dest, name string) (string, error) {
 	absDest, err := filepath.Abs(dest)
 	if err != nil {
 		return "", err
 	}
 	target := filepath.Join(absDest, name)
-	if target != absDest && !strings.HasPrefix(target, absDest+string(filepath.Separator)) {
+	rel, err := filepath.Rel(absDest, target)
+	if err != nil {
+		return "", err
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("invalid archive entry path %q", name)
+	}
+	if rel == "." {
+		return target, nil
+	}
+	realDest, err := filepath.EvalSymlinks(absDest)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return target, nil
+		}
+		return "", err
+	}
+	current := absDest
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			if os.IsNotExist(err) {
+				break
+			}
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(current)
+		if err != nil {
+			return "", err
+		}
+		resolvedRel, err := filepath.Rel(realDest, resolved)
+		if err != nil {
+			return "", err
+		}
+		if resolvedRel == ".." || strings.HasPrefix(resolvedRel, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("invalid archive entry path %q", name)
+		}
 	}
 	return target, nil
 }
@@ -114,6 +155,9 @@ func extractZipEntry(path string, file *zip.File, buffer []byte) error {
 		return os.MkdirAll(filePath, file.Mode())
 	}
 	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+		return err
+	}
+	if _, err := containedPath(path, file.Name); err != nil {
 		return err
 	}
 	openedFile, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode())
@@ -164,6 +208,9 @@ func ExtractTarGz(path, downloadfilePath string) error {
 			}
 		case tar.TypeReg:
 			if err = os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+				return ErrExtractTarXZ(err, path)
+			}
+			if _, err = containedPath(path, header.Name); err != nil {
 				return ErrExtractTarXZ(err, path)
 			}
 			var outFile *os.File
