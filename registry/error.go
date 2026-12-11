@@ -48,7 +48,7 @@ func ErrUpdateComponent(err error, modelName, compName string) error {
 }
 
 func ErrGenerateComponent(err error, modelName, compName string) error {
-	return errors.New(ErrGeneratesComponentCode, errors.Alert, []string{"error generating comp %s of model %s", compName, modelName}, []string{err.Error()}, []string{}, []string{})
+	return errors.New(ErrGeneratesComponentCode, errors.Alert, []string{"error generating comp ", compName, " of model ", modelName}, []string{err.Error()}, []string{}, []string{})
 }
 
 func ErrUpdateRelationshipFile(err error) error {
