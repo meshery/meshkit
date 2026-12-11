@@ -27,6 +27,8 @@ type subscription struct {
 }
 
 // stop waits for the delivery goroutines, so none sends after it returns.
+// Callers must hold h.mu and delete the subscription from storage right after:
+// a second call panics on close(s.done).
 func (s *subscription) stop() {
 	close(s.done)
 	s.wg.Wait()
@@ -101,6 +103,8 @@ func (h *ChannelBrokerHandler) CloseConnection() {
 
 	for subject, qstorage := range h.storage {
 		for queue, sub := range qstorage {
+			// Waits under h.mu: other calls block until this returns, and an
+			// in-flight Publish to a full queue can delay it (see Unsubscribe).
 			sub.stop()
 			delete(qstorage, queue)
 		}
@@ -213,8 +217,11 @@ func (h *ChannelBrokerHandler) SubscribeWithChannel(subject, queue string, msgch
 }
 
 // Unsubscribe removes every queue registered for the subject and waits for the
-// delivery goroutines started by SubscribeWithChannel to exit. It is a no-op for
-// a subject with no subscriptions and is safe to call more than once.
+// delivery goroutines started by SubscribeWithChannel to exit. Messages still
+// buffered for the subject are dropped. It holds h.mu while it waits, so other
+// handler calls block until it returns, and it can itself wait for an in-flight
+// Publish (up to PublishToChannelDelay per full queue). It is a no-op for a
+// subject with no subscriptions and is safe to call more than once.
 func (h *ChannelBrokerHandler) Unsubscribe(subject string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
