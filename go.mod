@@ -30,7 +30,7 @@ require (
 	github.com/google/go-containerregistry v0.20.3
 	github.com/kubernetes/kompose v1.37.0
 	github.com/meshery/meshery-operator v0.8.11
-	github.com/meshery/schemas v1.3.141-0.20261206071228-a7282bd5ab87
+	github.com/meshery/schemas v1.3.148
 	github.com/nats-io/nats-server/v2 v2.12.3
 	github.com/nats-io/nats.go v1.47.0
 	github.com/open-policy-agent/opa v1.11.0
