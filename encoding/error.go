@@ -1,6 +1,7 @@
 package encoding
 
 import (
+	"fmt"
 	"reflect"
 	"strconv"
 
@@ -35,7 +36,7 @@ func ErrUnmarshalSyntax(err error, offset int64) error {
 }
 
 func ErrUnmarshalType(err error, value string) error {
-	return errors.New(ErrUnmarshalTypeCode, errors.Alert, []string{"Unmarshal type error at key: %s. Error: %s", value}, []string{err.Error()}, []string{"Invalid object format"}, []string{"Make sure to input a valid JSON object"})
+	return errors.New(ErrUnmarshalTypeCode, errors.Alert, []string{fmt.Sprintf("Unmarshal type error at key: %s. Error: %s", value, err.Error())}, []string{err.Error()}, []string{"Invalid object format"}, []string{"Make sure to input a valid JSON object"})
 }
 
 func ErrUnmarshalUnsupportedType(err error, typ reflect.Type) error {
