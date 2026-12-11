@@ -24,6 +24,9 @@ func (f fakeTransport) RoundTrip(r *http.Request) (*http.Response, error) { retu
 func TestGetAllAhHelmPackagesClosesBodyOnNon200(t *testing.T) {
 	body := &bodyCloseTracker{Reader: strings.NewReader("server error")}
 
+	// NOTE: this test swaps the global http.DefaultTransport, so it must not
+	// run in parallel with other tests that use the default transport
+	// (do not add t.Parallel() here or to neighbouring tests that use http.Get).
 	orig := http.DefaultTransport
 	http.DefaultTransport = fakeTransport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{
