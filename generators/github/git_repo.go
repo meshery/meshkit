@@ -1,11 +1,11 @@
 package github
 
 import (
-	"bufio"
+	"bytes"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/meshery/meshkit/generators/models"
@@ -36,27 +36,24 @@ func (gr GitRepo) GetContent() (models.Package, error) {
 		return nil, ErrInvalidGitHubSourceURL(err)
 	}
 	version := versions[len(versions)-1]
-	dirPath := filepath.Join(os.TempDir(), owner, repo, branch)
-	_ = os.MkdirAll(dirPath, 0755)
-	filePath := filepath.Join(dirPath, utils.GetRandomAlphabetsOfDigit(5))
-	fd, err := os.Create(filePath)
+	// Archives found in the repository are unpacked into a directory of this
+	// package's own, never straight into the shared system temp directory,
+	// and it is removed once the walk is done. The manifest is kept in memory,
+	// so nothing outlives this call.
+	workDir, err := os.MkdirTemp("", "meshkit-github-git-")
 	if err != nil {
-		_ = os.RemoveAll(dirPath)
-		return nil, utils.ErrCreateFile(err, filePath)
+		return nil, utils.ErrCreateDir(err, os.TempDir())
 	}
-	br := bufio.NewWriter(fd)
+	defer func() { _ = os.RemoveAll(workDir) }()
 
-	defer func() {
-		_ = br.Flush()
-		_ = fd.Close()
-	}()
+	var manifest bytes.Buffer
 	gw := gitWalker.
 		Owner(owner).
 		Repo(repo).
 		Branch(branch).
 		Root(root).
-		RegisterFileInterceptor(fileInterceptor(br)).
-		RegisterDirInterceptor(dirInterceptor(br))
+		RegisterFileInterceptor(fileInterceptor(&manifest, workDir)).
+		RegisterDirInterceptor(dirInterceptor(&manifest))
 
 	if version != "" {
 		gw = gw.ReferenceName(fmt.Sprintf("refs/tags/%s", version))
@@ -69,7 +66,7 @@ func (gr GitRepo) GetContent() (models.Package, error) {
 
 	return GitHubPackage{
 		Name:       gr.PackageName,
-		filePath:   filePath,
+		manifest:   manifest.Bytes(),
 		branch:     branch,
 		repository: repo,
 		SourceURL:  gr.URL.String(),
@@ -96,18 +93,21 @@ func (gr GitRepo) ExtractRepoDetailsFromSourceURL() (owner, repo, branch, root s
 	return gr.extractRepoDetailsFromSourceURL()
 }
 
-func fileInterceptor(br *bufio.Writer) walker.FileInterceptor {
+func fileInterceptor(w io.Writer, workDir string) walker.FileInterceptor {
 	return func(file walker.File) error {
-		tempPath := filepath.Join(os.TempDir(), utils.GetRandomAlphabetsOfDigit(5))
-		return ProcessContent(br, tempPath, file.Path)
+		unpackDir, err := os.MkdirTemp(workDir, "file-")
+		if err != nil {
+			return utils.ErrCreateDir(err, workDir)
+		}
+		return ProcessContent(w, unpackDir, file.Path)
 	}
 }
 
 // When passing a directory to extract charts and the format introspector is provided as file/dir interceptor i.e. ConvertToK8sManifest ensure the Recurese is off. It is required othweise we will process the dir as well as process the file in that dir separately.
 // Add more calrifying commment and entry inside docs.
-func dirInterceptor(br *bufio.Writer) walker.DirInterceptor {
+func dirInterceptor(w io.Writer) walker.DirInterceptor {
 	return func(d walker.Directory) error {
-		err := helm.ConvertToK8sManifest(d.Path, "", br)
+		err := helm.ConvertToK8sManifest(d.Path, "", w)
 		if err != nil {
 			return err
 		}
