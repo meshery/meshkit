@@ -70,14 +70,16 @@ func TestExtractTarGzRejectsEntryOutsideDestination(t *testing.T) {
 	}
 }
 
-func TestContainedPathAllowsDestinationItself(t *testing.T) {
-	dest := t.TempDir()
-	got, err := containedPath(dest, "./")
-	if err != nil {
-		t.Fatalf("containedPath() error = %v", err)
+func TestExtractZipAllowsDestinationItselfEntry(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "dot.zip")
+	writeZipEntry(t, archive, "./")
+	dest := filepath.Join(dir, "out")
+	if err := ExtractZip(dest, archive); err != nil {
+		t.Fatalf("ExtractZip() error = %v", err)
 	}
-	if got != dest {
-		t.Fatalf("containedPath() = %q, want %q", got, dest)
+	if info, err := os.Stat(dest); err != nil || !info.IsDir() {
+		t.Fatalf("destination not a directory: info = %v, err = %v", info, err)
 	}
 }
 
@@ -127,15 +129,16 @@ func writeTarEntry(t *testing.T, archive, name string) {
 	}
 }
 
-func TestContainedPathAllowsChildOfFilesystemRoot(t *testing.T) {
-	root := string(filepath.Separator)
-	got, err := containedPath(root, filepath.Join("tmp", "example"))
-	if err != nil {
-		t.Fatalf("containedPath() error = %v", err)
+func TestExtractZipAllowsNestedEntry(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "nested.zip")
+	writeZipEntry(t, archive, "a/b/example.txt")
+	dest := filepath.Join(dir, "out")
+	if err := ExtractZip(dest, archive); err != nil {
+		t.Fatalf("ExtractZip() error = %v", err)
 	}
-	want := filepath.Join(root, "tmp", "example")
-	if got != want {
-		t.Fatalf("containedPath() = %q, want %q", got, want)
+	if _, err := os.Stat(filepath.Join(dest, "a", "b", "example.txt")); err != nil {
+		t.Fatalf("nested entry not extracted: %v", err)
 	}
 }
 

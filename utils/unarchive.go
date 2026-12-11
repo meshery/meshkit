@@ -61,61 +61,16 @@ func readData(name string) (buffer []byte, err error) {
 	return
 }
 
-// containedPath joins an archive entry name onto dest and verifies the
-// result stays inside dest, matching the containment check in
-// files/sanitization.go. The destination itself is allowed so archives
-// carrying a "./" entry still extract. Existing path components are also
-// resolved, so an entry cannot escape through a symlink already inside
-// the destination.
-func containedPath(dest, name string) (string, error) {
-	absDest, err := filepath.Abs(dest)
-	if err != nil {
-		return "", err
+// openDestRoot creates dest if needed and opens it as an os.Root, so every
+// archive entry written through the root stays inside dest. Root methods
+// reject entry names that escape through ".." or a symlink already inside
+// the destination, and they validate at open time rather than in a
+// separate check before opening, so there is no check-then-open window.
+func openDestRoot(dest string) (*os.Root, error) {
+	if err := os.MkdirAll(dest, 0755); err != nil {
+		return nil, err
 	}
-	target := filepath.Join(absDest, name)
-	rel, err := filepath.Rel(absDest, target)
-	if err != nil {
-		return "", err
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("invalid archive entry path %q", name)
-	}
-	if rel == "." {
-		return target, nil
-	}
-	realDest, err := filepath.EvalSymlinks(absDest)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return target, nil
-		}
-		return "", err
-	}
-	current := absDest
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
-		current = filepath.Join(current, part)
-		info, err := os.Lstat(current)
-		if err != nil {
-			if os.IsNotExist(err) {
-				break
-			}
-			return "", err
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			continue
-		}
-		resolved, err := filepath.EvalSymlinks(current)
-		if err != nil {
-			return "", err
-		}
-		resolvedRel, err := filepath.Rel(realDest, resolved)
-		if err != nil {
-			return "", err
-		}
-		if resolvedRel == ".." || strings.HasPrefix(resolvedRel, ".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("invalid archive entry path %q", name)
-		}
-	}
-	return target, nil
+	return os.OpenRoot(dest)
 }
 
 func ExtractZip(path, artifactPath string) error {
@@ -126,23 +81,26 @@ func ExtractZip(path, artifactPath string) error {
 	defer func() {
 		_ = zipReader.Close()
 	}()
+	root, err := openDestRoot(path)
+	if err != nil {
+		return ErrExtractZip(err, path)
+	}
+	defer func() {
+		_ = root.Close()
+	}()
 	buffer := make([]byte, 1<<4)
 	for _, file := range zipReader.File {
-		if err := extractZipEntry(path, file, buffer); err != nil {
+		if err := extractZipEntry(root, file, buffer); err != nil {
 			return ErrExtractZip(err, path)
 		}
 	}
 	return nil
 }
 
-// extractZipEntry writes one zip entry under path. It closes the entry and the
+// extractZipEntry writes one zip entry under root. It closes the entry and the
 // output file before returning, so ExtractZip holds at most one of each open
 // no matter how many entries the archive has.
-func extractZipEntry(path string, file *zip.File, buffer []byte) error {
-	filePath, err := containedPath(path, file.Name)
-	if err != nil {
-		return err
-	}
+func extractZipEntry(root *os.Root, file *zip.File, buffer []byte) error {
 	fd, err := openZipEntry(file)
 	if err != nil {
 		return err
@@ -152,15 +110,12 @@ func extractZipEntry(path string, file *zip.File, buffer []byte) error {
 	}()
 
 	if file.FileInfo().IsDir() {
-		return os.MkdirAll(filePath, file.Mode())
+		return root.MkdirAll(file.Name, file.Mode().Perm())
 	}
-	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+	if err := root.MkdirAll(filepath.Dir(file.Name), 0755); err != nil {
 		return err
 	}
-	if _, err := containedPath(path, file.Name); err != nil {
-		return err
-	}
-	openedFile, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode())
+	openedFile, err := root.OpenFile(file.Name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode().Perm())
 	if err != nil {
 		return err
 	}
@@ -185,6 +140,14 @@ func ExtractTarGz(path, downloadfilePath string) error {
 		_ = gzipStream.Close()
 	}()
 
+	root, err := openDestRoot(path)
+	if err != nil {
+		return ErrExtractTarXZ(err, path)
+	}
+	defer func() {
+		_ = root.Close()
+	}()
+
 	tarReader := tar.NewReader(uncompressedStream)
 
 	for {
@@ -197,24 +160,17 @@ func ExtractTarGz(path, downloadfilePath string) error {
 		if err != nil {
 			return ErrExtractTarXZ(err, path)
 		}
-		targetPath, err := containedPath(path, header.Name)
-		if err != nil {
-			return ErrExtractTarXZ(err, path)
-		}
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err = os.MkdirAll(targetPath, 0755); err != nil {
+			if err = root.MkdirAll(header.Name, 0755); err != nil {
 				return ErrExtractTarXZ(err, path)
 			}
 		case tar.TypeReg:
-			if err = os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-				return ErrExtractTarXZ(err, path)
-			}
-			if _, err = containedPath(path, header.Name); err != nil {
+			if err = root.MkdirAll(filepath.Dir(header.Name), 0755); err != nil {
 				return ErrExtractTarXZ(err, path)
 			}
 			var outFile *os.File
-			outFile, err = os.Create(targetPath)
+			outFile, err = root.Create(header.Name)
 			if err != nil {
 				return ErrExtractTarXZ(err, path)
 			}
