@@ -1,9 +1,9 @@
 package github
 
 import (
+	"bytes"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/meshery/meshkit/utils"
 	"github.com/meshery/meshkit/utils/component"
@@ -16,8 +16,10 @@ import (
 )
 
 type GitHubPackage struct {
-	Name       string `yaml:"name" json:"name"`
-	filePath   string
+	Name string `yaml:"name" json:"name"`
+	// manifest holds every Kubernetes manifest found in the source, read
+	// while the package was fetched so no temporary file has to outlive it.
+	manifest   []byte
 	branch     string
 	repository string
 	version    string
@@ -43,14 +45,8 @@ func (gp GitHubPackage) GetName() string {
 func (gp GitHubPackage) GenerateComponents(group string) ([]_component.ComponentDefinition, error) {
 	components := make([]_component.ComponentDefinition, 0)
 
-	file, err := os.Open(gp.filePath)
-	if err != nil {
-		return nil, ErrGenerateGitHubPackage(err, gp.Name)
-	}
-	defer func() { _ = file.Close() }()
-
 	// parse yaml and break into pages
-	decoder := yaml.NewDecoder(file)
+	decoder := yaml.NewDecoder(bytes.NewReader(gp.manifest))
 
 	errs := []error{}
 
@@ -61,7 +57,7 @@ func (gp GitHubPackage) GenerateComponents(group string) ([]_component.Component
 				break
 			}
 			// log the error and skip this particular resource
-			return components, ErrGenerateGitHubPackage(fmt.Errorf("error decoding yaml: %w , fileName %s", err, gp.filePath), gp.Name)
+			return components, ErrGenerateGitHubPackage(fmt.Errorf("error decoding yaml: %w", err), gp.Name)
 		}
 
 		resourceBytes, err := yaml.Marshal(crd)
