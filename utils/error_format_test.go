@@ -20,7 +20,7 @@ func TestErrorConstructorsInterpolateValues(t *testing.T) {
 		"ErrUnmarshalType":                 "myField",
 		"ErrMarshal":                       "boom",
 		"ErrGetBool":                       "myKey",
-		"ErrInvalidConstructSchemaVersion": "'v1'",
+		"ErrInvalidConstructSchemaVersion": "v1",
 	}
 	for name, err := range cases {
 		got := err.Error()
