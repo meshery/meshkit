@@ -61,6 +61,22 @@ func readData(name string) (buffer []byte, err error) {
 	return
 }
 
+// containedPath joins an archive entry name onto dest and verifies the
+// result stays inside dest, matching the containment check in
+// files/sanitization.go. The destination itself is allowed so archives
+// carrying a "./" entry still extract.
+func containedPath(dest, name string) (string, error) {
+	absDest, err := filepath.Abs(dest)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(absDest, name)
+	if target != absDest && !strings.HasPrefix(target, absDest+string(filepath.Separator)) {
+		return "", fmt.Errorf("invalid archive entry path %q", name)
+	}
+	return target, nil
+}
+
 func ExtractZip(path, artifactPath string) error {
 	zipReader, err := zip.OpenReader(artifactPath)
 	if err != nil {
@@ -82,6 +98,10 @@ func ExtractZip(path, artifactPath string) error {
 // output file before returning, so ExtractZip holds at most one of each open
 // no matter how many entries the archive has.
 func extractZipEntry(path string, file *zip.File, buffer []byte) error {
+	filePath, err := containedPath(path, file.Name)
+	if err != nil {
+		return err
+	}
 	fd, err := openZipEntry(file)
 	if err != nil {
 		return err
@@ -89,8 +109,6 @@ func extractZipEntry(path string, file *zip.File, buffer []byte) error {
 	defer func() {
 		_ = fd.Close()
 	}()
-
-	filePath := filepath.Join(path, file.Name)
 
 	if file.FileInfo().IsDir() {
 		return os.MkdirAll(filePath, file.Mode())
@@ -135,15 +153,21 @@ func ExtractTarGz(path, downloadfilePath string) error {
 		if err != nil {
 			return ErrExtractTarXZ(err, path)
 		}
+		targetPath, err := containedPath(path, header.Name)
+		if err != nil {
+			return ErrExtractTarXZ(err, path)
+		}
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err = os.MkdirAll(filepath.Join(path, header.Name), 0755); err != nil {
+			if err = os.MkdirAll(targetPath, 0755); err != nil {
 				return ErrExtractTarXZ(err, path)
 			}
 		case tar.TypeReg:
-			_ = os.MkdirAll(filepath.Join(path, filepath.Dir(header.Name)), 0755)
+			if err = os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+				return ErrExtractTarXZ(err, path)
+			}
 			var outFile *os.File
-			outFile, err = os.Create(filepath.Join(path, header.Name))
+			outFile, err = os.Create(targetPath)
 			if err != nil {
 				return ErrExtractTarXZ(err, path)
 			}
