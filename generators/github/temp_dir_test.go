@@ -129,6 +129,40 @@ func TestURLSourceLeavesSharedTempDirUntouched(t *testing.T) {
 	}
 }
 
+// A URL source that fails part way must still clean up after itself: the
+// error is returned and the shared temp directory is left as it was.
+func TestFailedURLSourceLeavesSharedTempDirUntouched(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{"download fails", func(w http.ResponseWriter, r *http.Request) {
+			http.NotFound(w, r)
+		}},
+		// Starts with the gzip magic bytes, so it is downloaded and then
+		// fails while being unpacked.
+		{"archive is corrupt", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte{0x1f, 0x8b, 0x08, 0x00, 'n', 'o', 't', ' ', 'g', 'z', 'i', 'p'})
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+
+			root, before := isolatedTempRoot(t)
+
+			if _, err := (GitHubPackageManager{PackageName: "widgets", SourceURL: srv.URL + "/widgets.tgz"}).GetPackage(); err == nil {
+				t.Fatal("GetPackage succeeded, want an error")
+			}
+
+			if after := entries(t, root); !slices.Equal(after, before) {
+				t.Errorf("temp dir entries after a failed fetch = %v, want only the pre-existing %v", after, before)
+			}
+		})
+	}
+}
+
 // A file found while walking a git repository is unpacked under the
 // package's own work directory, never directly under the shared temp root.
 func TestGitFileInterceptorUnpacksUnderWorkDir(t *testing.T) {
