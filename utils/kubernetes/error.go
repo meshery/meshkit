@@ -5,7 +5,6 @@ import (
 
 	"github.com/meshery/meshkit/errors"
 	"github.com/meshery/meshkit/utils"
-	kubeerror "k8s.io/apimachinery/pkg/api/errors"
 )
 
 var (
@@ -47,8 +46,7 @@ func ErrApplyManifest(err error) error {
 	probable := []string{"Manifest could be invalid"}
 	remedy := []string{"Make sure manifest yaml is valid"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -68,8 +66,7 @@ func ErrServiceDiscovery(err error) error {
 	remedy := []string{"Make sure the endpoint is reachable"}
 
 	// If this is a Kubernetes status error, get more specific error details
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -87,8 +84,7 @@ func ErrApplyHelmChart(err error) error {
 	probable := []string{"Chart could be invalid"}
 	remedy := []string{"Make sure to apply valid chart"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -106,8 +102,7 @@ func ErrNewKubeClient(err error) error {
 	probable := []string{"Kubernetes config is not accessible to meshery or not valid"}
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -125,8 +120,7 @@ func ErrNewDynClient(err error) error {
 	probable := []string{"Kubernetes config is not accessible to meshery or not valid"}
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -144,8 +138,7 @@ func ErrNewDiscovery(err error) error {
 	probable := []string{"Discovery resource is invalid or doesnt exist"}
 	remedy := []string{"Makes sure the you input valid resource for discovery"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -163,8 +156,7 @@ func ErrNewInformer(err error) error {
 	probable := []string{"Informer is invalid or doesnt exist"}
 	remedy := []string{"Makes sure the you input valid resource for the informer"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -182,8 +174,7 @@ func ErrLoadConfig(err error) error {
 	probable := []string{"Kubernetes config is not accessible to meshery or not valid"}
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -201,8 +192,7 @@ func ErrValidateConfig(err error) error {
 	probable := []string{"Kubernetes config is not accessible to meshery or not valid"}
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -262,8 +252,7 @@ func ErrGetClusterID(err error) error {
 		nil,
 	)
 	if err != nil {
-		if utils.IsErrKubeStatusErr(err) {
-			statusErr := err.(*kubeerror.StatusError)
+		if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 			short, long, probable, remedy := utils.ParseKubeStatusErr(statusErr)
 			if len(short) > 0 {
 				e.ShortDescription = short
