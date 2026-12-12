@@ -9,13 +9,13 @@ import (
 )
 
 type bodyCloseTracker struct {
-	io.Reader
+	io.ReadCloser
 	closed bool
 }
 
 func (b *bodyCloseTracker) Close() error {
 	b.closed = true
-	return nil
+	return b.ReadCloser.Close()
 }
 
 type rewriteTransport struct {
@@ -32,7 +32,7 @@ func (rt *rewriteTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	rt.body = &bodyCloseTracker{Reader: resp.Body}
+	rt.body = &bodyCloseTracker{ReadCloser: resp.Body}
 	resp.Body = rt.body
 	return resp, nil
 }
@@ -47,6 +47,8 @@ func TestGetAllAhHelmPackagesClosesBodyOnNon200(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := &rewriteTransport{serverURL: serverURL, base: server.Client().Transport}
+	// This test swaps the global http.DefaultTransport, so it must not
+	// run in parallel with other tests that use the default transport.
 	orig := http.DefaultTransport
 	http.DefaultTransport = tr
 	t.Cleanup(func() { http.DefaultTransport = orig })
@@ -74,6 +76,8 @@ func TestGetAllAhHelmPackagesSuccessPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := &rewriteTransport{serverURL: serverURL, base: server.Client().Transport}
+	// This test swaps the global http.DefaultTransport, so it must not
+	// run in parallel with other tests that use the default transport.
 	orig := http.DefaultTransport
 	http.DefaultTransport = tr
 	t.Cleanup(func() { http.DefaultTransport = orig })
