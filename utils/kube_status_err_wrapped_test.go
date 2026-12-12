@@ -32,3 +32,10 @@ func TestAsKubeStatusErrUnwrapsWrappedErrors(t *testing.T) {
 		t.Fatal("expected a non-StatusError chain to return false")
 	}
 }
+
+func TestIsErrKubeStatusErrDetectsWrappedErrors(t *testing.T) {
+	wrapped := fmt.Errorf("applying manifest: %w", newBadRequestStatusError())
+	if !IsErrKubeStatusErr(wrapped) {
+		t.Fatal("expected IsErrKubeStatusErr to detect a wrapped StatusError")
+	}
+}

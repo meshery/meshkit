@@ -949,14 +949,10 @@ func AsKubeStatusErr(err error) (*kubeerror.StatusError, bool) {
 	return nil, false
 }
 
-// checks if the error is of type kubeerror.StatusError
+// checks if the error is, or wraps, a kubeerror.StatusError
 func IsErrKubeStatusErr(err error) bool {
-	switch err.(type) {
-	case *kubeerror.StatusError:
-		return true
-	default:
-		return false
-	}
+	_, ok := AsKubeStatusErr(err)
+	return ok
 }
 
 // handleStatusReason processes the high-level reason for the error and generates appropriate messaging
