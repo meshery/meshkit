@@ -4,8 +4,10 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -54,7 +56,19 @@ func TestExtractTarGzSkipsPaxGlobalHeader(t *testing.T) {
 	if string(got) != string(body) {
 		t.Errorf("chart/Chart.yaml = %q, want %q", got, body)
 	}
-	if _, err := os.Stat(filepath.Join(out, "pax_global_header")); !os.IsNotExist(err) {
-		t.Errorf("pax_global_header written to the destination (Stat error = %v), want it skipped", err)
+	var regularFiles []string
+	if err := fs.WalkDir(os.DirFS(out), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type().IsRegular() {
+			regularFiles = append(regularFiles, path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"chart/Chart.yaml"}; !slices.Equal(regularFiles, want) {
+		t.Errorf("regular files = %q, want %q", regularFiles, want)
 	}
 }
