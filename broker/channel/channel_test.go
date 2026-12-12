@@ -397,3 +397,80 @@ func TestChannelBrokerHandler_Unsubscribe(t *testing.T) {
 	require.NoError(t, handler.Unsubscribe(subject))
 	require.NoError(t, handler.Unsubscribe("no-such-subject"))
 }
+
+func TestChannelBrokerHandler_StopEndsDelivery(t *testing.T) {
+	const subject = "test-subject"
+	stops := []struct {
+		name string
+		stop func(h *ChannelBrokerHandler) error
+	}{
+		{"Unsubscribe", func(h *ChannelBrokerHandler) error { return h.Unsubscribe(subject) }},
+		{"CloseConnection", func(h *ChannelBrokerHandler) error { h.CloseConnection(); return nil }},
+	}
+	for _, tc := range stops {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := NewChannelBrokerHandler()
+			// Two consumers on one queue, neither reading.
+			msgchs := []chan *broker.Message{make(chan *broker.Message), make(chan *broker.Message)}
+			for _, msgch := range msgchs {
+				require.NoError(t, handler.SubscribeWithChannel(subject, "q", msgch))
+			}
+			for i := range msgchs {
+				require.NoError(t, handler.Publish(subject, &broker.Message{Object: fmt.Sprintf("pending-%d", i)}))
+			}
+
+			requireNoDelivery := func(after string) {
+				t.Helper()
+				select {
+				case msg := <-msgchs[0]:
+					t.Fatalf("message %v delivered to an old channel after %s", msg.Object, after)
+				case msg := <-msgchs[1]:
+					t.Fatalf("message %v delivered to an old channel after %s", msg.Object, after)
+				case <-time.After(50 * time.Millisecond):
+				}
+			}
+
+			require.NoError(t, tc.stop(handler))
+			requireNoDelivery(tc.name)
+
+			// Subscribing again delivers to the new channel only.
+			newch := make(chan *broker.Message, 1)
+			require.NoError(t, handler.SubscribeWithChannel(subject, "q", newch))
+			require.NoError(t, handler.Publish(subject, &broker.Message{Object: "after"}))
+			select {
+			case msg := <-newch:
+				require.Equal(t, "after", msg.Object)
+			case <-time.After(time.Second):
+				t.Fatal("no delivery after resubscribing")
+			}
+			requireNoDelivery("resubscribing")
+			require.NoError(t, tc.stop(handler))
+		})
+
+		// A consumer that is reading closes its channel as soon as stop returns:
+		// a delivery goroutine still sending would panic with "send on closed channel".
+		t.Run(tc.name+"_CloseAfterStop", func(t *testing.T) {
+			for range 200 {
+				handler := NewChannelBrokerHandler(WithSingleChannelBufferSize(64))
+				msgch := make(chan *broker.Message)
+				for range 4 {
+					require.NoError(t, handler.SubscribeWithChannel(subject, "q", msgch))
+				}
+				// Fill the buffer so the delivery goroutines are still sending when stop runs.
+				for i := range 64 {
+					require.NoError(t, handler.Publish(subject, &broker.Message{Object: i}))
+				}
+				readerDone := make(chan struct{})
+				go func() {
+					defer close(readerDone)
+					for range msgch {
+					}
+				}()
+
+				require.NoError(t, tc.stop(handler))
+				close(msgch)
+				<-readerDone
+			}
+		})
+	}
+}
