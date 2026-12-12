@@ -386,18 +386,18 @@ func TestIsClosed(t *testing.T) {
 }
 
 func TestIsClosed_OpenWithBufferedValue(t *testing.T) {
-	// IsClosed uses a select-receive: if the channel has a buffered value it
-	// will be consumed and the function returns true, even though the channel
-	// is actually still open. This test documents and pins that known limitation
-	// so any future change to the behavior is caught explicitly.
+	// IsClosed uses a select-receive, so for an OPEN channel that happens to
+	// have a buffered value it consumes that value. It must still report the
+	// channel as open (not closed): a successful receive (ok == true) means the
+	// channel is not closed.
 	ch := make(chan int, 1)
 	ch <- 42
 
 	result := IsClosed(ch)
 
-	// The buffered receive is treated as "closed" by the current implementation.
-	if !result {
-		t.Error("expected IsClosed to return true for open channel with buffered value (known behavior)")
+	// An open channel must never be reported as closed, even with a buffered value.
+	if result {
+		t.Error("expected IsClosed to return false for an open channel with a buffered value")
 	}
 	// The value must have been consumed; the channel should now be empty.
 	select {
@@ -407,6 +407,21 @@ func TestIsClosed_OpenWithBufferedValue(t *testing.T) {
 		}
 	default:
 		// channel is empty — correct
+	}
+}
+
+func TestIsClosed_ClosedWithBufferedValue(t *testing.T) {
+	ch := make(chan int, 1)
+	ch <- 42
+	close(ch)
+
+	// First probe consumes the remaining buffered value and reports false.
+	if IsClosed(ch) {
+		t.Error("expected IsClosed to return false while closed channel still holds a buffered value")
+	}
+	// After the buffered value is drained, the next probe observes closure and reports true.
+	if !IsClosed(ch) {
+		t.Error("expected IsClosed to return true once closed channel is drained")
 	}
 }
 
