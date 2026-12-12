@@ -26,7 +26,7 @@ func ErrGetById(err error, id string) error {
 		[]string{"Failed to get the entity with the given ID: " + id},
 		[]string{err.Error()},
 		[]string{"Entity with the given ID may not be present in the registry", "Registry might be inaccessible at the moment"},
-		[]string{"Check if your ID is correct", "If the registry is inaccesible, please try again after some time"},
+		[]string{"Check if your ID is correct", "If the registry is inaccessible, please try again after some time"},
 	)
 
 }
