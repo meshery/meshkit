@@ -150,11 +150,11 @@ func GetAllAhHelmPackages() ([]AhPackage, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != 200 {
 		err = fmt.Errorf("status code %d for %s", resp.StatusCode, AhHelmExporterEndpoint)
 		return nil, ErrGetAllHelmPackages(err)
 	}
-	defer func() { _ = resp.Body.Close() }()
 	var res []map[string]interface{}
 	err = json.NewDecoder(resp.Body).Decode(&res)
 	if err != nil {
