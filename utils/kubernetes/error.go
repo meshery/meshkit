@@ -103,8 +103,7 @@ func ErrNewKubeClient(err error) error {
 	probable := []string{"Kubernetes config is not accessible to meshery or not valid"}
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -122,8 +121,7 @@ func ErrNewDynClient(err error) error {
 	probable := []string{"Kubernetes config is not accessible to meshery or not valid"}
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -141,8 +139,7 @@ func ErrNewDiscovery(err error) error {
 	probable := []string{"Discovery resource is invalid or doesnt exist"}
 	remedy := []string{"Makes sure the you input valid resource for discovery"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
