@@ -452,6 +452,21 @@ func TestReadFileSourceAndRemoteHelpers(t *testing.T) {
 		t.Fatalf("expected error code %q, got %q", ErrRemoteFileNotFoundCode, got)
 	}
 
+	for _, status := range []int{http.StatusForbidden, http.StatusInternalServerError} {
+		errorPageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte("<html>error page</html>"))
+		}))
+		content, err := ReadRemoteFile(errorPageServer.URL)
+		errorPageServer.Close()
+		if err == nil {
+			t.Fatalf("expected ReadRemoteFile to fail for status %d, got content %q", status, content)
+		}
+		if got := meshkiterrors.GetCode(err); got != ErrReadingRemoteFileCode {
+			t.Fatalf("status %d: expected error code %q, got %q", status, ErrReadingRemoteFileCode, got)
+		}
+	}
+
 	withDefaultTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return httpResponse(http.StatusOK, &failingReadCloser{readErr: stderrors.New("copy failed")}), nil
 	}))
@@ -1574,5 +1589,41 @@ func TestArchiveDetectionAndYAMLToJSONCoverage(t *testing.T) {
 	}
 	if _, err := YAMLToJSON([]byte("name: meshery\n")); err == nil {
 		t.Fatal("expected YAMLToJSON to fail when JSON marshaling fails")
+	}
+}
+
+// closeRecordingBody is a response body that remembers whether it was closed.
+type closeRecordingBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *closeRecordingBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestReadRemoteFileClosesBodyOnErrorStatus(t *testing.T) {
+	cases := []struct {
+		status   int
+		wantCode string
+	}{
+		{http.StatusNotFound, ErrRemoteFileNotFoundCode},
+		{http.StatusForbidden, ErrReadingRemoteFileCode},
+		{http.StatusInternalServerError, ErrReadingRemoteFileCode},
+	}
+	for _, tc := range cases {
+		body := &closeRecordingBody{Reader: strings.NewReader("<html>error page</html>")}
+		withDefaultTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return httpResponse(tc.status, body), nil
+		}))
+
+		_, err := ReadRemoteFile("http://example.invalid/file.yaml")
+		if got := meshkiterrors.GetCode(err); got != tc.wantCode {
+			t.Fatalf("status %d: expected error code %q, got %q (err: %v)", tc.status, tc.wantCode, got, err)
+		}
+		if !body.closed {
+			t.Fatalf("status %d: expected the response body to be closed", tc.status)
+		}
 	}
 }
