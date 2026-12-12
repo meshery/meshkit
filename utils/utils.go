@@ -940,6 +940,15 @@ func IsDirectoryNonEmpty(dirPath string) bool {
 	return len(entries) > 0
 }
 
+// AsKubeStatusErr returns the kubeerror.StatusError that err is or wraps, if any.
+func AsKubeStatusErr(err error) (*kubeerror.StatusError, bool) {
+	var statusErr *kubeerror.StatusError
+	if errors.As(err, &statusErr) {
+		return statusErr, true
+	}
+	return nil, false
+}
+
 // checks if the error is of type kubeerror.StatusError
 func IsErrKubeStatusErr(err error) bool {
 	switch err.(type) {
