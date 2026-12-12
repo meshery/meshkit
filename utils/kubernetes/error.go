@@ -47,8 +47,7 @@ func ErrApplyManifest(err error) error {
 	probable := []string{"Manifest could be invalid"}
 	remedy := []string{"Make sure manifest yaml is valid"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -68,8 +67,7 @@ func ErrServiceDiscovery(err error) error {
 	remedy := []string{"Make sure the endpoint is reachable"}
 
 	// If this is a Kubernetes status error, get more specific error details
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -87,8 +85,7 @@ func ErrApplyHelmChart(err error) error {
 	probable := []string{"Chart could be invalid"}
 	remedy := []string{"Make sure to apply valid chart"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
