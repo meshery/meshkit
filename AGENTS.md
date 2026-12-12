@@ -53,7 +53,9 @@ Meshery Cloud, adapters, operators, CLIs) depends on it, so changes fan out down
     architecture, workflows, or contracts change.
 - **Schema-aware changes**: run `cd ../schemas && make validate-schemas && make consumer-audit` before pushing.
 - **Sign off every commit** (`git commit -s`).
-- **No AI attribution** in commits, PR descriptions, comments, or code.
+- **No AI attribution** in commits, PR descriptions, comments, or code. It is enforced for Claude Code
+  sessions, local and cloud, by `.claude/hooks/no-ai-attribution.sh` and the `attribution` keys in
+  `.claude/settings.json`.
 
 ## AXI Agent Tooling
 
