@@ -591,12 +591,15 @@ func createHelmIndex(repo string) (*HelmIndex, error) {
 	// helm repository path will alaways be variable hence,
 	// #nosec
 	resp, err := http.Get(url)
-	if err != nil || resp.StatusCode != http.StatusOK {
+	if err != nil {
 		return nil, ErrHelmRepositoryNotFound(repo, err)
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
+	if resp.StatusCode != http.StatusOK {
+		return nil, ErrHelmRepositoryNotFound(repo, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, url))
+	}
 
 	var hi HelmIndex
 	dec := yaml.NewDecoder(resp.Body)

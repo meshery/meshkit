@@ -785,6 +785,16 @@ func logModelGenerationSummary(modelToCompGenerateTracker *store.GenerticThreadS
 	Log.Info(fmt.Sprintf("-----------------------------\n-----------------------------\nGenerated %d models and %d components", totalAggregateModel, totalAggregateComponents))
 }
 
+// newGenerator builds the package manager for a model's registrant. Tests
+// replace it to simulate slow or failing sources without network access.
+var newGenerator = generators.NewGenerator
+
+// newModelDeadline starts the per-model timeout. Tests replace it to fire the
+// deadline at a chosen point in generation rather than after wall-clock time.
+var newModelDeadline = func(timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), timeout)
+}
+
 // This function serves dual purposes: it is invoked either via the UI generation or a spreadsheet. Based on the invocation source, the logger configuration is dynamically set to either output solely to the terminal or to a multi-writer.
 
 // Steps Involved:
@@ -908,16 +918,24 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 			Log.Debug(fmt.Sprintf("[%d/%d] Starting generation for model: %s at %s", modelNum, totalModelsToProcess, model.Model, modelStartTime.Format("15:04:05")))
 
 			// Create context with per-model timeout
-			modelCtx, modelCancel := context.WithTimeout(context.Background(), opts.ModelTimeout)
+			modelCtx, modelCancel := newModelDeadline(opts.ModelTimeout)
 			defer modelCancel()
 
 			// Channel to receive generation result
 			done := make(chan error, 1)
+			// Stops a timed-out model from writing after this function returns.
+			gate := newModelWriteGate()
 
 			go func() {
 				var genErr error
 
 				if utils.ReplaceSpacesAndConvertToLowercase(model.Registrant) == "meshery" {
+					// Core models are built from the local sheet, so the whole
+					// generation is a write phase.
+					if !gate.begin() {
+						return
+					}
+					defer gate.end()
 					genErr = GenerateDefsForCoreRegistrant(model, componentCSVHelper, path, modelName)
 					done <- genErr
 					return
@@ -925,7 +943,7 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 
 				Log.Debug(fmt.Sprintf("Model %s: Creating generator for registrant: %s, source: %s", model.Model, model.Registrant, model.SourceURL))
 
-				generator, genErr := generators.NewGenerator(model.Registrant, model.SourceURL, model.Model)
+				generator, genErr := newGenerator(model.Registrant, model.SourceURL, model.Model)
 				if genErr != nil {
 					done <- ErrGenerateModel(genErr, model.Model)
 					return
@@ -956,6 +974,15 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 					done <- ErrGenerateModel(fmt.Errorf("no components found for model"), model.Model)
 					return
 				}
+
+				// Everything from here on writes to disk. If the model timed out
+				// while its package was being fetched, return without touching
+				// shared state: the caller has reported the timeout and may have
+				// returned.
+				if !gate.begin() {
+					return
+				}
+				defer gate.end()
 
 				Log.Debug(fmt.Sprintf("Model %s: Generated %d components, creating directories", model.Model, lengthOfComps))
 
@@ -1035,30 +1062,25 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 			}()
 
 			// Wait for generation to complete or timeout
+			var genErr error
 			select {
-			case genErr := <-done:
-				elapsed := time.Since(modelStartTime)
-				if genErr != nil {
-					// Check if this is a skip error
-					if meshkitErr, ok := genErr.(*errors.Error); ok && meshkitErr.Code == ErrModelSkippedCode {
-						progressTracker.IncrementSkipped()
-						Log.Debug(fmt.Sprintf("Model %s: SKIPPED in %v - %v", model.Model, elapsed.Round(time.Millisecond), genErr))
-					} else {
-						progressTracker.IncrementFailure()
-						LogError.Error(fmt.Errorf("model %s generation failed after %v: %w", model.Model, elapsed.Round(time.Millisecond), genErr))
-						Log.Debug(fmt.Sprintf("Model %s: FAILED after %v - %v", model.Model, elapsed.Round(time.Millisecond), genErr))
-					}
-				} else {
-					progressTracker.IncrementSuccess()
-					Log.Debug(fmt.Sprintf("Model %s: SUCCESS in %v", model.Model, elapsed.Round(time.Millisecond)))
-				}
+			case genErr = <-done:
 			case <-modelCtx.Done():
-				elapsed := time.Since(modelStartTime)
-				progressTracker.IncrementFailure()
-				timeoutErr := ErrModelTimeout(model.Model, opts.ModelTimeout)
-				LogError.Error(timeoutErr)
-				Log.Info(fmt.Sprintf("Model %s: TIMEOUT after %v (limit: %v)", model.Model, elapsed.Round(time.Millisecond), opts.ModelTimeout))
+				if !gate.abandon() {
+					// Still fetching or generating: the goroutine is left
+					// behind, but it will not write anything.
+					reportModelTimeout(progressTracker, model.Model, time.Since(modelStartTime), opts.ModelTimeout)
+					return
+				}
+				// The timeout fired mid-write. Writes are local and short, so
+				// let them finish rather than leave a partial model on disk,
+				// and report the model by its actual outcome.
+				Log.Info(fmt.Sprintf("Model %s: timeout (limit: %v) reached while writing definitions, waiting for writes to finish", model.Model, opts.ModelTimeout))
+				<-gate.finished()
+				genErr = <-done
 			}
+
+			reportModelResult(progressTracker, model.Model, time.Since(modelStartTime), genErr)
 		}(model, currentModelNum)
 	}
 
@@ -1085,6 +1107,31 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 	}
 	wgForSpreadsheetUpdate.Wait()
 	return nil
+}
+
+// reportModelResult records the outcome of a model whose generation finished.
+func reportModelResult(progressTracker *ProgressTracker, modelName string, elapsed time.Duration, genErr error) {
+	elapsed = elapsed.Round(time.Millisecond)
+	if genErr == nil {
+		progressTracker.IncrementSuccess()
+		Log.Debug(fmt.Sprintf("Model %s: SUCCESS in %v", modelName, elapsed))
+		return
+	}
+	if meshkitErr, ok := genErr.(*errors.Error); ok && meshkitErr.Code == ErrModelSkippedCode {
+		progressTracker.IncrementSkipped()
+		Log.Debug(fmt.Sprintf("Model %s: SKIPPED in %v - %v", modelName, elapsed, genErr))
+		return
+	}
+	progressTracker.IncrementFailure()
+	LogError.Error(fmt.Errorf("model %s generation failed after %v: %w", modelName, elapsed, genErr))
+	Log.Debug(fmt.Sprintf("Model %s: FAILED after %v - %v", modelName, elapsed, genErr))
+}
+
+// reportModelTimeout records a model that timed out before writing anything.
+func reportModelTimeout(progressTracker *ProgressTracker, modelName string, elapsed, limit time.Duration) {
+	progressTracker.IncrementFailure()
+	LogError.Error(ErrModelTimeout(modelName, limit))
+	Log.Info(fmt.Sprintf("Model %s: TIMEOUT after %v (limit: %v)", modelName, elapsed.Round(time.Millisecond), limit))
 }
 
 // For registrants eg: meshery, whose components needs to be directly created by referencing meshery/schemas repo.

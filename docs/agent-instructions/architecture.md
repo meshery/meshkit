@@ -109,6 +109,13 @@ Intentionally reusable across Meshery services and tools:
   identification, sanitization, and conversion; `utils/walker/` crawls remote repositories
   for import and is documented in [../git-walkers.md](../git-walkers.md); `config/`, `schema/`, `schemas/`,
   `validator/`, `orchestration/`, and `encoding/` round out the shared surface.
+- `generators/github` downloads and unpacks each source into a directory of its own
+  (`os.MkdirTemp`) and removes it before `GetPackage` returns; the package keeps its
+  manifest in memory for `GenerateComponents`. Never work directly in the shared
+  `os.TempDir()` root: Helm loads a chart from the directory that holds a file, so
+  anything already there (a stray `Chart.yaml`, other programs' symlinks) would be read
+  as part of the package (meshery/meshery#10504). `generators/github/temp_dir_test.go`
+  checks that generation leaves the temp root as it found it.
 
 ## Executable entrypoints (`cmd/`)
 

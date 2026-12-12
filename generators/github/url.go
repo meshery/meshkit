@@ -1,9 +1,9 @@
 package github
 
 import (
-	"bufio"
-	"io"
+	"bytes"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -25,61 +25,43 @@ type URL struct {
 //close the descriptors
 
 func (u URL) GetContent() (models.Package, error) {
-	downloadDirPath := filepath.Join(os.TempDir(), utils.GetRandomAlphabetsOfDigit(5))
-	_ = os.MkdirAll(downloadDirPath, 0755)
+	// Download and unpack into a directory of this package's own, never
+	// straight into the shared system temp directory: anything already there
+	// must not be read as part of the package, and nothing is left behind.
+	workDir, err := os.MkdirTemp("", "meshkit-github-url-")
+	if err != nil {
+		return nil, utils.ErrCreateDir(err, os.TempDir())
+	}
+	defer func() { _ = os.RemoveAll(workDir) }()
 
 	url := u.URL.String()
 
 	version := url[strings.LastIndex(url, "/")+1:]
 	// url, _ = strings.CutSuffix(url, "/"+version)
 
-	fileName := utils.GetRandomAlphabetsOfDigit(6)
-	downloadfilePath := filepath.Join(downloadDirPath, fileName)
-	err := utils.DownloadFile(downloadfilePath, url)
+	downloadfilePath := filepath.Join(workDir, utils.GetRandomAlphabetsOfDigit(6))
+	err = utils.DownloadFile(downloadfilePath, url)
 	if err != nil {
 		return nil, err
 	}
 
-	manifestFilePath := filepath.Join(os.TempDir(), utils.GetRandomAlphabetsOfDigit(5)) + ".yml"
-
-	manifestFile, _ := os.Create(manifestFilePath)
-
-	w := bufio.NewWriter(manifestFile)
-
-	defer func() {
-		_ = os.RemoveAll(downloadDirPath)
-		_ = w.Flush()
-	}()
+	var manifest bytes.Buffer
 
 	// process manifest files
 	if strings.HasSuffix(url, ".yml") || strings.HasSuffix(url, ".yaml") {
-
 		data, err := os.ReadFile(downloadfilePath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read file %s: %w", downloadfilePath, err)
 		}
-		_, err = w.Write(data)
-		if err != nil {
-			return nil, err
-		}
-
-		return GitHubPackage{
-			Name:      u.PackageName,
-			filePath:  manifestFilePath,
-			version:   version,
-			SourceURL: u.URL.String(),
-		}, nil
-
-	}
-
-	// process helm
-	err = ProcessContent(w, downloadDirPath, downloadfilePath)
-	if err != nil {
+		manifest.Write(data)
+	} else if err = ProcessContent(&manifest, workDir, downloadfilePath); err != nil {
+		// process helm
 		return nil, err
 	}
+
 	return GitHubPackage{
 		Name:      u.PackageName,
-		filePath:  manifestFilePath,
+		manifest:  manifest.Bytes(),
 		version:   version,
 		SourceURL: u.URL.String(),
 	}, nil
