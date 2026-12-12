@@ -454,21 +454,18 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 		files = append(files, file)
 	}
 
-	for _, f := range files {
+	walkErrs := make([]error, len(files))
+	for i, f := range files {
 		fPath := filepath.Join(clonePath, g.root, f.Name())
 		if f.IsDir() && g.dirInterceptor != nil {
-			name := f.Name()
 			wg.Add(1)
-			go func(name string, path string, filename string) {
+			go func(idx int, path string, filename string) {
 				defer wg.Done()
-				err := g.dirInterceptor(Directory{
+				walkErrs[idx] = g.dirInterceptor(Directory{
 					Name: filename,
 					Path: path,
 				})
-				if err != nil {
-					fmt.Println(err.Error())
-				}
-			}(name, fPath, f.Name())
+			}(i, fPath, f.Name())
 			continue
 		}
 		if f.IsDir() {
@@ -477,10 +474,17 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 		if g.skipOnClone(clonePath, fPath, f, standingInForTrees) {
 			continue
 		}
-		err := g.readFile(f, clonePath, fPath)
-		if err != nil {
-			fmt.Println(err.Error())
+		if err := g.readFile(f, clonePath, fPath); err != nil {
+			// Stop dispatching later entries, but let wg.Wait() join any
+			// already-spawned directory interceptor errors with this file error.
+			walkErrs[i] = err
+			break
 		}
+	}
+
+	wg.Wait()
+	if err := errors.Join(walkErrs...); err != nil {
+		return ErrCloningRepo(err)
 	}
 
 	return nil
