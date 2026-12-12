@@ -5,7 +5,10 @@ import (
 )
 
 const (
-	ErrConnectCode              = "meshkit-11118"
+	ErrConnectCode = "meshkit-11118"
+	// Deprecated: the NATS broker no longer uses nats.EncodedConn,
+	// so this code is not returned anymore. It is kept for compatibility
+	// and meshkit-11119 must not be reused for another error.
 	ErrEncodedConnCode          = "meshkit-11119"
 	ErrPublishCode              = "meshkit-11120"
 	ErrPublishRequestCode       = "meshkit-11121"
@@ -20,6 +23,11 @@ const (
 func ErrConnect(err error) error {
 	return errors.New(ErrConnectCode, errors.Alert, []string{"Connection to broker failed"}, []string{err.Error()}, []string{"Endpoint might not be reachable"}, []string{"Make sure the NATS endpoint is reachable"})
 }
+
+// ErrEncodedConn is the error when an encoded connection to the broker fails.
+//
+// Deprecated: the NATS broker no longer uses nats.EncodedConn,
+// so nothing returns this error. It is kept for compatibility.
 func ErrEncodedConn(err error) error {
 	return errors.New(ErrEncodedConnCode, errors.Alert, []string{"Encoding connection failed with broker"}, []string{err.Error()}, []string{"Endpoint might not be reachable"}, []string{"Make sure the NATS endpoint is reachable"})
 }
