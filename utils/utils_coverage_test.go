@@ -1576,3 +1576,30 @@ func TestArchiveDetectionAndYAMLToJSONCoverage(t *testing.T) {
 		t.Fatal("expected YAMLToJSON to fail when JSON marshaling fails")
 	}
 }
+
+func TestHostPortIPv6(t *testing.T) {
+	hp := &HostPort{Address: "fd00::10", Port: 4222}
+	if got := hp.String(); got != "[fd00::10]:4222" {
+		t.Fatalf("expected HostPort.String() to return %q, got %q", "[fd00::10]:4222", got)
+	}
+	if !TcpCheck(hp, &MockOptions{DesiredEndpoint: "[fd00::10]:4222"}) {
+		t.Fatal("expected TcpCheck to honor the mock endpoint for an IPv6 address")
+	}
+
+	listener, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback not available: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+	go func() {
+		conn, _ := listener.Accept()
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}()
+
+	port := listener.Addr().(*net.TCPAddr).Port
+	if !TcpCheck(&HostPort{Address: "::1", Port: int32(port)}, nil) {
+		t.Fatal("expected TcpCheck to reach a live listener on the IPv6 loopback")
+	}
+}
