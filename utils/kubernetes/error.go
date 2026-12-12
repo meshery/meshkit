@@ -5,7 +5,6 @@ import (
 
 	"github.com/meshery/meshkit/errors"
 	"github.com/meshery/meshkit/utils"
-	kubeerror "k8s.io/apimachinery/pkg/api/errors"
 )
 
 var (
@@ -253,8 +252,7 @@ func ErrGetClusterID(err error) error {
 		nil,
 	)
 	if err != nil {
-		if utils.IsErrKubeStatusErr(err) {
-			statusErr := err.(*kubeerror.StatusError)
+		if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 			short, long, probable, remedy := utils.ParseKubeStatusErr(statusErr)
 			if len(short) > 0 {
 				e.ShortDescription = short
