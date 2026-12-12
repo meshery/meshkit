@@ -319,3 +319,115 @@ func TestZipSlipVulnerability(t *testing.T) {
 		assert.Contains(t, err.Error(), "zip slip attempt")
 	})
 }
+
+func TestExtractTarWithDotRootEntry(t *testing.T) {
+	// tar -czf model.tgz -C dir . writes a "./" entry first, then "./sub/" and "./sub/model.yaml".
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	content := []byte("kind: Model")
+	entries := []*tar.Header{
+		{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "./sub/", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "./sub/model.yaml", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(content))},
+	}
+	for _, header := range entries {
+		if err := tw.WriteHeader(header); err != nil {
+			t.Fatalf("failed to write tar header %q: %v", header.Name, err)
+		}
+		if header.Typeflag == tar.TypeReg {
+			if _, err := tw.Write(content); err != nil {
+				t.Fatalf("failed to write tar body: %v", err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("failed to close tar writer: %v", err)
+	}
+
+	outputDir := t.TempDir()
+	if err := files.ExtractTar(bytes.NewReader(buf.Bytes()), "model.tar", outputDir); err != nil {
+		t.Fatalf("expected the archive to extract, got: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(outputDir, "sub", "model.yaml"))
+	if err != nil {
+		t.Fatalf("expected sub/model.yaml to be extracted: %v", err)
+	}
+	assert.Equal(t, content, got)
+}
+
+func TestExtractTarRejectsFileEntryAtRoot(t *testing.T) {
+	// A regular file named "." would land on the output directory itself.
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	content := []byte("not a directory")
+	if err := tw.WriteHeader(&tar.Header{Name: ".", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(content))}); err != nil {
+		t.Fatalf("failed to write tar header: %v", err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		t.Fatalf("failed to write tar body: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("failed to close tar writer: %v", err)
+	}
+
+	err := files.ExtractTar(bytes.NewReader(buf.Bytes()), "root-file.tar", t.TempDir())
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "zip slip attempt")
+}
+
+func TestExtractZipFromBytesWithDotRootEntry(t *testing.T) {
+	// A "./" directory entry resolves to the output directory itself.
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	content := []byte("kind: Model")
+	if _, err := zw.CreateHeader(&zip.FileHeader{Name: "./"}); err != nil {
+		t.Fatalf("failed to create zip directory entry: %v", err)
+	}
+	writer, err := zw.CreateHeader(&zip.FileHeader{Name: "./sub/model.yaml", Method: zip.Store})
+	if err != nil {
+		t.Fatalf("failed to create zip file entry: %v", err)
+	}
+	if _, err := writer.Write(content); err != nil {
+		t.Fatalf("failed to write zip body: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("failed to close zip writer: %v", err)
+	}
+
+	outputDir := t.TempDir()
+	if err := files.ExtractZipFromBytes(buf.Bytes(), outputDir); err != nil {
+		t.Fatalf("expected the archive to extract, got: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(outputDir, "sub", "model.yaml"))
+	if err != nil {
+		t.Fatalf("expected sub/model.yaml to be extracted: %v", err)
+	}
+	assert.Equal(t, content, got)
+}
+
+func TestExtractRejectsDirEntryResolvingToRoot(t *testing.T) {
+	// "sub/.." resolves to the output directory but is not the root entry itself.
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	if err := tw.WriteHeader(&tar.Header{Name: "sub/..", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+		t.Fatalf("failed to write tar header: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("failed to close tar writer: %v", err)
+	}
+	err := files.ExtractTar(bytes.NewReader(tarBuf.Bytes()), "dotdot.tar", t.TempDir())
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "zip slip attempt")
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	if _, err := zw.CreateHeader(&zip.FileHeader{Name: "sub/../"}); err != nil {
+		t.Fatalf("failed to create zip directory entry: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("failed to close zip writer: %v", err)
+	}
+	err = files.ExtractZipFromBytes(zipBuf.Bytes(), t.TempDir())
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "zip slip attempt")
+}
