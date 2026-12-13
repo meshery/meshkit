@@ -20,6 +20,7 @@ metadata:
   name: demo
   annotations:
     version: {{ .Capabilities.KubeVersion.Version | quote }}
+    major: {{ .Capabilities.KubeVersion.Major | quote }}
     minor: {{ .Capabilities.KubeVersion.Minor | quote }}
 `),
 		}},
@@ -39,6 +40,8 @@ func TestDryRunHelmChartKubeVersion(t *testing.T) {
 		{name: "exclusive upper bound still renders", constraint: "< 1.22.0-0", want: []string{`version: "v1.21.0"`, `minor: "21"`}},
 		{name: "range uses a version inside it", constraint: ">=1.19.0-0 <1.21.0-0", want: []string{`version: "v1.20.0"`, "policy/v1beta1"}},
 		{name: "exact patch version", constraint: "1.24.3", want: []string{`version: "v1.24.3"`, `minor: "24"`}},
+		{name: "exact prerelease", constraint: "1.31.0-rc.1", want: []string{`version: "v1.31.0-rc.1"`, `major: "1"`, `minor: "31"`}},
+		{name: "exact prerelease with prefix", constraint: "v1.31.0-rc.1", want: []string{`version: "v1.31.0-rc.1"`, `major: "1"`, `minor: "31"`}},
 		{name: "chart newer than the default", constraint: ">=1.99.0-0", want: []string{`version: "v1.99.0"`}},
 		{name: "requested version is used", constraint: ">=1.16.0-0", requested: "v1.27.4", want: []string{`version: "v1.27.4"`, `minor: "27"`}},
 		{name: "requested version with a vendor suffix", constraint: ">=1.16.0", requested: "v1.27.4-eks-123", want: []string{`version: "v1.27.4"`}},

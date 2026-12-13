@@ -67,7 +67,7 @@ func kubeVersionOfClientGo(version string) string {
 // requested, or the current release when requested is empty, if the chart's
 // kubeVersion constraint allows it. Otherwise it is the newest earlier minor
 // release the constraint allows, and failing that the version the constraint
-// names. A constraint's bound is not used while a newer version satisfies it.
+// names, retaining its prerelease suffix when required by the constraint.
 func selectKubeVersion(constraint, requested string) (*chartutil.KubeVersion, error) {
 	if requested == "" {
 		requested = currentKubeVersion()
@@ -91,7 +91,14 @@ func selectKubeVersion(constraint, requested string) (*chartutil.KubeVersion, er
 		}
 	}
 	if version := extractSemVer(constraint); version != "" {
-		return chartutil.ParseKubeVersion(version)
+		named, err := chartutil.ParseKubeVersion(version)
+		if err != nil {
+			return nil, err
+		}
+		if !chartutil.IsCompatibleRange(constraint, named.Version) && chartutil.IsCompatibleRange(constraint, version) {
+			named.Version = "v" + strings.TrimPrefix(version, "v")
+		}
+		return named, nil
 	}
 	// Nothing fits: let Helm report the incompatibility.
 	return preferred, nil
