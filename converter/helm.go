@@ -110,7 +110,7 @@ func createHelmChartContent(manifestContent, chartName, chartVersion string) (st
 		return "", ErrCreateHelmChart(err, "writing Chart.yaml")
 	}
 
-	files := splitManifest(manifestContent, int(loader.MaxDecompressedFileSize))
+	files := splitManifest(escapeHelmTemplate(manifestContent), int(loader.MaxDecompressedFileSize))
 	for i, content := range files {
 		name := "manifest.yaml"
 		if len(files) > 1 {
@@ -172,4 +172,10 @@ func splitManifest(manifest string, limit int) []string {
 		start = cut
 	}
 	return append(pieces, manifest[start:])
+}
+
+// escapeHelmTemplate makes Helm print every "{{" in the manifest as plain text
+// instead of running it as a template. A "}}" on its own is already plain text.
+func escapeHelmTemplate(manifest string) string {
+	return strings.ReplaceAll(manifest, "{{", `{{ "{{" }}`)
 }
