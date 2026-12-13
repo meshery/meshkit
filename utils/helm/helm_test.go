@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
+	"helm.sh/helm/v3/pkg/chart"
 )
 
 // A manifest that is not part of a Helm chart is read and written back as
@@ -152,5 +154,80 @@ spec:
 	}
 	if len(c.Env) != 1 || c.Env[0].Value != "\nWelcome\n" {
 		t.Errorf("env = %+v, want BANNER = %q", c.Env, "\nWelcome\n")
+	}
+}
+
+// chartWithKubeVersion returns a chart whose only template prints the
+// Kubernetes version it is rendered for.
+func chartWithKubeVersion(constraint string) *chart.Chart {
+	return &chart.Chart{
+		Metadata: &chart.Metadata{APIVersion: "v2", Name: "demo", Version: "0.1.0", KubeVersion: constraint},
+		Templates: []*chart.File{{
+			Name: "templates/pdb.yaml",
+			Data: []byte(`apiVersion: {{ if semverCompare ">=1.21-0" .Capabilities.KubeVersion.Version }}policy/v1{{ else }}policy/v1beta1{{ end }}
+kind: PodDisruptionBudget
+metadata:
+  name: demo
+  annotations:
+    version: {{ .Capabilities.KubeVersion.Version | quote }}
+    minor: {{ .Capabilities.KubeVersion.Minor | quote }}
+`),
+		}},
+	}
+}
+
+func TestDryRunHelmChartKubeVersion(t *testing.T) {
+	tests := []struct {
+		name       string
+		constraint string
+		requested  string
+		want       []string
+	}{
+		{name: "no constraint renders current APIs", want: []string{"apiVersion: policy/v1\n"}},
+		{name: "lower bound is not the target version", constraint: ">=1.16.0-0", want: []string{"apiVersion: policy/v1\n"}},
+		{name: "caret lower bound is not the target version", constraint: "^1.8.0-0", want: []string{"apiVersion: policy/v1\n"}},
+		{name: "exclusive upper bound still renders", constraint: "< 1.22.0-0", want: []string{`version: "v1.21.0"`, `minor: "21"`}},
+		{name: "range uses a version inside it", constraint: ">=1.19.0-0 <1.21.0-0", want: []string{`version: "v1.20.0"`, "policy/v1beta1"}},
+		{name: "exact patch version", constraint: "1.24.3", want: []string{`version: "v1.24.3"`, `minor: "24"`}},
+		{name: "chart newer than the default", constraint: ">=1.99.0-0", want: []string{`version: "v1.99.0"`}},
+		{name: "requested version is used", constraint: ">=1.16.0-0", requested: "v1.27.4", want: []string{`version: "v1.27.4"`, `minor: "27"`}},
+		{name: "requested version with a vendor suffix", constraint: ">=1.16.0", requested: "v1.27.4-eks-123", want: []string{`version: "v1.27.4"`}},
+		{name: "requested version the chart rejects", constraint: "<1.25.0-0", requested: "v1.27.4", want: []string{`version: "v1.24.0"`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := DryRunHelmChart(chartWithKubeVersion(tt.constraint), tt.requested)
+			if err != nil {
+				t.Fatalf("DryRunHelmChart() error = %v", err)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(string(got), want) {
+					t.Errorf("manifest does not contain %q:\n%s", want, got)
+				}
+			}
+		})
+	}
+}
+
+func TestDryRunHelmChartNoUsableKubeVersion(t *testing.T) {
+	if _, err := DryRunHelmChart(chartWithKubeVersion(">=1.30.0 <1.30.0"), ""); err == nil {
+		t.Error("expected an error for a constraint no version satisfies")
+	}
+	if _, err := DryRunHelmChart(chartWithKubeVersion(""), "not-a-version"); err == nil {
+		t.Error("expected an error for an invalid requested version")
+	}
+}
+
+func TestKubeVersionOfClientGo(t *testing.T) {
+	for version, want := range map[string]string{
+		"v0.31.2":                            "v1.31.0",
+		"v0.31.2-fork.1":                     "v1.31.0",
+		"v0.0.0-20240101000000-abcdefabcdef": fallbackKubeVersion,
+		"v11.0.0+incompatible":               fallbackKubeVersion,
+		"":                                   fallbackKubeVersion,
+	} {
+		if got := kubeVersionOfClientGo(version); got != want {
+			t.Errorf("kubeVersionOfClientGo(%q) = %q, want %q", version, got, want)
+		}
 	}
 }
