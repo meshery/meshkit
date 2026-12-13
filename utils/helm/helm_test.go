@@ -202,6 +202,7 @@ func TestDryRunHelmChartKubeVersion(t *testing.T) {
 		{name: "named patch is newer than an allowed older minor", constraint: "<1.21.0 || 1.30.5", want: []string{`version: "v1.30.5"`, `minor: "30"`, "apiVersion: policy/v1\n"}},
 		{name: "named patch is found anywhere in the constraint", constraint: "1.30.5 || <1.21.0", want: []string{`version: "v1.30.5"`}},
 		{name: "range inside one minor", constraint: ">=1.24.3 <1.25.0", want: []string{`version: "v1.24.3"`}},
+		{name: "range inside one minor rejects its upper bound", constraint: ">=1.30.5 <1.31.0", want: []string{`version: "v1.30.5"`, `minor: "30"`}},
 		{name: "bounded range newer than the default", constraint: ">=1.99.0 <1.101.0", want: []string{`version: "v1.99.0"`}},
 		{name: "release is preferred over a newer prerelease", constraint: "<=1.33.0-0", want: []string{`version: "v1.32.0"`}},
 		{name: "named version newer than the request is not preferred", constraint: "<1.25.0 || 1.30.5", requested: "v1.28.0", want: []string{`version: "v1.24.0"`}},
