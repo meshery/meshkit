@@ -609,7 +609,7 @@ func TestGitWalkPathsMatchTheRouteTheCallerOptedInTo(t *testing.T) {
 	t.Run("clone-only callers keep the absolute clone path", func(t *testing.T) {
 		intercepted, directories, unreadable := walk(t, false)
 
-		underClone := os.TempDir() + string(os.PathSeparator)
+		underClone := filepath.Join(os.TempDir(), "meshkit-walker-")
 		if !filepath.IsAbs(intercepted.Path) {
 			t.Fatalf("expected an absolute path into the clone, got %q", intercepted.Path)
 		}
@@ -995,7 +995,7 @@ func TestGitCloneDirectoryIsNotReadableByOtherLocalUsers(t *testing.T) {
 	if clonePath == "" {
 		t.Fatal("expected the walk to intercept a directory inside the clone")
 	}
-	if !strings.HasPrefix(clonePath, os.TempDir()+string(os.PathSeparator)) {
+	if !strings.HasPrefix(clonePath, filepath.Join(os.TempDir(), "meshkit-walker-")) {
 		t.Fatalf("expected the clone to sit under the temporary directory, got %q", clonePath)
 	}
 	if !strings.HasPrefix(filepath.Base(clonePath), "meshkit-walker-") {
@@ -1066,7 +1066,7 @@ func TestGitCloneWalkReadsALinkedRootOnlyWhenItStaysInsideTheRepository(t *testi
 	// the copy is walked as usual.
 	baseDir := t.TempDir()
 
-	// The clone lands at <tmp>/<repo>/<nanos>, so this target sits two levels
+	// The clone lands at <tmp>/meshkit-walker-*, so this target sits one level
 	// above it - outside the copy, while still inside the temporary directory.
 	escapeName := fmt.Sprintf("meshkit-walker-escape-%d", time.Now().UnixNano())
 	escapePath := filepath.Join(os.TempDir(), escapeName)
@@ -1082,7 +1082,7 @@ func TestGitCloneWalkReadsALinkedRootOnlyWhenItStaysInsideTheRepository(t *testi
 		filepath.Join(baseDir, "owner", "sample"),
 		map[string]string{"inside/app.yaml": "kind: ConfigMap"},
 		map[string]string{
-			"escaping":     filepath.Join("..", "..", escapeName),
+			"escaping":     filepath.Join("..", escapeName),
 			"unresolvable": filepath.Join("missing", "target"),
 			"contained":    "inside",
 		},
@@ -1160,7 +1160,7 @@ func TestGitCloneWalkReadsAFileRootOnlyWhenItStaysInsideTheRepository(t *testing
 	// directory one, with no symlink involved.
 	baseDir := t.TempDir()
 
-	// The clone lands at <tmp>/<repo>/<nanos>, so this file sits two levels
+	// The clone lands at <tmp>/meshkit-walker-*, so this file sits one level
 	// above it - outside the copy, while still inside the temporary directory.
 	escapeName := fmt.Sprintf("meshkit-walker-file-escape-%d", time.Now().UnixNano())
 	escapePath := filepath.Join(os.TempDir(), escapeName)
@@ -1194,7 +1194,7 @@ func TestGitCloneWalkReadsAFileRootOnlyWhenItStaysInsideTheRepository(t *testing
 	}
 
 	t.Run("a file root traversing outside the copy is refused", func(t *testing.T) {
-		delivered, err := walk(t, filepath.Join("..", "..", escapeName, "secret.yaml"))
+		delivered, err := walk(t, filepath.Join("..", escapeName, "secret.yaml"))
 		if err == nil {
 			t.Fatal("expected a file root reaching outside the repository copy to fail")
 		}
@@ -1381,20 +1381,24 @@ func TestStandInCloneRefusesARecursiveSymlinkedRoot(t *testing.T) {
 
 func TestCloneWalkTempDirIsolationAndCleanup(t *testing.T) {
 	// Uses t.Setenv for TMPDIR/TEMP/TMP, so this test must not run in parallel.
-	isolatedTmp, err := os.MkdirTemp("", "meshkit-walker-test-*")
+	outerTmp, err := os.MkdirTemp("", "meshkit-walker-outer-*")
 	if err != nil {
-		t.Fatalf("failed to create isolated temp dir: %v", err)
+		t.Fatalf("failed to create outer temp dir: %v", err)
 	}
 	t.Cleanup(func() {
 		// On Windows, go-git writes read-only pack/object files that block os.RemoveAll.
-		_ = filepath.WalkDir(isolatedTmp, func(p string, d os.DirEntry, walkErr error) error {
+		_ = filepath.WalkDir(outerTmp, func(p string, d os.DirEntry, walkErr error) error {
 			if walkErr == nil && !d.IsDir() {
 				_ = os.Chmod(p, 0o600)
 			}
 			return nil
 		})
-		_ = os.RemoveAll(isolatedTmp)
+		_ = os.RemoveAll(outerTmp)
 	})
+	isolatedTmp := filepath.Join(outerTmp, "tmp")
+	if err := os.Mkdir(isolatedTmp, 0o700); err != nil {
+		t.Fatalf("failed to create isolated temp dir: %v", err)
+	}
 	t.Setenv("TMPDIR", isolatedTmp)
 	t.Setenv("TEMP", isolatedTmp)
 	t.Setenv("TMP", isolatedTmp)
@@ -1456,7 +1460,7 @@ func TestCloneWalkTempDirIsolationAndCleanup(t *testing.T) {
 		Walk(); err == nil {
 		t.Fatal("expected Walk() to fail for traversal repo name")
 	}
-	escaped := filepath.Join(filepath.Dir(isolatedTmp), "escaped-repo")
+	escaped := filepath.Join(outerTmp, "escaped-repo")
 	if _, err := os.Stat(escaped); !os.IsNotExist(err) {
 		t.Fatalf("expected traversal path %q not to be created, stat err=%v", escaped, err)
 	}
