@@ -81,9 +81,21 @@ func TestDryRunHelmChartHooks(t *testing.T) {
 	}
 }
 
+// Hooks come after the regular resources, whether they run before or after them
+// on install. Helm sorts hooks of the same kind by template path.
+func TestDryRunHelmChartHookOrder(t *testing.T) {
+	got := renderedNames(t,
+		configMapTemplate("a-post", "post-install"),
+		configMapTemplate("b-pre", "pre-install"),
+		configMapTemplate("plain", ""),
+	)
+	if want := []string{"plain", "a-post", "b-pre"}; !slices.Equal(got, want) {
+		t.Errorf("rendered resources = %v, want %v", got, want)
+	}
+}
+
 func TestDryRunHelmChartOnlyHooks(t *testing.T) {
 	got := renderedNames(t, configMapTemplate("first", "pre-install"), configMapTemplate("second", "post-install"))
-	slices.Sort(got)
 	if want := []string{"first", "second"}; !slices.Equal(got, want) {
 		t.Errorf("rendered resources = %v, want %v", got, want)
 	}
