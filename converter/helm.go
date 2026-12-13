@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/gofrs/uuid"
 	"github.com/meshery/meshkit/models/patterns"
@@ -108,7 +109,7 @@ func createHelmChartContent(manifestContent, chartName, chartVersion string) (st
 		return "", ErrCreateHelmChart(err, "writing Chart.yaml")
 	}
 
-	if err := os.WriteFile(filepath.Join(templatesDir, "manifest.yaml"), []byte(manifestContent), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(templatesDir, "manifest.yaml"), []byte(escapeHelmTemplate(manifestContent)), 0644); err != nil {
 		return "", ErrCreateHelmChart(err, "writing manifest.yaml")
 	}
 
@@ -132,3 +133,8 @@ func createHelmChartContent(manifestContent, chartName, chartVersion string) (st
 	return string(chartData), nil
 }
 
+// escapeHelmTemplate makes Helm print every "{{" in the manifest as plain text
+// instead of running it as a template. A "}}" on its own is already plain text.
+func escapeHelmTemplate(manifest string) string {
+	return strings.ReplaceAll(manifest, "{{", `{{ "{{" }}`)
+}

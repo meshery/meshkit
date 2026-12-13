@@ -1,0 +1,109 @@
+package converter_test
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/meshery/meshkit/converter"
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/chart/loader"
+	"sigs.k8s.io/yaml"
+)
+
+// Text that looks like a Helm template must come back unchanged when the
+// exported chart is rendered.
+func TestHelmConverter_KeepsTemplateLikeText(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+
+	testCases := []struct {
+		name string
+		text string
+	}{
+		{"plain text", "hello world"},
+		{"prometheus alert", `{{ $labels.device }} has {{ printf "%.2f" $value }}% left`},
+		{"argo workflow parameter", "{{inputs.parameters.message}}"},
+		{"values reference", "line {{ .Values.x }} end"},
+		{"release name", "{{ .Release.Name }}"},
+		{"template comment", "a {{/* note */}} b"},
+		{"trim markers", "a  {{- .x -}}  b"},
+		{"already escaped", `{{ "{{" }} x }}`},
+		{"more than two braces", "{{{ a }}} {{{{ b }}}} {{{{{ c"},
+		{"unclosed braces", "a {{ b"},
+		{"closing braces only", "a }} b"},
+		{"several lines", "one {{ .a }}\n  two {{ .b }}\n\n{{- end }}\n"},
+		{"quotes and backslashes", "'{{ .a }}' \"{{ .b }}\" \\{{ `c` }}\t"},
+		{"long line", strings.Repeat("some words {{ .x }} ", 30)},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			design, err := json.Marshal(map[string]any{
+				"name":    "demo",
+				"version": "0.0.1",
+				"components": []any{map[string]any{
+					"displayName": "cm",
+					"component":   map[string]any{"kind": "ConfigMap", "version": "v1"},
+					"configuration": map[string]any{
+						"metadata": map[string]any{"annotations": map[string]any{"note": tc.text}},
+						"data":     map[string]any{"text": tc.text, "key " + tc.text: "value"},
+					},
+				}},
+			})
+			if err != nil {
+				t.Fatalf("failed to build the design: %v", err)
+			}
+
+			got := renderExportedChart(t, string(design))
+
+			if got.Metadata.Annotations["note"] != tc.text {
+				t.Errorf("annotation = %q, want %q", got.Metadata.Annotations["note"], tc.text)
+			}
+			if got.Data["text"] != tc.text {
+				t.Errorf("value = %q, want %q", got.Data["text"], tc.text)
+			}
+			if got.Data["key "+tc.text] != "value" {
+				t.Errorf("key %q is missing, got %q", "key "+tc.text, got.Data)
+			}
+		})
+	}
+}
+
+type renderedConfigMap struct {
+	Metadata struct {
+		Annotations map[string]string `json:"annotations"`
+	} `json:"metadata"`
+	Data map[string]string `json:"data"`
+}
+
+// renderExportedChart exports the design as a Helm chart and renders it the way
+// `helm template` does.
+func renderExportedChart(t *testing.T, design string) renderedConfigMap {
+	t.Helper()
+
+	chartData, err := (&converter.HelmConverter{}).Convert(design)
+	if err != nil {
+		t.Fatalf("failed to export the design: %v", err)
+	}
+	chart, err := loader.LoadArchive(strings.NewReader(chartData))
+	if err != nil {
+		t.Fatalf("failed to load the exported chart: %v", err)
+	}
+
+	install := action.NewInstall(new(action.Configuration))
+	install.ReleaseName = "demo"
+	install.Namespace = "default"
+	install.DryRun = true
+	install.ClientOnly = true
+	release, err := install.Run(chart, nil)
+	if err != nil {
+		t.Fatalf("failed to render the exported chart: %v", err)
+	}
+
+	var rendered renderedConfigMap
+	if err := yaml.Unmarshal([]byte(release.Manifest), &rendered); err != nil {
+		t.Fatalf("rendered manifest is not valid YAML: %v", err)
+	}
+	return rendered
+}
