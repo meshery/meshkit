@@ -60,7 +60,9 @@ func DryRunHelmChart(chart *chart.Chart, kubernetesVersion string) ([]byte, erro
 		return nil, ErrDryRunHelmChart(err, chart.Name())
 	}
 
-	// Helm returns hooks separately from the rest of the manifest.
+	// Helm returns hooks separately from the rest of the manifest. They go last,
+	// as in `helm template`. Putting pre-install hooks first would move them ahead
+	// of the CRDs from crds/, which Helm installs before it runs any hook.
 	var manifests bytes.Buffer
 	fmt.Fprintln(&manifests, strings.TrimSpace(rel.Manifest))
 	for _, hook := range rel.Hooks {
