@@ -2,11 +2,14 @@ package helm
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
+	"strconv"
 	"strings"
 
 	"github.com/meshery/meshkit/utils"
@@ -26,7 +29,77 @@ func extractSemVer(versionConstraint string) string {
 	return ""
 }
 
-// DryRun a given helm chart to convert into k8s manifest
+// fallbackKubeVersion is used when the build carries no client-go version.
+const fallbackKubeVersion = "v1.34.0"
+
+// currentKubeVersion returns the Kubernetes release of the client-go version
+// this binary is built with. Helm's own library default is v1.20.0, for which
+// charts render APIs that current clusters have removed.
+func currentKubeVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return fallbackKubeVersion
+	}
+	for _, dep := range info.Deps {
+		if dep.Path != "k8s.io/client-go" {
+			continue
+		}
+		if dep.Replace != nil {
+			dep = dep.Replace
+		}
+		return kubeVersionOfClientGo(dep.Version)
+	}
+	return fallbackKubeVersion
+}
+
+// kubeVersionOfClientGo maps a client-go version to its Kubernetes release:
+// client-go v0.34.x is Kubernetes v1.34. A version that names no release, such
+// as a v0.0.0 pseudo-version or a local replacement, gives the fallback.
+func kubeVersionOfClientGo(version string) string {
+	parts := strings.Split(version, ".")
+	if len(parts) < 3 || parts[0] != "v0" || parts[1] == "0" {
+		return fallbackKubeVersion
+	}
+	return "v1." + parts[1] + ".0"
+}
+
+// selectKubeVersion returns the Kubernetes version to render a chart for. It is
+// requested, or the current release when requested is empty, if the chart's
+// kubeVersion constraint allows it. Otherwise it is the newest earlier minor
+// release the constraint allows, and failing that the version the constraint
+// names. A constraint's bound is not used while a newer version satisfies it.
+func selectKubeVersion(constraint, requested string) (*chartutil.KubeVersion, error) {
+	if requested == "" {
+		requested = currentKubeVersion()
+	}
+	preferred, err := chartutil.ParseKubeVersion(requested)
+	if err != nil {
+		return nil, err
+	}
+	if constraint == "" || chartutil.IsCompatibleRange(constraint, preferred.Version) {
+		return preferred, nil
+	}
+
+	minor, err := strconv.Atoi(preferred.Minor)
+	if err != nil {
+		return nil, err
+	}
+	for minor--; minor >= 0; minor-- {
+		version := fmt.Sprintf("v%s.%d.0", preferred.Major, minor)
+		if chartutil.IsCompatibleRange(constraint, version) {
+			return chartutil.ParseKubeVersion(version)
+		}
+	}
+	if version := extractSemVer(constraint); version != "" {
+		return chartutil.ParseKubeVersion(version)
+	}
+	// Nothing fits: let Helm report the incompatibility.
+	return preferred, nil
+}
+
+// DryRunHelmChart renders a chart into Kubernetes manifests without a cluster.
+// kubernetesVersion is the version to render for; leave it empty for the current
+// release. See selectKubeVersion for charts that do not support that version.
 func DryRunHelmChart(chart *chart.Chart, kubernetesVersion string) ([]byte, error) {
 	actconfig := new(action.Configuration)
 	act := action.NewInstall(actconfig)
@@ -36,20 +109,11 @@ func DryRunHelmChart(chart *chart.Chart, kubernetesVersion string) ([]byte, erro
 	act.IncludeCRDs = true
 	act.ClientOnly = true
 
-	kubeVersion := kubernetesVersion
-	if chart.Metadata.KubeVersion != "" {
-		extractedVersion := extractSemVer(chart.Metadata.KubeVersion)
-
-		if extractedVersion != "" {
-			kubeVersion = extractedVersion
-		}
+	kubeVersion, err := selectKubeVersion(chart.Metadata.KubeVersion, kubernetesVersion)
+	if err != nil {
+		return nil, ErrDryRunHelmChart(err, chart.Name())
 	}
-
-	if kubeVersion != "" {
-		act.KubeVersion = &chartutil.KubeVersion{
-			Version: kubeVersion,
-		}
-	}
+	act.KubeVersion = kubeVersion
 
 	rel, err := act.Run(chart, nil)
 	if err != nil {
