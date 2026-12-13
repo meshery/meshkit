@@ -107,9 +107,12 @@ func (g *Git) isAllowedFile(name string) bool {
 		return true // no filtering
 	}
 
-	ext := strings.ToLower(filepath.Ext(name))
+	// Match on the whole file name rather than filepath.Ext: an extension such
+	// as ".tar.gz" has two segments, and filepath.Ext would only ever compare
+	// its last one (".gz"), so a configured compound extension never matched.
+	name = strings.ToLower(name)
 	for _, allowed := range g.allowedExtensions {
-		if ext == allowed {
+		if strings.HasSuffix(name, allowed) {
 			return true
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/meshery/meshkit/generators/models"
@@ -57,7 +58,7 @@ func (gr GitRepo) GetContent() (models.Package, error) {
 		MaxDepth(gr.MaxDepth).
 		AllowedExtensions(gr.Extensions).
 		RegisterFileInterceptor(fileInterceptor(&manifest, workDir)).
-		RegisterDirInterceptor(dirInterceptor(&manifest))
+		RegisterDirInterceptor(dirInterceptor(&manifest, gr.Recursive))
 
 	effectiveRoot := root
 	if gr.Recursive {
@@ -119,13 +120,24 @@ func fileInterceptor(w io.Writer, workDir string) walker.FileInterceptor {
 	}
 }
 
-// When passing a directory to extract charts and the format introspector is provided as file/dir interceptor i.e. ConvertToK8sManifest ensure the Recurese is off. It is required othweise we will process the dir as well as process the file in that dir separately.
-// Add more calrifying commment and entry inside docs.
-func dirInterceptor(w io.Writer) walker.DirInterceptor {
+// dirInterceptor converts every directory it is handed into Kubernetes manifests.
+//
+// A Helm chart must be processed once, as a directory. When the walk is
+// recursive, the walker would otherwise descend into the chart a second time and
+// hand Chart.yaml, values.yaml and every file under templates/ to the file
+// interceptor: each of them re-loads the same chart and duplicates its output,
+// and Go template syntax is not valid YAML, so it aborts the walk. Reporting the
+// processed chart directory with filepath.SkipDir stops that descent. The flag is
+// false for a non-recursive walk, where the walker never visits the chart's
+// contents anyway and filepath.SkipDir would be a misuse of the error channel.
+func dirInterceptor(w io.Writer, skipProcessedCharts bool) walker.DirInterceptor {
 	return func(d walker.Directory) error {
 		err := helm.ConvertToK8sManifest(d.Path, "", w)
 		if err != nil {
 			return err
+		}
+		if skipProcessedCharts && helm.IsHelmChart(d.Path) {
+			return filepath.SkipDir
 		}
 		return nil
 	}

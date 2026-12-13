@@ -1,6 +1,8 @@
 package github
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +35,7 @@ func TestRecursiveWalkFunctional(t *testing.T) {
 	createFile(t, tempDir, "level1/level1.yaml", "content")
 	createFile(t, tempDir, "level1/level1.txt", "content")
 	createFile(t, tempDir, "level1/level2/level2.yaml", "content")
+	createFile(t, tempDir, "level1/pack-1.0.0.tar.gz", "content")
 
 	_, err = w.Add(".")
 	if err != nil {
@@ -68,21 +71,21 @@ func TestRecursiveWalkFunctional(t *testing.T) {
 			recursive:  true,
 			maxDepth:   0,
 			extensions: nil,
-			wantFiles:  []string{"root.yaml", "root.json", "level1.yaml", "level1.txt", "level2.yaml"},
+			wantFiles:  []string{"root.yaml", "root.json", "level1.yaml", "level1.txt", "level2.yaml", "pack-1.0.0.tar.gz"},
 		},
 		{
 			name:       "Recursive MaxDepth 1 (All types)",
 			recursive:  true,
 			maxDepth:   1,
 			extensions: nil,
-			wantFiles:  []string{"root.yaml", "root.json", "level1.yaml", "level1.txt"},
+			wantFiles:  []string{"root.yaml", "root.json", "level1.yaml", "level1.txt", "pack-1.0.0.tar.gz"},
 		},
 		{
 			name:       "Recursive MaxDepth 2 (All types)",
 			recursive:  true,
 			maxDepth:   2,
 			extensions: nil,
-			wantFiles:  []string{"root.yaml", "root.json", "level1.yaml", "level1.txt", "level2.yaml"},
+			wantFiles:  []string{"root.yaml", "root.json", "level1.yaml", "level1.txt", "level2.yaml", "pack-1.0.0.tar.gz"},
 		},
 		{
 			name:       "Recursive Filtered (.yaml only)",
@@ -104,6 +107,15 @@ func TestRecursiveWalkFunctional(t *testing.T) {
 			maxDepth:   1,
 			extensions: []string{".yaml"},
 			wantFiles:  []string{"root.yaml", "level1.yaml"},
+		},
+		{
+			// A compound extension has two segments. filepath.Ext only returns
+			// the last one, so this filter matched nothing before the fix.
+			name:       "Recursive Filtered (compound .tar.gz)",
+			recursive:  true,
+			maxDepth:   0,
+			extensions: []string{".tar.gz"},
+			wantFiles:  []string{"pack-1.0.0.tar.gz"},
 		},
 	}
 
@@ -142,6 +154,47 @@ func TestRecursiveWalkFunctional(t *testing.T) {
 			}
 
 			assertFilesEqual(t, collectedFiles, tt.wantFiles)
+		})
+	}
+}
+
+// A Helm chart is converted once, as a directory. In a recursive walk the
+// interceptor must then stop the walker from descending into that chart, or the
+// chart's own files are converted a second time and its template syntax aborts
+// the walk.
+func TestDirInterceptorSkipsProcessedHelmChartWhenRecursive(t *testing.T) {
+	chartDir := filepath.Join(t.TempDir(), "demo-chart")
+	createFile(t, chartDir, "Chart.yaml", "apiVersion: v2\nname: demo\nversion: 0.1.0\n")
+	createFile(t, chartDir, "values.yaml", "replicaCount: 1\n")
+	createFile(t, chartDir, "templates/configmap.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\n")
+
+	plainDir := filepath.Join(t.TempDir(), "manifests")
+	createFile(t, plainDir, "service.yaml", "apiVersion: v1\nkind: Service\n")
+
+	tests := []struct {
+		name      string
+		path      string
+		recursive bool
+		wantSkip  bool
+	}{
+		{"recursive walk skips a processed chart", chartDir, true, true},
+		{"non-recursive walk keeps the chart directory", chartDir, false, false},
+		{"recursive walk keeps a directory that is not a chart", plainDir, true, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			interceptor := dirInterceptor(io.Discard, tt.recursive)
+			err := interceptor(walker.Directory{Name: filepath.Base(tt.path), Path: tt.path})
+			if tt.wantSkip {
+				if !errors.Is(err, filepath.SkipDir) {
+					t.Fatalf("expected filepath.SkipDir, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("expected no skip, got %v", err)
+			}
 		})
 	}
 }
