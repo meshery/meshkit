@@ -38,10 +38,15 @@ func NewK8sManifestsFromPatternfile(patternFile *pattern.PatternFile) (string, e
 	return buf.String(), nil
 }
 
+// CreateK8sResourceStructure builds the Kubernetes resource for a component. Its
+// name is the component's display name. From the configured metadata it keeps the
+// labels, annotations, namespace, generateName and finalizers.
 func CreateK8sResourceStructure(comp *component.ComponentDefinition) map[string]interface{} {
 	annotations := map[string]interface{}{}
 	labels := map[string]interface{}{}
 	namespace := "default"
+	generateName := ""
+	var finalizers interface{}
 
 	_confMetadata, ok := comp.Configuration["metadata"]
 	if ok {
@@ -62,18 +67,33 @@ func CreateK8sResourceStructure(comp *component.ComponentDefinition) map[string]
 			if ok {
 				namespace, _ = utils.Cast[string](_ns)
 			}
+
+			generateName, _ = utils.Cast[string](confMetadata["generateName"])
+			finalizers = confMetadata["finalizers"]
 		}
+	}
+
+	// Fields that the cluster sets itself, like uid, are left out on purpose.
+	metadata := map[string]interface{}{
+		"name":        comp.DisplayName,
+		"annotations": annotations,
+		"labels":      labels,
+		"namespace":   namespace,
+	}
+	if generateName != "" {
+		metadata["generateName"] = generateName
+		if comp.DisplayName == "" {
+			delete(metadata, "name")
+		}
+	}
+	if finalizers != nil {
+		metadata["finalizers"] = finalizers
 	}
 
 	component := map[string]interface{}{
 		"apiVersion": comp.Component.Version,
 		"kind":       comp.Component.Kind,
-		"metadata": map[string]interface{}{
-			"name":        comp.DisplayName,
-			"annotations": annotations,
-			"labels":      labels,
-			"namespace":   namespace,
-		},
+		"metadata":   metadata,
 	}
 
 	for k, v := range comp.Configuration {
