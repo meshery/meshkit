@@ -87,4 +87,3 @@ func TestNewGenerator(t *testing.T) {
 		t.Errorf("expected Recursive=true by default, got %v", ghpm.Recursive)
 	}
 }
-

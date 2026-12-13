@@ -132,11 +132,12 @@ type githubBlobAPI struct {
 // candidate files. No blob is downloaded, so the result is cheap enough to
 // render an import picker from.
 //
-// The listing is always recursive, because a picker is asking what the
-// repository holds: with no Root configured that is the whole repository, and
-// a Root narrows which subtree is listed, never how deep. Walk keeps its own
-// historical meaning for Root - the named directory only, unless the caller
-// asked for "/**" - and is unaffected by this.
+// The listing is recursive, because a picker is asking what the repository
+// holds: with no Root configured that is the whole repository, and a Root
+// narrows which subtree is listed, never how deep. MaxDepth is the only depth
+// control, and it applies to the listing too. Walk keeps its own historical
+// meaning for Root - the named directory only, unless the caller asked for
+// "/**" - and is unaffected by this.
 //
 // A truncated listing is reported through InterestingFiles.Truncated rather
 // than as an error: the candidates returned are still usable, they are just
