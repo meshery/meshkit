@@ -38,7 +38,8 @@ func NewK8sManifestsFromPatternfile(patternFile *pattern.PatternFile) (string, e
 }
 
 // CreateK8sResourceStructure builds the Kubernetes resource for a component. Its
-// name is the component's display name. From the configured metadata it keeps the
+// name is the component's display name, and is left out only when that is empty
+// and a generateName is configured. From the configured metadata it keeps the
 // labels, annotations, namespace, generateName and finalizers.
 func CreateK8sResourceStructure(comp *component.ComponentDefinition) map[string]interface{} {
 	annotations := map[string]interface{}{}
