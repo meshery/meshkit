@@ -199,6 +199,12 @@ func TestDryRunHelmChartKubeVersion(t *testing.T) {
 		{name: "large allowed request wins", constraint: ">=1.25.0", requested: "v1.300.4", want: []string{`version: "v1.300.4"`}},
 		{name: "large rejected request reaches older releases", constraint: "<1.25.0", requested: "v1.300.0", want: []string{`version: "v1.24.0"`, `minor: "24"`}},
 		{name: "fallback search skips oversized minors", constraint: "<1.290.0", requested: "v1.300.0", want: []string{`version: "v1.255.0"`}},
+		{name: "named patch is newer than an allowed older minor", constraint: "<1.21.0 || 1.30.5", want: []string{`version: "v1.30.5"`, `minor: "30"`, "apiVersion: policy/v1\n"}},
+		{name: "named patch is found anywhere in the constraint", constraint: "1.30.5 || <1.21.0", want: []string{`version: "v1.30.5"`}},
+		{name: "range inside one minor", constraint: ">=1.24.3 <1.25.0", want: []string{`version: "v1.24.3"`}},
+		{name: "bounded range newer than the default", constraint: ">=1.99.0 <1.101.0", want: []string{`version: "v1.99.0"`}},
+		{name: "release is preferred over a newer prerelease", constraint: "<=1.33.0-0", want: []string{`version: "v1.32.0"`}},
+		{name: "named version newer than the request is not preferred", constraint: "<1.25.0 || 1.30.5", requested: "v1.28.0", want: []string{`version: "v1.24.0"`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
