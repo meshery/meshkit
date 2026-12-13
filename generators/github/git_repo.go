@@ -2,6 +2,7 @@ package github
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -116,9 +117,18 @@ func newManifestSink(w io.Writer) *manifestSink {
 }
 
 // collect runs convert against a private buffer and then appends whatever it
-// wrote to the shared writer in one piece. Output written before convert
-// fails is still appended, as it was when interceptors wrote to the shared
-// writer directly; convert's error is returned unchanged.
+// wrote to the shared writer in one piece.
+//
+// Output written before convert fails is still appended, as it was when
+// interceptors wrote to the shared writer directly. In non-recursive mode the
+// walker only logs an interceptor's error and the walk still succeeds, so this
+// is what keeps the valid manifests of a source that also holds a broken one:
+// an archive with one malformed YAML file still yields the CRDs from its other
+// files. The conversions write whole YAML documents, each set off by a "---"
+// separator, and the private buffer cannot fail a write, so what is appended
+// always ends on a document boundary.
+//
+// If both convert and the append fail, both errors are returned.
 func (s *manifestSink) collect(convert func(io.Writer) error) error {
 	var buf bytes.Buffer
 	err := convert(&buf)
@@ -126,8 +136,8 @@ func (s *manifestSink) collect(convert func(io.Writer) error) error {
 		s.mu.Lock()
 		_, werr := s.w.Write(buf.Bytes())
 		s.mu.Unlock()
-		if err == nil {
-			err = werr
+		if werr != nil {
+			err = errors.Join(err, werr)
 		}
 	}
 	return err

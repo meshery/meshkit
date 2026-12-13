@@ -1,7 +1,10 @@
 package github
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -81,8 +84,11 @@ func commitRepo(t *testing.T, path string, files map[string]string) {
 // A repository whose root holds several chart directories is walked with one
 // goroutine per directory. Every chart's manifest must reach the combined
 // manifest whole, so a component is generated for each chart's CRD
-// (meshery/meshkit#1285). Run with -race to also catch the unsynchronized
-// writes this used to make.
+// (meshery/meshkit#1285).
+//
+// The race itself is only caught under -race: without it, six small charts
+// can survive unsynchronized writes by luck. `make test`, which CI runs, uses
+// -race.
 func TestGitWalkOfSeveralChartDirectoriesKeepsEachManifestWhole(t *testing.T) {
 	kinds := []string{"Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"}
 	files := map[string]string{"README.md": "charts"}
@@ -94,6 +100,50 @@ func TestGitWalkOfSeveralChartDirectoriesKeepsEachManifestWhole(t *testing.T) {
 	base := t.TempDir()
 	commitRepo(t, filepath.Join(base, "owner", "charts"), files)
 
+	got, manifest := walkAndGenerateKinds(t, base)
+	if !slices.Equal(got, kinds) {
+		t.Errorf("generated components %v, want one for each chart %v\nmanifest:\n%s", got, kinds, manifest)
+	}
+}
+
+// A malformed YAML file in an archive fails that file's conversion, but in
+// non-recursive mode the walker only logs the error and the walk succeeds.
+// The CRDs the archive's other files hold must still be generated.
+func TestGitWalkKeepsTheValidManifestsOfAnArchiveWithABrokenFile(t *testing.T) {
+	var tgz bytes.Buffer
+	gz := gzip.NewWriter(&tgz)
+	tw := tar.NewWriter(gz)
+	for _, f := range []struct{ name, body string }{
+		{"a.yaml", chartWithCRD("alpha", "Alpha")["alpha/crds/crd.yaml"]},
+		{"b.yaml", "kind: [unclosed\n"},
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(tw, f.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	commitRepo(t, filepath.Join(base, "owner", "charts"), map[string]string{"bundle.tar.gz": tgz.String()})
+
+	got, manifest := walkAndGenerateKinds(t, base)
+	if want := []string{"Alpha"}; !slices.Equal(got, want) {
+		t.Errorf("generated components %v, want %v\nmanifest:\n%s", got, want, manifest)
+	}
+}
+
+// walkAndGenerateKinds walks owner/charts under base with the generator's
+// interceptors and returns the sorted kinds of the components generated from
+// the combined manifest, along with the manifest itself.
+func walkAndGenerateKinds(t *testing.T, base string) ([]string, string) {
+	t.Helper()
 	var manifest bytes.Buffer
 	sink := newManifestSink(&manifest)
 	err := walker.NewGit().
@@ -112,14 +162,12 @@ func TestGitWalkOfSeveralChartDirectoriesKeepsEachManifestWhole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateComponents: %v", err)
 	}
-	got := make([]string, 0, len(comps))
+	kinds := make([]string, 0, len(comps))
 	for _, comp := range comps {
-		got = append(got, comp.Component.Kind)
+		kinds = append(kinds, comp.Component.Kind)
 	}
-	slices.Sort(got)
-	if !slices.Equal(got, kinds) {
-		t.Errorf("generated components %v, want one for each chart %v\nmanifest:\n%s", got, kinds, manifest.String())
-	}
+	slices.Sort(kinds)
+	return kinds, manifest.String()
 }
 
 // Many interceptors appending at once must each land in the shared writer as
@@ -172,5 +220,33 @@ func TestManifestSinkKeepsPartialOutputAndReturnsTheError(t *testing.T) {
 	}
 	if out.String() != "partial" {
 		t.Errorf("shared writer holds %q, want %q", out.String(), "partial")
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (f failingWriter) Write([]byte) (int, error) { return 0, f.err }
+
+// When both the conversion and the append fail, both errors are returned;
+// when only the append fails, its error is returned.
+func TestManifestSinkReportsAFailedAppend(t *testing.T) {
+	writeErr := fmt.Errorf("disk full")
+	sink := newManifestSink(failingWriter{writeErr})
+
+	boom := fmt.Errorf("boom")
+	err := sink.collect(func(w io.Writer) error {
+		_, _ = io.WriteString(w, "partial")
+		return boom
+	})
+	if !errors.Is(err, boom) || !errors.Is(err, writeErr) {
+		t.Errorf("collect returned %v, want both %v and %v", err, boom, writeErr)
+	}
+
+	err = sink.collect(func(w io.Writer) error {
+		_, err := io.WriteString(w, "whole")
+		return err
+	})
+	if !errors.Is(err, writeErr) {
+		t.Errorf("collect returned %v, want %v", err, writeErr)
 	}
 }
