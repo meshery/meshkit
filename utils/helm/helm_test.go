@@ -46,6 +46,9 @@ func TestDryRunHelmChartKubeVersion(t *testing.T) {
 		{name: "requested version is used", constraint: ">=1.16.0-0", requested: "v1.27.4", want: []string{`version: "v1.27.4"`, `minor: "27"`}},
 		{name: "requested version with a vendor suffix", constraint: ">=1.16.0", requested: "v1.27.4-eks-123", want: []string{`version: "v1.27.4"`}},
 		{name: "requested version the chart rejects", constraint: "<1.25.0-0", requested: "v1.27.4", want: []string{`version: "v1.24.0"`}},
+		{name: "large allowed request wins", constraint: ">=1.25.0", requested: "v1.300.4", want: []string{`version: "v1.300.4"`}},
+		{name: "large rejected request reaches older releases", constraint: "<1.25.0", requested: "v1.300.0", want: []string{`version: "v1.24.0"`, `minor: "24"`}},
+		{name: "fallback search skips oversized minors", constraint: "<1.290.0", requested: "v1.300.0", want: []string{`version: "v1.255.0"`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
