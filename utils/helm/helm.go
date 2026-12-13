@@ -68,9 +68,9 @@ func kubeVersionOfClientGo(version string) string {
 
 // selectKubeVersion returns the Kubernetes version to render a chart for. It is
 // requested, or the current release when requested is empty, if the chart's
-// kubeVersion constraint allows it. Otherwise it is the newest earlier minor
-// release the constraint allows, and failing that the version the constraint
-// names, retaining its prerelease suffix when required by the constraint.
+// kubeVersion constraint allows it. Otherwise it searches earlier minors from
+// at most 255 down to zero, then tries the version named in the constraint,
+// retaining its prerelease suffix when required by the constraint.
 func selectKubeVersion(constraint, requested string) (*chartutil.KubeVersion, error) {
 	if requested == "" {
 		requested = currentKubeVersion()
@@ -87,7 +87,8 @@ func selectKubeVersion(constraint, requested string) (*chartutil.KubeVersion, er
 	if err != nil {
 		return nil, err
 	}
-	for minor--; minor >= 0; minor-- {
+	const maxFallbackMinor = 255
+	for minor = min(minor-1, maxFallbackMinor); minor >= 0; minor-- {
 		version := fmt.Sprintf("v%s.%d.0", preferred.Major, minor)
 		if chartutil.IsCompatibleRange(constraint, version) {
 			return chartutil.ParseKubeVersion(version)
