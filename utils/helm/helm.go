@@ -66,11 +66,7 @@ func kubeVersionOfClientGo(version string) string {
 	return "v1." + parts[1] + ".0"
 }
 
-// selectKubeVersion returns the Kubernetes version to render a chart for. It is
-// requested, or the current release when requested is empty, if the chart's
-// kubeVersion constraint allows it. Otherwise it searches earlier minors from
-// at most 255 down to zero, then tries the version named in the constraint,
-// retaining its prerelease suffix when required by the constraint.
+// selectKubeVersion implements the version preference described by DryRunHelmChart.
 func selectKubeVersion(constraint, requested string) (*chartutil.KubeVersion, error) {
 	if requested == "" {
 		requested = currentKubeVersion()
@@ -87,6 +83,7 @@ func selectKubeVersion(constraint, requested string) (*chartutil.KubeVersion, er
 	if err != nil {
 		return nil, err
 	}
+	// Bound the search even when a caller supplies an unusually large minor.
 	const maxFallbackMinor = 255
 	for minor = min(minor-1, maxFallbackMinor); minor >= 0; minor-- {
 		version := fmt.Sprintf("v%s.%d.0", preferred.Major, minor)
@@ -109,8 +106,16 @@ func selectKubeVersion(constraint, requested string) (*chartutil.KubeVersion, er
 }
 
 // DryRunHelmChart renders a chart into Kubernetes manifests without a cluster.
-// kubernetesVersion is the version to render for; leave it empty for the current
-// release. See selectKubeVersion for charts that do not support that version.
+// It prefers kubernetesVersion as normalized by Helm. An empty value selects
+// the Kubernetes minor release matching the build's client-go dependency,
+// or a fallback when the build provides no usable client-go version.
+//
+// If the chart's kubeVersion constraint rejects that version, DryRunHelmChart
+// tries earlier minors of the same major at patch zero, newest first, starting
+// no higher than minor 255. It then tries a full version at the end of the
+// constraint, preserving any required prerelease suffix. If no version fits,
+// Helm reports the incompatibility.
+//
 // It appends only hooks whose events include pre-install or post-install,
 // preserving their annotations and the order Helm returns them in.
 func DryRunHelmChart(chart *chart.Chart, kubernetesVersion string) ([]byte, error) {
