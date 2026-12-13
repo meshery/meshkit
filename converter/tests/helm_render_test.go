@@ -33,6 +33,7 @@ func TestHelmConverter_KeepsTemplateLikeText(t *testing.T) {
 		{"unclosed braces", "a {{ b"},
 		{"closing braces only", "a }} b"},
 		{"several lines", "one {{ .a }}\n  two {{ .b }}\n\n{{- end }}\n"},
+		{"CRLF lines", "one {{ .a }}\r\n  two {{ .b }}\r\n"},
 		{"quotes and backslashes", "'{{ .a }}' \"{{ .b }}\" \\{{ `c` }}\t"},
 		{"long line", strings.Repeat("some words {{ .x }} ", 30)},
 	}
@@ -55,7 +56,11 @@ func TestHelmConverter_KeepsTemplateLikeText(t *testing.T) {
 				t.Fatalf("failed to build the design: %v", err)
 			}
 
-			got := renderExportedChart(t, string(design))
+			rendered := renderExportedChart(t, string(design))
+			if len(rendered) != 1 {
+				t.Fatalf("got %d documents, want 1", len(rendered))
+			}
+			got := rendered[0]
 
 			if got.Metadata.Annotations["note"] != tc.text {
 				t.Errorf("annotation = %q, want %q", got.Metadata.Annotations["note"], tc.text)
@@ -70,16 +75,61 @@ func TestHelmConverter_KeepsTemplateLikeText(t *testing.T) {
 	}
 }
 
+// With more than one component the manifest holds several documents, and the
+// separators between them must survive too.
+func TestHelmConverter_KeepsTemplateLikeTextInEveryDocument(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+
+	want := map[string]string{
+		"first":  "{{ $labels.device }} is full",
+		"second": "{{ .Values.x }}\n---\n{{- end }}",
+	}
+
+	var components []any
+	for _, name := range []string{"first", "second"} {
+		components = append(components, map[string]any{
+			"displayName":   name,
+			"component":     map[string]any{"kind": "ConfigMap", "version": "v1"},
+			"configuration": map[string]any{"data": map[string]any{"text": want[name]}},
+		})
+	}
+	design, err := json.Marshal(map[string]any{
+		"name":       "demo",
+		"version":    "0.0.1",
+		"components": components,
+	})
+	if err != nil {
+		t.Fatalf("failed to build the design: %v", err)
+	}
+
+	rendered := renderExportedChart(t, string(design))
+	if len(rendered) != len(want) {
+		t.Fatalf("got %d documents, want %d", len(rendered), len(want))
+	}
+
+	got := map[string]string{}
+	for _, configMap := range rendered {
+		got[configMap.Metadata.Name] = configMap.Data["text"]
+	}
+	for name, text := range want {
+		if got[name] != text {
+			t.Errorf("%s = %q, want %q", name, got[name], text)
+		}
+	}
+}
+
 type renderedConfigMap struct {
 	Metadata struct {
+		Name        string            `json:"name"`
 		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
 	Data map[string]string `json:"data"`
 }
 
 // renderExportedChart exports the design as a Helm chart and renders it the way
-// `helm template` does.
-func renderExportedChart(t *testing.T, design string) renderedConfigMap {
+// `helm template` does. It returns one ConfigMap per document.
+func renderExportedChart(t *testing.T, design string) []renderedConfigMap {
 	t.Helper()
 
 	chartData, err := (&converter.HelmConverter{}).Convert(design)
@@ -101,9 +151,13 @@ func renderExportedChart(t *testing.T, design string) renderedConfigMap {
 		t.Fatalf("failed to render the exported chart: %v", err)
 	}
 
-	var rendered renderedConfigMap
-	if err := yaml.Unmarshal([]byte(release.Manifest), &rendered); err != nil {
-		t.Fatalf("rendered manifest is not valid YAML: %v", err)
+	var rendered []renderedConfigMap
+	for _, document := range strings.Split(release.Manifest, "\n---\n") {
+		var configMap renderedConfigMap
+		if err := yaml.Unmarshal([]byte(document), &configMap); err != nil {
+			t.Fatalf("rendered manifest is not valid YAML: %v", err)
+		}
+		rendered = append(rendered, configMap)
 	}
 	return rendered
 }
