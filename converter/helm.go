@@ -135,6 +135,9 @@ func createHelmChartContent(manifestContent, chartName, chartVersion string) (st
 
 // escapeHelmTemplate makes Helm print every "{{" in the manifest as plain text
 // instead of running it as a template. A "}}" on its own is already plain text.
+//
+// This also covers templates someone put in a design on purpose, such as
+// "{{ .Values.x }}". The exported chart has no values to fill them in with.
 func escapeHelmTemplate(manifest string) string {
 	return strings.ReplaceAll(manifest, "{{", `{{ "{{" }}`)
 }
