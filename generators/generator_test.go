@@ -43,7 +43,20 @@ func TestNewGeneratorWithOptions(t *testing.T) {
 			},
 			wantRec:   false,
 			wantDepth: 0,
-			wantExt:   nil,
+			wantExt:   []string{".yaml", ".yml", ".json"},
+		},
+		{
+			name:        "Github Explicit Empty Extensions",
+			registrant:  "github",
+			url:         "https://github.com/owner/repo",
+			packageName: "test",
+			opts: GeneratorOptions{
+				Recursive:  true,
+				Extensions: []string{},
+			},
+			wantRec:   true,
+			wantDepth: 0,
+			wantExt:   []string{},
 		},
 	}
 
@@ -85,5 +98,10 @@ func TestNewGenerator(t *testing.T) {
 
 	if !ghpm.Recursive {
 		t.Errorf("expected Recursive=true by default, got %v", ghpm.Recursive)
+	}
+
+	wantExt := []string{".yaml", ".yml", ".json"}
+	if !reflect.DeepEqual(ghpm.Extensions, wantExt) {
+		t.Errorf("expected Extensions=%v by default, got %v", wantExt, ghpm.Extensions)
 	}
 }

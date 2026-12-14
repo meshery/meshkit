@@ -20,6 +20,10 @@ type GeneratorOptions struct {
 	Extensions []string
 }
 
+// manifestExtensions are what a github source is walked for when the caller
+// names no extensions of its own: files a K8s or Helm conversion can read.
+var manifestExtensions = []string{".yaml", ".yml", ".json"}
+
 func NewGenerator(registrant, url, packageName string) (models.PackageManager, error) {
 	return NewGeneratorWithOptions(registrant, url, packageName, GeneratorOptions{Recursive: true})
 }
@@ -33,12 +37,16 @@ func NewGeneratorWithOptions(registrant, url, packageName string, opts Generator
 			SourceURL:   url,
 		}, nil
 	case gitHub:
+		extensions := opts.Extensions
+		if extensions == nil {
+			extensions = manifestExtensions
+		}
 		return github.GitHubPackageManager{
 			PackageName: packageName,
 			SourceURL:   url,
 			Recursive:   opts.Recursive,
 			MaxDepth:    opts.MaxDepth,
-			Extensions:  opts.Extensions,
+			Extensions:  extensions,
 		}, nil
 	}
 	return nil, ErrUnsupportedRegistrant(fmt.Errorf("generator not implemented for the registrant %s", registrant))

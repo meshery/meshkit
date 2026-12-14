@@ -294,3 +294,29 @@ in hand.
   the temporary clone directory is created `0700` before go-git checks anything out, so a private
   repository's working copy is never readable by other local users; that holds for every clone,
   token or not.
+
+## Model generators built on the walker
+
+`generators/github` drives this walker to turn a `git://github.com/<owner>/<repo>/<branch>/<root>`
+SourceURL into an imported model. Its traversal is part of the generator contract:
+
+- **`generators.NewGenerator` walks recursively.** Every `github` source it builds requests a
+  recursive walk, so the SourceURL imports everything below `<root>` rather than only the files
+  directly in it. Before this contract, `<root>` was walked one level deep.
+- **`generators.NewGeneratorWithOptions` exposes the walker's controls** through
+  `GeneratorOptions`:
+  - `Recursive` - walk the whole subtree below the source root. `NewGenerator` sets it to `true`;
+    with it off the root is still walked one level deep.
+  - `MaxDepth` - how many directory levels below the root a recursive walk enters; `0`, the
+    default, means no limit.
+  - `Extensions` - the suffixes a file must end with to be read, matched as `AllowedExtensions`
+    matches them above. Left `nil`, the generator walks the manifest extensions `.yaml`, `.yml`
+    and `.json`, so a `README.md`, a `.txt` note or a shell script never reaches
+    `helm.ConvertToK8sManifest`. A caller-supplied list - including an explicitly empty one, which
+    keeps every file - takes precedence over that default.
+
+A file the file interceptor rejects while walking below the root, such as a `.yaml` that is not a
+mapping, is logged and skipped rather than ending the import: the walk carries on with the files
+after it. A root naming one exact file still fails if that file cannot be converted, since it is
+the only thing the caller asked for. A file the walker cannot read still fails the walk, so an
+unreadable clone is never reported as a successful partial import.

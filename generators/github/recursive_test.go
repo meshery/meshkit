@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -155,6 +156,76 @@ func TestRecursiveWalkFunctional(t *testing.T) {
 
 			assertFilesEqual(t, collectedFiles, tt.wantFiles)
 		})
+	}
+}
+
+// A stray non-manifest file, or a manifest that cannot be parsed, must not fail
+// the whole recursive import: the interceptor's rejection is logged and the
+// valid manifests still come through.
+func TestRecursiveImportContinuesPastRejectedFiles(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "test-recursive-import")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	r, err := git.PlainInit(tempDir, false)
+	if err != nil {
+		t.Fatalf("Failed to init git repo: %v", err)
+	}
+	w, err := r.Worktree()
+	if err != nil {
+		t.Fatalf("Failed to get worktree: %v", err)
+	}
+
+	createFile(t, tempDir, "manifests/service.yaml", "apiVersion: v1\nkind: Service\nmetadata:\n  name: demo\n")
+	createFile(t, tempDir, "manifests/broken.yaml", "this is not a mapping\n")
+	createFile(t, tempDir, "README.md", "# Demo\n\nnot a manifest\n")
+	createFile(t, tempDir, "notes.txt", "notes\n")
+	createFile(t, tempDir, "install.sh", "#!/bin/sh\necho hi\n")
+
+	_, err = w.Add(".")
+	if err != nil {
+		t.Fatalf("Failed to add files: %v", err)
+	}
+	_, err = w.Commit("Initial commit", &git.CommitOptions{
+		Author: &object.Signature{
+			Name:  "Test",
+			Email: "test@example.com",
+			When:  time.Now(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Failed to commit: %v", err)
+	}
+
+	workDir, err := os.MkdirTemp("", "test-recursive-unpack")
+	if err != nil {
+		t.Fatalf("Failed to create work dir: %v", err)
+	}
+	defer os.RemoveAll(workDir)
+
+	repoPath := filepath.ToSlash(tempDir)
+	if !strings.HasPrefix(repoPath, "/") {
+		repoPath = "/" + repoPath
+	}
+
+	var manifest bytes.Buffer
+	walkerInst := walker.NewGit().
+		Owner("").
+		Repo("").
+		BaseURL("file://" + repoPath).
+		Branch("master").
+		Root("/**").
+		AllowedExtensions([]string{".yaml", ".yml", ".json"}).
+		RegisterFileInterceptor(fileInterceptor(&manifest, workDir)).
+		RegisterDirInterceptor(dirInterceptor(&manifest, true))
+
+	if err := walkerInst.Walk(); err != nil {
+		t.Fatalf("Recursive import failed on files the interceptor rejected: %v", err)
+	}
+	if !strings.Contains(manifest.String(), "kind: Service") {
+		t.Errorf("manifest is missing the valid Service:\n%s", manifest.String())
 	}
 }
 

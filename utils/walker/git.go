@@ -484,7 +484,13 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 			if g.skipOnClone(clonePath, path, f, standingInForTrees) {
 				return nil
 			}
-			return g.readFile(f, clonePath, path)
+			readErr := g.readFile(f, clonePath, path)
+			var rejected errFileIntercepted
+			if errors.As(readErr, &rejected) {
+				fmt.Println(readErr.Error())
+				return nil
+			}
+			return readErr
 		})
 		if err != nil {
 			return ErrCloningRepo(err)
@@ -641,6 +647,22 @@ func (g *Git) readFile(f fs.FileInfo, clonePath, filePath string) error {
 	})
 	if err != nil {
 		fmt.Println("Could not intercept the file ", f.Name())
+		return errFileIntercepted{err}
 	}
-	return err
+	return nil
+}
+
+// errFileIntercepted marks a file interceptor's rejection of one file. It
+// belongs to that file rather than to the walk, so the recursive walk logs it
+// and carries on, while a file it could not read still fails the walk.
+type errFileIntercepted struct {
+	err error
+}
+
+func (e errFileIntercepted) Error() string {
+	return e.err.Error()
+}
+
+func (e errFileIntercepted) Unwrap() error {
+	return e.err
 }
