@@ -4,7 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	meshkiterrors "github.com/meshery/meshkit/errors"
@@ -224,6 +226,7 @@ func TestCSVCloseAndDescriptorRelease(t *testing.T) {
 		default:
 			t.Fatal("expected Close() to cancel parser context")
 		}
+		assertDescriptorClosed(t, parser)
 
 		rows := make(chan mappedRow, 100)
 		errs := make(chan error, 1)
@@ -237,9 +240,7 @@ func TestCSVCloseAndDescriptorRelease(t *testing.T) {
 		if !strings.Contains(err.Error(), os.ErrClosed.Error()) {
 			t.Fatalf("expected error to wrap closed-file error %q, got %v", os.ErrClosed.Error(), err)
 		}
-		if err := os.Remove(path); err != nil {
-			t.Fatalf("expected file descriptor to be released before remove, got %v", err)
-		}
+		removeClosedCSVFixture(t, path)
 	})
 
 	t.Run("nil receiver Close is a no-op", func(t *testing.T) {
@@ -287,19 +288,39 @@ func TestCSVCloseAndDescriptorRelease(t *testing.T) {
 				if !tc.wantErr && err != nil {
 					t.Fatalf("Parse() returned unexpected error: %v", err)
 				}
-				f, ok := parser.file.(*os.File)
-				if !ok {
-					t.Fatalf("expected *os.File backing parser, got %T", parser.file)
-				}
-				var buf [1]byte
-				if _, readErr := f.Read(buf[:]); !errors.Is(readErr, os.ErrClosed) {
-					t.Fatalf("expected Read() after Parse() to return %v, got %v", os.ErrClosed, readErr)
-				}
-				// Also remove the file so Windows catches any lingering handle lock.
-				if err := os.Remove(path); err != nil {
-					t.Fatalf("expected Parse() to close file descriptor so remove succeeds, got %v", err)
-				}
+				assertDescriptorClosed(t, parser)
+				removeClosedCSVFixture(t, path)
 			})
 		}
 	})
+}
+
+func assertDescriptorClosed[E any](t *testing.T, parser *CSV[E]) {
+	t.Helper()
+
+	f, ok := parser.file.(*os.File)
+	if !ok {
+		t.Fatalf("expected *os.File backing parser, got %T", parser.file)
+	}
+	if _, statErr := f.Stat(); !errors.Is(statErr, os.ErrClosed) {
+		// On Windows, os.File.Stat calls GetFileType on the invalidated handle and returns
+		// ERROR_INVALID_HANDLE (errno 6) rather than os.ErrClosed.
+		if runtime.GOOS != "windows" || !errors.Is(statErr, syscall.Errno(6)) {
+			t.Fatalf("expected Stat() on closed descriptor to return %v, got %v", os.ErrClosed, statErr)
+		}
+	}
+	var buf [1]byte
+	if _, readErr := f.Read(buf[:]); !errors.Is(readErr, os.ErrClosed) {
+		t.Fatalf("expected Read() on closed descriptor to return %v, got %v", os.ErrClosed, readErr)
+	}
+}
+
+func removeClosedCSVFixture(t *testing.T, path string) {
+	t.Helper()
+
+	// Unix os.Remove unlinks the directory entry and succeeds even on open files,
+	// so Stat/Read prove closure cross-platform while os.Remove catches handle leaks on Windows.
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("expected file descriptor to be closed so remove succeeds, got %v", err)
+	}
 }
