@@ -100,8 +100,8 @@ Two changes do reach callers that never opt in, and both are deliberate:
 a Trees walk of the same repository. There the clone route runs the same classifier the ranking
 uses, so `.md`, `.txt`, `.sh` and extensionless files never reach the interceptor, it skips a file
 over `MaxFileSize` instead of failing the walk, and it skips symlinks outright as the API route
-does, which never offers one - every symlink except one the caller named as `Root`, which is
-answered rather than skipped away, under **`Root`** below. What the caller gets is the same
+does, which never offers one - a symlink named as `Root` is refused instead, as described under
+**`Root`** below. What the caller gets is the same
 filtered, size-bounded **set** - not the same order: the clone delivers in
 `filepath.WalkDir`/`os.ReadDir` lexical order, never in score order, so an interceptor must not
 assume `Chart.yaml` arrives before `values.yaml`.
@@ -122,8 +122,9 @@ alone, so a file that will not be read is never opened.
 
 A symlink that points at a directory is not followed. In a recursive walk the link is reported,
 skipped, and the walk continues, so a committed directory link below the root cannot fail the
-import; a link that points at a regular file is still read on the terms above. Only the `Root`
-itself is refused outright when it is a symlink, because the caller named it.
+import; a link that points at a regular file is still read on the terms above. The `Root` itself
+is exempt from the directory-symlink skip. On a truncated-tree stand-in clone a symlinked root is
+refused, because the Trees route cannot answer it.
 
 **A `Root` that names nothing of the repository fails on either route**, rather than importing no
 files and calling that a success:
