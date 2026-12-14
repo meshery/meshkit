@@ -261,6 +261,15 @@ in hand.
   through `resolve-ref`, `list-tree`, `rank`, `fetch-blob` and `clone`, one update at a time.
   `Github.RegisterProgressHook` reports `list-tree` alone, once per node it lists and from the
   goroutine walking that node, so a hook given to `Github` must be safe for concurrent use.
+- **Concurrent interceptors.** A non-recursive clone walk calls the directory interceptor from
+  one goroutine per directory under `Root`, while the file interceptor runs on the walk's own
+  goroutine, so interceptors may run at the same time. Anything they share - a writer, a map, a
+  counter - must be synchronized. `generators/github` has each interceptor convert into a buffer
+  of its own and append it to the combined manifest whole, under a lock, so the manifests of
+  different chart directories never interleave (meshery/meshkit#1285). In this mode an error
+  an interceptor returns is only printed and the walk still succeeds, so `generators/github` also
+  appends what a conversion wrote before it failed: an archive with one malformed YAML file still
+  contributes the CRDs from its other files.
 - **Paths.** Under `UseGithubAPI()` every **file** path handed to an interceptor is
   repository-relative - on the API route and on the clone it falls back to - so one import handles
   one kind of path. A `File.Path` **must not be opened from the filesystem**: on the API route
