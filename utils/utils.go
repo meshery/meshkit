@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -233,10 +234,31 @@ func ReadLocalFile(location string) (string, error) {
 	return string(data), nil
 }
 
+// releaseTagLookupTimeout bounds a lookup whose context carries no deadline.
+const releaseTagLookupTimeout = 30 * time.Second
+
 // Gets the latest stable release tags from github for a given org name and repo name(in that org) in sorted order
 func GetLatestReleaseTagsSorted(org string, repo string) ([]string, error) {
-	url := "https://github.com/" + org + "/" + repo + "/releases"
-	resp, err := http.Get(url)
+	return GetLatestReleaseTagsSortedContext(context.Background(), org, repo)
+}
+
+// GetLatestReleaseTagsSortedContext is GetLatestReleaseTagsSorted bound to ctx.
+// A ctx without a deadline gets a 30 second limit.
+func GetLatestReleaseTagsSortedContext(ctx context.Context, org string, repo string) ([]string, error) {
+	return getReleaseTagsSorted(ctx, "https://github.com/"+org+"/"+repo+"/releases")
+}
+
+func getReleaseTagsSorted(ctx context.Context, url string) ([]string, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, releaseTagLookupTimeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, ErrGettingLatestReleaseTag(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, ErrGettingLatestReleaseTag(err)
 	}
