@@ -493,6 +493,13 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 	}
 
 	// If recurse mode is off, we only walk the root directory passed with g.root
+	return g.walkRootOnly(clonePath, standingInForTrees, &wg)
+}
+
+// walkRootOnly reads the immediate entries of the configured root: a directory
+// goes to the interceptor in the background, and every allowed file is read.
+// It is the non-recursive half of clonewalkContext.
+func (g *Git) walkRootOnly(clonePath string, standingInForTrees bool, wg *sync.WaitGroup) error {
 	entries, err := os.ReadDir(filepath.Join(clonePath, g.root))
 	if err != nil {
 		return err

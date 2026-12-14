@@ -66,9 +66,7 @@ func (gr GitRepo) GetContent() (models.Package, error) {
 			effectiveRoot += "/**"
 		}
 	} else {
-		if strings.HasSuffix(effectiveRoot, "/**") {
-			effectiveRoot = strings.TrimSuffix(effectiveRoot, "/**")
-		}
+		effectiveRoot = strings.TrimSuffix(effectiveRoot, "/**")
 	}
 	gw = gw.Root(effectiveRoot)
 
