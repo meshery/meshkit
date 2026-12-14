@@ -325,8 +325,8 @@ A file the file interceptor rejects while walking below the root, such as a `.ya
 mapping, is logged and skipped rather than ending the import: the walk carries on with the files
 after it. The same rule holds one level up: a directory the directory interceptor cannot convert -
 a broken Helm chart sitting next to a valid one, say - is logged and its subtree skipped, so the
-valid charts and manifests are still imported. A root naming one exact file still fails if that
-file cannot be converted, since it is the only thing the caller asked for. A file the walker
-cannot read still fails the walk, so an unreadable clone is never reported as a successful partial
-import; an oversized file in a recursive walk is the exception, skipped and logged the way the
-root-only walk already skips it.
+valid charts and manifests are still imported. The same holds for a file that cannot be read -
+unreadable, oversized, or rejected by the interceptor: it is logged and skipped, so one bad entry
+never fails an import that has valid manifests beside it. The configured root is the exception: a
+root naming one exact file still fails if that file cannot be converted or read, since it is the
+only thing the caller asked for.

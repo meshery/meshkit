@@ -1,3 +1,0 @@
-{
-	"summary": "Make recursive walk error handling consistent with walkRootOnly: log and continue for errFileIntercepted and ErrInvalidSizeFileCode errors, matching non-recursive mode behavior"
-}

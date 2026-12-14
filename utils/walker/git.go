@@ -16,8 +16,6 @@ import (
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
-
-	meshkiterrors "github.com/meshery/meshkit/errors"
 )
 
 // Git represents the Git Walker
@@ -506,12 +504,14 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 				return nil
 			}
 			readErr := g.readFile(f, clonePath, path)
-			var rejected errFileIntercepted
-			if errors.As(readErr, &rejected) || meshkiterrors.GetCode(readErr) == ErrInvalidSizeFileCode {
-				fmt.Println(readErr.Error())
+			if readErr == nil {
 				return nil
 			}
-			return readErr
+			if path == rootPath {
+				return readErr
+			}
+			fmt.Println(readErr.Error())
+			return nil
 		})
 		if err != nil {
 			return ErrCloningRepo(err)
@@ -685,22 +685,7 @@ func (g *Git) readFile(f fs.FileInfo, clonePath, filePath string) error {
 	})
 	if err != nil {
 		fmt.Println("Could not intercept the file ", f.Name())
-		return errFileIntercepted{err}
+		return err
 	}
 	return nil
-}
-
-// errFileIntercepted marks a file interceptor's rejection of one file. It
-// belongs to that file rather than to the walk, so the recursive walk logs it
-// and carries on, while a file it could not read still fails the walk.
-type errFileIntercepted struct {
-	err error
-}
-
-func (e errFileIntercepted) Error() string {
-	return e.err.Error()
-}
-
-func (e errFileIntercepted) Unwrap() error {
-	return e.err
 }
