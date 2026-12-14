@@ -1218,6 +1218,43 @@ func createCommittedRepoWithLinks(t *testing.T, repoPath string, files map[strin
 	}
 }
 
+func TestRecursiveCloneSkipsADirectorySymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("committed symlinks are not checked out as links on Windows")
+	}
+
+	// WalkDir reports a symlink as a non-directory whatever it points at, so
+	// a committed link to a directory reaches the file side of the recursive
+	// walk. Reading it would open the target directory and fail the whole
+	// import, losing the valid manifest beside it.
+	baseDir := t.TempDir()
+	repoPath := filepath.Join(baseDir, "owner", "nestedlink")
+	createCommittedRepoWithLinks(t, repoPath, map[string]string{
+		"definitions/service.yaml": "kind: Service",
+		"shared/shared.yaml":       "kind: ConfigMap",
+	}, map[string]string{
+		"definitions/charts/latest": "../../shared",
+	})
+
+	delivered := []string{}
+	err := clonewalkContext(context.Background(), NewGit().
+		BaseURL(fileBaseURL(baseDir)).
+		Owner("owner").
+		Repo("nestedlink").
+		Root("definitions/**").
+		RegisterFileInterceptor(func(file File) error {
+			delivered = append(delivered, filepath.Base(file.Path))
+			return nil
+		}), false)
+	if err != nil {
+		t.Fatalf("expected the walk to skip a directory symlink and carry on, got error: %v", err)
+	}
+	want := []string{"service.yaml"}
+	if !reflect.DeepEqual(delivered, want) {
+		t.Errorf("expected the walk to deliver only %v, got %v", want, delivered)
+	}
+}
+
 func TestGitCloneWalkReadsALinkedRootOnlyWhenItStaysInsideTheRepository(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("committed symlinks are not checked out as links on Windows")

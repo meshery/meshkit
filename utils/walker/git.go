@@ -483,6 +483,15 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 				}
 				return nil
 			}
+			// WalkDir reports a symlink as a non-directory whatever its target
+			// is, so a link to a directory arrives here as a file. Reading it
+			// opens the target directory and fails the whole walk, which the
+			// root-only walk has never done: a link to a directory is skipped,
+			// and a link to a file is still read.
+			if isSymlinkToDirectory(path) {
+				fmt.Println("symlinked directory skipped:", path)
+				return nil
+			}
 			if !g.isAllowedFile(d.Name()) {
 				return nil
 			}
@@ -561,6 +570,23 @@ func (g *Git) walkRootOnly(clonePath string, standingInForTrees bool, wg *sync.W
 	}
 
 	return nil
+}
+
+// isSymlinkToDirectory reports whether path is a symlink whose target is a
+// directory. WalkDir does not descend a link and reports it as a file, so a
+// walk that reads every file would try to read the target directory itself.
+// A path that cannot be inspected is not this case: the ordinary read decides
+// what to do with it.
+func isSymlinkToDirectory(path string) bool {
+	linkInfo, err := os.Lstat(path)
+	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	target, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return target.IsDir()
 }
 
 // skipOnClone decides whether a file found in the clone is read at all.

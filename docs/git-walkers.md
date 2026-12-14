@@ -120,6 +120,11 @@ link whose target lands outside that copy, or that cannot be resolved at all, is
 silently; the walk continues and nothing else changes. Targets are resolved with `lstat`/`readlink`
 alone, so a file that will not be read is never opened.
 
+A symlink that points at a directory is not followed. In a recursive walk the link is reported,
+skipped, and the walk continues, so a committed directory link below the root cannot fail the
+import; a link that points at a regular file is still read on the terms above. Only the `Root`
+itself is refused outright when it is a symlink, because the caller named it.
+
 **A `Root` that names nothing of the repository fails on either route**, rather than importing no
 files and calling that a success:
 
