@@ -7,7 +7,8 @@ import (
 	"github.com/meshery/meshkit/utils"
 	component "github.com/meshery/schemas/models/v1beta2/component"
 	pattern "github.com/meshery/schemas/models/v1beta3/design"
-	"gopkg.in/yaml.v3"
+	// gopkg.in/yaml.v3 drops a line break at the start of a text.
+	"go.yaml.in/yaml/v3"
 )
 
 type K8sConverter struct{}

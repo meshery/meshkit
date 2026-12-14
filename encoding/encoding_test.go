@@ -1,8 +1,10 @@
 package encoding
 
 import (
+	"encoding/json"
 	"testing"
 
+	"github.com/meshery/meshkit/errors"
 	"gopkg.in/yaml.v3"
 )
 
@@ -140,6 +142,34 @@ func TestToYaml_FromYAML(t *testing.T) {
 	}
 	if check["name"] != "test" {
 		t.Errorf("expected name=test, got %v", check["name"])
+	}
+}
+
+// Line breaks at the start of a text are part of it.
+func TestToYaml_LeadingNewline(t *testing.T) {
+	for _, text := range []string{"\nabc\n", "\n\nabc", "\n  abc\ndef\n", "\n"} {
+		input, err := json.Marshal(map[string]string{"text": text})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		result, err := ToYaml(input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		var check map[string]string
+		if err := yaml.Unmarshal(result, &check); err != nil {
+			t.Fatalf("output is not valid YAML: %v", err)
+		}
+		if check["text"] != text {
+			t.Errorf("text = %q, want %q", check["text"], text)
+		}
+	}
+}
+
+func TestToYaml_Invalid(t *testing.T) {
+	_, err := ToYaml([]byte("a: b: c"))
+	if code := errors.GetCode(err); code != ErrDecodeYamlCode {
+		t.Errorf("error code = %q, want %q (%v)", code, ErrDecodeYamlCode, err)
 	}
 }
 
