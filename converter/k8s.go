@@ -7,7 +7,11 @@ import (
 	"github.com/meshery/meshkit/utils"
 	component "github.com/meshery/schemas/models/v1beta2/component"
 	pattern "github.com/meshery/schemas/models/v1beta3/design"
-	"gopkg.in/yaml.v3"
+	// go.yaml.in/yaml/v3, not the archived gopkg.in/yaml.v3: only its emitter
+	// keeps the leading newline of a string written as a literal block, such
+	// as a ConfigMap data value (go-yaml issue 755). The manifests encoded here
+	// are plain maps, so no gopkg.in/yaml.v3 marshaler is bypassed.
+	"go.yaml.in/yaml/v3"
 )
 
 type K8sConverter struct{}
