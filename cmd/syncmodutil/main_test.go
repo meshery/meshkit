@@ -22,6 +22,9 @@ func TestRunSyncsGoModAndPreservesPermissions(t *testing.T) {
 	if err := os.WriteFile(dest, []byte(destContent), 0o640); err != nil {
 		t.Fatalf("write dest: %v", err)
 	}
+	if err := os.Chmod(dest, 0o640); err != nil {
+		t.Fatalf("chmod dest: %v", err)
+	}
 
 	g, err := run(src, dest, false)
 	if err != nil {
