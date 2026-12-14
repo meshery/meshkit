@@ -8,6 +8,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/meshery/meshkit/broker"
@@ -77,12 +78,14 @@ func (s *subscriptions) take(subject string) []*nats.Subscription {
 
 // Nats will implement Nats subscribe and publish functionality
 type Nats struct {
-	nc     *nats.Conn
-	wg     *sync.WaitGroup
-	ctx    context.Context
-	cancel context.CancelFunc
-	log    logger.Handler
-	subs   *subscriptions
+	nc      *nats.Conn
+	wg      *sync.WaitGroup
+	closeMu *sync.Mutex
+	closed  *atomic.Bool
+	ctx     context.Context
+	cancel  context.CancelFunc
+	log     logger.Handler
+	subs    *subscriptions
 }
 
 // New - constructor
@@ -156,7 +159,16 @@ func New(opts Options) (broker.Handler, error) {
 		}
 	}
 
-	return &Nats{nc: nc, wg: &sync.WaitGroup{}, ctx: ctx, cancel: cancel, log: lg, subs: newSubscriptions()}, nil
+	return &Nats{
+		nc:      nc,
+		wg:      &sync.WaitGroup{},
+		closeMu: &sync.Mutex{},
+		closed:  &atomic.Bool{},
+		ctx:     ctx,
+		cancel:  cancel,
+		log:     lg,
+		subs:    newSubscriptions(),
+	}, nil
 }
 
 func (n *Nats) ConnectedEndpoints() (endpoints []string) {
@@ -187,9 +199,17 @@ func (n *Nats) CloseConnection() {
 	if n == nil {
 		return
 	}
+	if n.closeMu != nil && n.closed != nil {
+		n.closeMu.Lock()
+		n.closed.Store(true)
+		n.closeMu.Unlock()
+	}
 	// Cancel background go routines first
 	if n.cancel != nil {
 		n.cancel()
+	}
+	if n.wg != nil {
+		n.wg.Wait()
 	}
 	if n.nc != nil {
 		n.nc.Close()
@@ -225,16 +245,40 @@ func (n *Nats) Publish(subject string, message *broker.Message) error {
 
 // PublishWithChannel - publishes all messages from channel
 func (n *Nats) PublishWithChannel(subject string, msgch chan *broker.Message) error {
-	if n == nil {
-		return ErrPublish(fmt.Errorf("nats handler is nil"))
+	if n == nil || n.nc == nil {
+		return ErrPublish(fmt.Errorf("nats connection is not initialized"))
 	}
+	if n.wg == nil {
+		return ErrPublish(fmt.Errorf("nats waitgroup is not initialized"))
+	}
+	var ctxDone <-chan struct{}
+	if n.ctx != nil {
+		ctxDone = n.ctx.Done()
+	}
+	if n.closeMu == nil || n.closed == nil {
+		return ErrPublish(fmt.Errorf("nats close state is not initialized"))
+	}
+	n.closeMu.Lock()
+	if n.closed.Load() {
+		n.closeMu.Unlock()
+		return ErrPublish(fmt.Errorf("nats connection is closed"))
+	}
+	n.wg.Add(1)
+	n.closeMu.Unlock()
 	go func() {
+		defer n.wg.Done()
 		for {
+			if n.ctx != nil && n.ctx.Err() != nil {
+				return
+			}
 			select {
-			case <-n.ctx.Done():
+			case <-ctxDone:
 				return
 			case msg, ok := <-msgch:
 				if !ok {
+					return
+				}
+				if n.ctx != nil && n.ctx.Err() != nil {
 					return
 				}
 				if err := n.Publish(subject, msg); err != nil {
@@ -256,22 +300,16 @@ func (n *Nats) Subscribe(subject, queue string, message []byte) error {
 		return ErrQueueSubscribe(fmt.Errorf("nats connection is not initialized"))
 	}
 
-	n.wg.Add(1)
+	done := make(chan struct{})
+	var once sync.Once
+	var payload []byte
 	sub, err := n.nc.QueueSubscribe(subject, queue, func(msg *nats.Msg) {
-		copied := copy(message, msg.Data)
-		if copied < len(msg.Data) {
-			if n.log != nil {
-				n.log.Info(fmt.Sprintf("warning: message truncated in Subscribe. buffer size: %d, message size: %d", len(message), len(msg.Data)))
-			} else {
-				log.Printf("warning: message truncated in Subscribe. buffer size: %d, message size: %d", len(message), len(msg.Data))
-			}
-		}
-		n.wg.Done()
+		once.Do(func() {
+			payload = append([]byte(nil), msg.Data...)
+			close(done)
+		})
 	})
 	if err != nil {
-		// The callback (which calls wg.Done) will never run, so balance the Add(1)
-		// here; otherwise a later wg.Wait would block forever.
-		n.wg.Done()
 		if n.log != nil {
 			n.log.Error(err)
 		} else {
@@ -279,13 +317,27 @@ func (n *Nats) Subscribe(subject, queue string, message []byte) error {
 		}
 		return ErrQueueSubscribe(err)
 	}
-	// Single-shot: auto-unsubscribe after the first message so a later message
-	// cannot fire the callback again and call wg.Done() on an already-zero
-	// WaitGroup (panic). The subscription is deliberately not tracked in n.subs,
-	// because AutoUnsubscribe already tears it down and a tracked entry would
-	// otherwise accumulate across repeated Subscribe calls.
 	_ = sub.AutoUnsubscribe(1)
-	n.wg.Wait()
+	defer func() {
+		_ = sub.Unsubscribe()
+	}()
+	if n.ctx != nil {
+		select {
+		case <-done:
+		case <-n.ctx.Done():
+			return ErrQueueSubscribe(n.ctx.Err())
+		}
+	} else {
+		<-done
+	}
+	copied := copy(message, payload)
+	if copied < len(payload) {
+		if n.log != nil {
+			n.log.Info(fmt.Sprintf("warning: message truncated in Subscribe. buffer size: %d, message size: %d", len(message), len(payload)))
+		} else {
+			log.Printf("warning: message truncated in Subscribe. buffer size: %d, message size: %d", len(message), len(payload))
+		}
+	}
 	return nil
 }
 
@@ -305,7 +357,18 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 			}
 			return
 		}
-		msgch <- &parsed
+		if n.ctx != nil {
+			if n.ctx.Err() != nil {
+				return
+			}
+			select {
+			case msgch <- &parsed:
+			case <-n.ctx.Done():
+				return
+			}
+		} else {
+			msgch <- &parsed
+		}
 	})
 	if err != nil {
 		if n.log != nil {
@@ -353,7 +416,21 @@ func (n *Nats) Unsubscribe(subject string) error {
 }
 
 func (in *Nats) DeepCopyInto(out broker.Handler) {
-	*out.(*Nats) = *in
+	if in == nil || out == nil {
+		return
+	}
+	dst, ok := out.(*Nats)
+	if !ok || dst == nil {
+		return
+	}
+	dst.nc = in.nc
+	dst.ctx = in.ctx
+	dst.cancel = in.cancel
+	dst.log = in.log
+	dst.subs = in.subs
+	dst.wg = in.wg
+	dst.closeMu = in.closeMu
+	dst.closed = in.closed
 }
 
 func (in *Nats) DeepCopy() *Nats {

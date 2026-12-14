@@ -8,11 +8,11 @@ import (
 )
 
 const (
-	ErrDecodeYamlCode                = "meshkit-11245"
-	ErrUnmarshalCode                 = "meshkit-11246"
-	ErrUnmarshalInvalidCode          = "meshkit-11247"
-	ErrUnmarshalSyntaxCode           = "meshkit-11248"
-	ErrUnmarshalTypeCode             = "meshkit-11249"
+	ErrDecodeYamlCode                = "meshkit-11360"
+	ErrUnmarshalCode                 = "meshkit-11361"
+	ErrUnmarshalInvalidCode          = "meshkit-11362"
+	ErrUnmarshalSyntaxCode           = "meshkit-11363"
+	ErrUnmarshalTypeCode             = "meshkit-11364"
 	ErrUnmarshalUnsupportedTypeCode  = "meshkit-11250"
 	ErrUnmarshalUnsupportedValueCode = "meshkit-11251"
 )

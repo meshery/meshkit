@@ -9,7 +9,7 @@ import (
 
 var (
 	// ErrExposeResourceCode is generated while exposing the kubernetes resource
-	ErrExposeResourceCode = "meshkit-11205"
+	ErrExposeResourceCode = "meshkit-11373"
 
 	// ErrGettingResourceCode is generated when there is an error getting the kubernetes resource
 	ErrGettingResourceCode = "meshkit-11206"
@@ -42,6 +42,9 @@ var (
 
 	// ErrConstructingRestHelperCode is generated when a rest helper cannot be generated
 	// for the generated service
+	//
+	// Deprecated: Expose no longer builds a REST helper, so this code is not
+	// returned anymore. It is kept for compatibility.
 	ErrConstructingRestHelperCode = "meshkit-11214"
 
 	// ErrCreatingServiceCode is generated when there is an error deploying the service
@@ -199,6 +202,9 @@ func ErrGenerateService(err error) error {
 
 // ErrConstructingRestHelper is the error when a rest helper cannot be generated
 // for the generated service
+//
+// Deprecated: Expose creates Services with the typed clientset and no longer
+// builds a REST helper, so nothing returns this error. It is kept for compatibility.
 func ErrConstructingRestHelper(err error) error {
 	return errors.New(ErrConstructingRestHelperCode, errors.Alert, []string{err.Error()}, []string{}, []string{}, []string{})
 }

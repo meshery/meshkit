@@ -161,7 +161,11 @@ func UpdateProperties(fieldVal cue.Value, cuePath cue.Path, group string) (map[s
 		return true
 	}, func(c cue.Value) {
 		val := c.LookupPath(cue.ParsePath(`"x-kubernetes-preserve-unknown-fields"`))
-		if val.Exists() {
+		// Only a schema node carries the keyword, as a boolean. A properties map
+		// can also contain a property *named* x-kubernetes-preserve-unknown-fields
+		// (for example the CRD JSONSchemaProps schema); its value is a schema
+		// object, and rewriting that map would destroy its sibling properties.
+		if preserve, err := val.Bool(); err == nil && preserve {
 			child := val.Path().Selectors()
 			childM := child[len(rootPath):(len(child) - 1)]
 			pathSelectors = append(pathSelectors, childM)
