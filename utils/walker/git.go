@@ -31,6 +31,8 @@ type Git struct {
 	fileInterceptor    FileInterceptor
 	dirInterceptor     DirInterceptor
 	referenceName      plumbing.ReferenceName
+	maxDepth           int
+	allowedExtensions  []string
 	// branchSet records whether Branch was called explicitly. Only an
 	// explicitly set branch is turned into a ReferenceName, so callers that
 	// set neither Branch nor ReferenceName keep cloning the remote's default
@@ -77,6 +79,44 @@ func (g *Git) BaseURL(baseurl string) *Git {
 func (g *Git) MaxFileSize(size int64) *Git {
 	g.maxFileSizeInBytes = size
 	return g
+}
+
+func (g *Git) MaxDepth(depth int) *Git {
+	g.maxDepth = depth
+	return g
+}
+
+func (g *Git) AllowedExtensions(ext []string) *Git {
+	var normalized []string
+	for _, e := range ext {
+		e = strings.ToLower(strings.TrimSpace(e))
+		if e == "" {
+			continue
+		}
+		if !strings.HasPrefix(e, ".") {
+			e = "." + e
+		}
+		normalized = append(normalized, e)
+	}
+	g.allowedExtensions = normalized
+	return g
+}
+
+func (g *Git) isAllowedFile(name string) bool {
+	if len(g.allowedExtensions) == 0 {
+		return true // no filtering
+	}
+
+	// Match on the whole file name rather than filepath.Ext: an extension such
+	// as ".tar.gz" has two segments, and filepath.Ext would only ever compare
+	// its last one (".gz"), so a configured compound extension never matched.
+	name = strings.ToLower(name)
+	for _, allowed := range g.allowedExtensions {
+		if strings.HasSuffix(name, allowed) {
+			return true
+		}
+	}
+	return false
 }
 
 // ShowLogs enable the logs and returns a pointer
@@ -409,23 +449,69 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 		}
 
 		err = filepath.WalkDir(rootPath, func(path string, d fs.DirEntry, er error) error {
-			if d.IsDir() && g.dirInterceptor != nil {
-				return g.dirInterceptor(Directory{
-					Name: d.Name(),
-					Path: path,
-				})
+			if er != nil {
+				return er
 			}
 			if d.IsDir() {
+				if d.Name() == ".git" {
+					return filepath.SkipDir
+				}
+				if g.maxDepth > 0 {
+					rel, err := filepath.Rel(rootPath, path)
+					if err == nil && rel != "." {
+						currentDepth := strings.Count(rel, string(os.PathSeparator)) + 1
+						if currentDepth > g.maxDepth {
+							return filepath.SkipDir
+						}
+					}
+				}
+
+				if g.dirInterceptor != nil {
+					dirErr := g.dirInterceptor(Directory{
+						Name: d.Name(),
+						Path: path,
+					})
+					if dirErr == nil {
+						return nil
+					}
+					if !errors.Is(dirErr, filepath.SkipDir) {
+						fmt.Println(dirErr.Error())
+					}
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			// WalkDir reports a symlink as a non-directory whatever its target
+			// is, so a link to a directory arrives here as a file. Reading it
+			// opens the target directory and fails the whole walk, which the
+			// root-only walk has never done: a link to a directory is skipped,
+			// and a link to a file is still read.
+			// The configured root is the one entry whose failure is reported,
+			// not skipped: the caller named it, and an import that silently
+			// delivered nothing would look like success.
+			if path != rootPath && isSymlinkToDirectory(path) {
+				fmt.Println("symlinked directory skipped:", path)
+				return nil
+			}
+			if !g.isAllowedFile(d.Name()) {
 				return nil
 			}
 			f, errInfo := d.Info()
-			if err != nil {
+			if errInfo != nil {
 				return errInfo
 			}
 			if g.skipOnClone(clonePath, path, f, standingInForTrees) {
 				return nil
 			}
-			return g.readFile(f, clonePath, path)
+			readErr := g.readFile(f, clonePath, path)
+			if readErr == nil {
+				return nil
+			}
+			if path == rootPath {
+				return readErr
+			}
+			fmt.Println(readErr.Error())
+			return nil
 		})
 		if err != nil {
 			return ErrCloningRepo(err)
@@ -434,6 +520,13 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 	}
 
 	// If recurse mode is off, we only walk the root directory passed with g.root
+	return g.walkRootOnly(clonePath, standingInForTrees, &wg)
+}
+
+// walkRootOnly reads the immediate entries of the configured root: a directory
+// goes to the interceptor in the background, and every allowed file is read.
+// It is the non-recursive half of clonewalkContext.
+func (g *Git) walkRootOnly(clonePath string, standingInForTrees bool, wg *sync.WaitGroup) error {
 	entries, err := os.ReadDir(filepath.Join(clonePath, g.root))
 	if err != nil {
 		return err
@@ -467,6 +560,9 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 		if f.IsDir() {
 			continue
 		}
+		if !g.isAllowedFile(f.Name()) {
+			continue
+		}
 		if g.skipOnClone(clonePath, fPath, f, standingInForTrees) {
 			continue
 		}
@@ -477,6 +573,23 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 	}
 
 	return nil
+}
+
+// isSymlinkToDirectory reports whether path is a symlink whose target is a
+// directory. WalkDir does not descend a link and reports it as a file, so a
+// walk that reads every file would try to read the target directory itself.
+// A path that cannot be inspected is not this case: the ordinary read decides
+// what to do with it.
+func isSymlinkToDirectory(path string) bool {
+	linkInfo, err := os.Lstat(path)
+	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	target, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return target.IsDir()
 }
 
 // skipOnClone decides whether a file found in the clone is read at all.
@@ -560,6 +673,7 @@ func (g *Git) readFile(f fs.FileInfo, clonePath, filePath string) error {
 	if err != nil {
 		return err
 	}
+	defer filename.Close()
 	content, err := io.ReadAll(filename)
 	if err != nil {
 		return err
@@ -571,6 +685,7 @@ func (g *Git) readFile(f fs.FileInfo, clonePath, filePath string) error {
 	})
 	if err != nil {
 		fmt.Println("Could not intercept the file ", f.Name())
+		return err
 	}
-	return err
+	return nil
 }
