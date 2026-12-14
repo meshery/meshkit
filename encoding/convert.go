@@ -4,7 +4,13 @@ import (
 	"bytes"
 	"fmt"
 
-	"gopkg.in/yaml.v3"
+	// go.yaml.in/yaml/v3 is the maintained continuation of the archived
+	// gopkg.in/yaml.v3. Its emitter writes the empty first line of a literal
+	// block scalar (go-yaml issue 755); gopkg.in/yaml.v3 v3.0.1 drops it, so a
+	// string starting with a newline came back without that newline.
+	// ToYaml parses and emits its own yaml.Node, so no caller's gopkg.in/yaml.v3
+	// types cross this boundary.
+	"go.yaml.in/yaml/v3"
 )
 
 // ToYaml converts input JSON (or YAML) data into YAML while preserving key order.
@@ -12,9 +18,8 @@ import (
 // maps do not preserve field order.
 func ToYaml(data []byte) ([]byte, error) {
 	var out yaml.Node
-	err := Unmarshal(data, &out)
-	if err != nil {
-		return nil, err
+	if err := yaml.Unmarshal(data, &out); err != nil {
+		return nil, ErrDecodeYaml(err)
 	}
 
 	if len(out.Content) == 0 {
@@ -27,7 +32,7 @@ func ToYaml(data []byte) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	err = enc.Encode(out.Content[0])
+	err := enc.Encode(out.Content[0])
 	return buf.Bytes(), err
 }
 

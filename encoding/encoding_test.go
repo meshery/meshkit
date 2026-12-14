@@ -1,6 +1,8 @@
 package encoding
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -140,6 +142,42 @@ func TestToYaml_FromYAML(t *testing.T) {
 	}
 	if check["name"] != "test" {
 		t.Errorf("expected name=test, got %v", check["name"])
+	}
+}
+
+// ToYaml must write YAML that decodes back to the very strings it was given.
+// Converting published Meshery catalog designs to YAML lost the leading
+// newline of values such as a component's body-text, a ConfigMap's
+// config.yaml and a container env value: the emitter wrote a literal block
+// without its empty first line.
+func TestToYaml_KeepsLeadingNewline(t *testing.T) {
+	input := []byte(`{
+  "components": [
+    {
+      "displayName": "relationship-docs",
+      "styles": {"body-text": "\nhttps://docs.layer5.io/kanvas/concepts/relationships/"},
+      "configuration": {
+        "data": {"config.yaml": "\nserver:\n  port: 8080\n"},
+        "env": [{"name": "BANNER", "value": "\n"}, {"name": "NOTES", "value": "\n\nsee runbook\n"}]
+      }
+    }
+  ]
+}`)
+
+	out, err := ToYaml(input)
+	if err != nil {
+		t.Fatalf("ToYaml() error = %v", err)
+	}
+
+	var want, got interface{}
+	if err := json.Unmarshal(input, &want); err != nil {
+		t.Fatalf("json.Unmarshal(input) error = %v", err)
+	}
+	if err := yaml.Unmarshal(out, &got); err != nil {
+		t.Fatalf("yaml.Unmarshal(ToYaml output) error = %v\noutput:\n%s", err, out)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ToYaml output decodes to\n%#v\nwant\n%#v\noutput:\n%s", got, want, out)
 	}
 }
 
