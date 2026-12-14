@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -313,13 +312,19 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 		return errZeroMaxFileSize()
 	}
 
-	clonePath := filepath.Join(os.TempDir(), g.repo, strconv.FormatInt(time.Now().UTC().UnixNano(), 10))
+	// The working copy is scratch space no caller reads directly, and with a
+	// token it holds a private repository. os.MkdirTemp atomically creates a
+	// unique owner-only (0o700) directory without embedding unsanitized g.repo
+	// in the path or leaving a shared parent directory behind.
+	clonePath, err := os.MkdirTemp("", "meshkit-walker-*")
+	if err != nil {
+		return ErrCloningRepo(err)
+	}
 	var wg sync.WaitGroup
 	defer func() {
 		wg.Wait()
 		_ = os.RemoveAll(clonePath)
 	}()
-	var err error
 	cloneOptions := &git.CloneOptions{
 		URL:          fmt.Sprintf("%s/%s/%s", g.baseURL, g.owner, g.repo),
 		SingleBranch: true,
@@ -339,18 +344,6 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 	}
 
 	g.reportProgress(ProgressUpdate{Stage: ProgressStageClone, Message: fmt.Sprintf("cloning %s/%s", g.owner, g.repo)})
-
-	// The working copy is scratch space no caller reads directly, and with a
-	// token it holds a private repository, so it is created owner-only before
-	// go-git can create it world-readable. Only this clone's own directory is:
-	// the parent is shared with every other user's clones of the same
-	// repository name, so it keeps the mode it has always had.
-	if err = os.MkdirAll(filepath.Dir(clonePath), 0o755); err != nil {
-		return ErrCloningRepo(err)
-	}
-	if err = os.Mkdir(clonePath, 0o700); err != nil {
-		return ErrCloningRepo(err)
-	}
 
 	_, err = git.PlainCloneContext(ctx, clonePath, false, cloneOptions)
 	if err != nil {

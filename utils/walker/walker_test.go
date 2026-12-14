@@ -609,7 +609,7 @@ func TestGitWalkPathsMatchTheRouteTheCallerOptedInTo(t *testing.T) {
 	t.Run("clone-only callers keep the absolute clone path", func(t *testing.T) {
 		intercepted, directories, unreadable := walk(t, false)
 
-		underClone := filepath.Join(os.TempDir(), "sample") + string(os.PathSeparator)
+		underClone := filepath.Join(os.TempDir(), "meshkit-walker-")
 		if !filepath.IsAbs(intercepted.Path) {
 			t.Fatalf("expected an absolute path into the clone, got %q", intercepted.Path)
 		}
@@ -958,20 +958,15 @@ func TestGitCloneDirectoryIsNotReadableByOtherLocalUsers(t *testing.T) {
 
 	// A token makes private repositories clonable, so the working copy the
 	// clone checks out has to stay readable to this process alone for as long
-	// as it exists. Every clone gets the same treatment: the directory is
-	// scratch space no caller reads directly. Its parent, <tmp>/<repo>, is
-	// shared with every other user cloning a repository of that name, so it
-	// has to stay traversable - and the repository is named uniquely here so
-	// that this walk is the one creating it.
+	// as it exists. os.MkdirTemp creates it directly under os.TempDir() with
+	// owner-only (0o700) permissions and no shared <tmp>/<repo> parent.
 	baseDir := t.TempDir()
 	repoName := fmt.Sprintf("meshkit-walker-perms-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(os.TempDir(), repoName)) })
 	repoPath := filepath.Join(baseDir, "owner", repoName)
 	createCommittedRepo(t, repoPath, map[string]string{"configs/child.yml": "kind: ConfigMap"})
 
 	var clonePath string
 	var cloneMode os.FileMode
-	var parentMode os.FileMode
 	err := NewGit().
 		BaseURL("file://" + baseDir).
 		Owner("owner").
@@ -990,14 +985,6 @@ func TestGitCloneDirectoryIsNotReadableByOtherLocalUsers(t *testing.T) {
 				return err
 			}
 			cloneMode = info.Mode().Perm()
-
-			// The parent is shared with every other user's clones of a
-			// repository of the same name, so it has to stay traversable.
-			parentInfo, err := os.Stat(filepath.Dir(clonePath))
-			if err != nil {
-				return err
-			}
-			parentMode = parentInfo.Mode().Perm()
 			return nil
 		}).
 		Walk()
@@ -1008,28 +995,20 @@ func TestGitCloneDirectoryIsNotReadableByOtherLocalUsers(t *testing.T) {
 	if clonePath == "" {
 		t.Fatal("expected the walk to intercept a directory inside the clone")
 	}
-	if !strings.HasPrefix(clonePath, filepath.Join(os.TempDir(), repoName)+string(os.PathSeparator)) {
+	if !strings.HasPrefix(clonePath, filepath.Join(os.TempDir(), "meshkit-walker-")) {
 		t.Fatalf("expected the clone to sit under the temporary directory, got %q", clonePath)
+	}
+	if !strings.HasPrefix(filepath.Base(clonePath), "meshkit-walker-") {
+		t.Fatalf("expected the clone directory to use the meshkit-walker-* prefix, got %q", clonePath)
+	}
+	if _, err := os.Stat(filepath.Join(os.TempDir(), repoName)); !os.IsNotExist(err) {
+		t.Errorf("expected no shared parent directory %q to be created, stat err=%v", filepath.Join(os.TempDir(), repoName), err)
 	}
 	if cloneMode&0o077 != 0 {
 		t.Errorf("expected the clone directory to deny group and other access, got %#o", cloneMode)
 	}
 	if cloneMode&0o700 != 0o700 {
 		t.Errorf("expected the clone directory to stay fully accessible to its owner, got %#o", cloneMode)
-	}
-	// mkdir masks the requested mode with the process umask, so the parent is
-	// held against a directory created here the same ordinary way rather than
-	// against fixed bits: what matters is that it was not tightened.
-	control := filepath.Join(t.TempDir(), "control")
-	if err := os.MkdirAll(control, 0o755); err != nil {
-		t.Fatalf("failed to create the control directory: %v", err)
-	}
-	controlInfo, err := os.Stat(control)
-	if err != nil {
-		t.Fatalf("failed to read the control directory: %v", err)
-	}
-	if want := controlInfo.Mode().Perm(); parentMode != want {
-		t.Errorf("expected the shared parent directory to keep the ordinary directory mode %#o, got %#o", want, parentMode)
 	}
 }
 
@@ -1087,7 +1066,7 @@ func TestGitCloneWalkReadsALinkedRootOnlyWhenItStaysInsideTheRepository(t *testi
 	// the copy is walked as usual.
 	baseDir := t.TempDir()
 
-	// The clone lands at <tmp>/<repo>/<nanos>, so this target sits two levels
+	// The clone lands at <tmp>/meshkit-walker-*, so this target sits one level
 	// above it - outside the copy, while still inside the temporary directory.
 	escapeName := fmt.Sprintf("meshkit-walker-escape-%d", time.Now().UnixNano())
 	escapePath := filepath.Join(os.TempDir(), escapeName)
@@ -1103,7 +1082,7 @@ func TestGitCloneWalkReadsALinkedRootOnlyWhenItStaysInsideTheRepository(t *testi
 		filepath.Join(baseDir, "owner", "sample"),
 		map[string]string{"inside/app.yaml": "kind: ConfigMap"},
 		map[string]string{
-			"escaping":     filepath.Join("..", "..", escapeName),
+			"escaping":     filepath.Join("..", escapeName),
 			"unresolvable": filepath.Join("missing", "target"),
 			"contained":    "inside",
 		},
@@ -1181,7 +1160,7 @@ func TestGitCloneWalkReadsAFileRootOnlyWhenItStaysInsideTheRepository(t *testing
 	// directory one, with no symlink involved.
 	baseDir := t.TempDir()
 
-	// The clone lands at <tmp>/<repo>/<nanos>, so this file sits two levels
+	// The clone lands at <tmp>/meshkit-walker-*, so this file sits one level
 	// above it - outside the copy, while still inside the temporary directory.
 	escapeName := fmt.Sprintf("meshkit-walker-file-escape-%d", time.Now().UnixNano())
 	escapePath := filepath.Join(os.TempDir(), escapeName)
@@ -1215,7 +1194,7 @@ func TestGitCloneWalkReadsAFileRootOnlyWhenItStaysInsideTheRepository(t *testing
 	}
 
 	t.Run("a file root traversing outside the copy is refused", func(t *testing.T) {
-		delivered, err := walk(t, filepath.Join("..", "..", escapeName, "secret.yaml"))
+		delivered, err := walk(t, filepath.Join("..", escapeName, "secret.yaml"))
 		if err == nil {
 			t.Fatal("expected a file root reaching outside the repository copy to fail")
 		}
@@ -1398,4 +1377,112 @@ func TestStandInCloneRefusesARecursiveSymlinkedRoot(t *testing.T) {
 			t.Errorf("expected nothing to be delivered, got %v", delivered)
 		}
 	})
+}
+
+func TestCloneWalkTempDirIsolationAndCleanup(t *testing.T) {
+	// Uses t.Setenv for TMPDIR/TEMP/TMP, so this test must not run in parallel.
+	outerTmp, err := os.MkdirTemp("", "meshkit-walker-outer-*")
+	if err != nil {
+		t.Fatalf("failed to create outer temp dir: %v", err)
+	}
+	t.Cleanup(func() {
+		// On Windows, go-git writes read-only pack/object files that block os.RemoveAll.
+		_ = filepath.WalkDir(outerTmp, func(p string, d os.DirEntry, walkErr error) error {
+			if walkErr == nil && !d.IsDir() {
+				_ = os.Chmod(p, 0o600)
+			}
+			return nil
+		})
+		_ = os.RemoveAll(outerTmp)
+	})
+	isolatedTmp := filepath.Join(outerTmp, "tmp")
+	if err := os.Mkdir(isolatedTmp, 0o700); err != nil {
+		t.Fatalf("failed to create isolated temp dir: %v", err)
+	}
+	t.Setenv("TMPDIR", isolatedTmp)
+	t.Setenv("TEMP", isolatedTmp)
+	t.Setenv("TMP", isolatedTmp)
+
+	baseDir := filepath.Join(isolatedTmp, "src")
+	repoName := "sample-repo"
+	repoPath := filepath.Join(baseDir, "owner", repoName)
+	createCommittedRepo(t, repoPath, map[string]string{"configs/a.yml": "kind: ConfigMap\n"})
+
+	// Build a file:// base URL that works on both POSIX (/tmp/...) and Windows (C:\...).
+	baseURL := "file://" + filepath.ToSlash(baseDir)
+	if !strings.HasPrefix(filepath.ToSlash(baseDir), "/") {
+		baseURL = "file:///" + filepath.ToSlash(baseDir)
+	}
+
+	// 1. Concurrent walks of the same repository must not collide on clonePath.
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := NewGit().
+				BaseURL(baseURL).
+				Owner("owner").
+				Repo(repoName).
+				Root("configs/**").
+				RegisterFileInterceptor(func(File) error { return nil }).
+				Walk()
+			if err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Walk() failed unexpectedly: %v", err)
+	}
+
+	// 2. Failed walk (non-existent repo) must leave no leftover directory behind.
+	if err := NewGit().
+		BaseURL(baseURL).
+		Owner("owner").
+		Repo("does-not-exist").
+		Root("configs/**").
+		RegisterFileInterceptor(func(File) error { return nil }).
+		Walk(); err == nil {
+		t.Fatal("expected Walk() to fail for non-existent repo")
+	}
+
+	// 3. Unsanitized repo names containing path traversal must not create dirs outside os.TempDir().
+	if err := NewGit().
+		BaseURL(baseURL).
+		Owner("owner").
+		Repo("../escaped-repo").
+		Root("configs/**").
+		RegisterFileInterceptor(func(File) error { return nil }).
+		Walk(); err == nil {
+		t.Fatal("expected Walk() to fail for traversal repo name")
+	}
+	escaped := filepath.Join(outerTmp, "escaped-repo")
+	if _, err := os.Stat(escaped); !os.IsNotExist(err) {
+		t.Fatalf("expected traversal path %q not to be created, stat err=%v", escaped, err)
+	}
+
+	// Verify no shared parent directories keyed by g.repo exist, and on POSIX
+	// verify isolatedTmp contains only the source fixture directory.
+	for _, name := range []string{repoName, "does-not-exist", "escaped-repo"} {
+		if _, err := os.Stat(filepath.Join(isolatedTmp, name)); !os.IsNotExist(err) {
+			t.Fatalf("expected no repo-named dir %q in isolated temp dir, stat err=%v", name, err)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		entries, err := os.ReadDir(isolatedTmp)
+		if err != nil {
+			t.Fatalf("failed to read isolated temp dir: %v", err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "src" {
+			names := make([]string, 0, len(entries))
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			t.Fatalf("expected only [src] in isolated temp dir, got %v", names)
+		}
+	}
 }
