@@ -488,7 +488,10 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 			// opens the target directory and fails the whole walk, which the
 			// root-only walk has never done: a link to a directory is skipped,
 			// and a link to a file is still read.
-			if isSymlinkToDirectory(path) {
+			// The configured root is the one entry whose failure is reported,
+			// not skipped: the caller named it, and an import that silently
+			// delivered nothing would look like success.
+			if path != rootPath && isSymlinkToDirectory(path) {
 				fmt.Println("symlinked directory skipped:", path)
 				return nil
 			}
