@@ -21,8 +21,9 @@ type GeneratorOptions struct {
 }
 
 // manifestExtensions are what a github source is walked for when the caller
-// names no extensions of its own: files a K8s or Helm conversion can read.
-var manifestExtensions = []string{".yaml", ".yml", ".json"}
+// names no extensions of its own: files a K8s or Helm conversion can read,
+// including the archives the file interceptor unpacks.
+var manifestExtensions = []string{".yaml", ".yml", ".json", ".tgz", ".tar.gz", ".zip"}
 
 func NewGenerator(registrant, url, packageName string) (models.PackageManager, error) {
 	return NewGeneratorWithOptions(registrant, url, packageName, GeneratorOptions{Recursive: true})

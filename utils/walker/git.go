@@ -16,6 +16,8 @@ import (
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
+
+	meshkiterrors "github.com/meshery/meshkit/errors"
 )
 
 // Git represents the Git Walker
@@ -467,10 +469,17 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 				}
 
 				if g.dirInterceptor != nil {
-					return g.dirInterceptor(Directory{
+					dirErr := g.dirInterceptor(Directory{
 						Name: d.Name(),
 						Path: path,
 					})
+					if dirErr == nil {
+						return nil
+					}
+					if !errors.Is(dirErr, filepath.SkipDir) {
+						fmt.Println(dirErr.Error())
+					}
+					return filepath.SkipDir
 				}
 				return nil
 			}
@@ -486,7 +495,7 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 			}
 			readErr := g.readFile(f, clonePath, path)
 			var rejected errFileIntercepted
-			if errors.As(readErr, &rejected) {
+			if errors.As(readErr, &rejected) || meshkiterrors.GetCode(readErr) == ErrInvalidSizeFileCode {
 				fmt.Println(readErr.Error())
 				return nil
 			}

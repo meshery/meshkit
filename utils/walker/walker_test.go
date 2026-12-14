@@ -404,6 +404,41 @@ func TestGitWalkTraversesLocalRepository(t *testing.T) {
 	})
 }
 
+func TestGitRecursiveWalkSkipsOversizedFiles(t *testing.T) {
+	baseDir := t.TempDir()
+	repoPath := filepath.Join(baseDir, "owner", "oversize")
+	createCommittedRepo(t, repoPath, map[string]string{
+		"manifests/small.yaml": "apiVersion: v1\nkind: Service\n",
+		"manifests/big.yaml":   strings.Repeat("x", 512),
+	})
+
+	var mu sync.Mutex
+	got := map[string]string{}
+	g := NewGit().
+		BaseURL(fileBaseURL(baseDir)).
+		Owner("owner").
+		Repo("oversize").
+		Root("/**").
+		MaxFileSize(128).
+		AllowedExtensions([]string{".yaml"}).
+		RegisterFileInterceptor(func(file File) error {
+			mu.Lock()
+			defer mu.Unlock()
+			got[file.Name] = file.Content
+			return nil
+		})
+
+	if err := g.Walk(); err != nil {
+		t.Fatalf("recursive walk failed on an oversized file: %v", err)
+	}
+	if _, ok := got["small.yaml"]; !ok {
+		t.Errorf("expected the in-limit file to be intercepted, got %v", got)
+	}
+	if _, ok := got["big.yaml"]; ok {
+		t.Errorf("expected the oversized file to be skipped, got %v", got)
+	}
+}
+
 func TestGitWalkFilteredNonRecursive(t *testing.T) {
 	baseDir := t.TempDir()
 	repoPath := filepath.Join(baseDir, "owner", "filtered")
@@ -792,7 +827,8 @@ func TestGitCloneRouteFiltersOnlyWhenStandingInForTheTreesWalk(t *testing.T) {
 	// A clone standing in for a truncated Trees walk owes the caller the set
 	// that walk would have delivered. Every other clone - a non-github.com
 	// host, a registered directory interceptor - behaves as it always has,
-	// whether or not the caller enabled the hybrid crawl.
+	// whether or not the caller enabled the hybrid crawl, except that one
+	// entry the recursive walk cannot use no longer ends it.
 	baseDir := t.TempDir()
 	createCommittedRepo(t, filepath.Join(baseDir, "owner", "plain"), map[string]string{
 		"configs/deployment.yaml": "kind: ConfigMap",
@@ -858,13 +894,13 @@ func TestGitCloneRouteFiltersOnlyWhenStandingInForTheTreesWalk(t *testing.T) {
 		}
 	})
 
-	t.Run("an ordinary clone still fails on an oversized file", func(t *testing.T) {
-		_, err := walk(t, "oversized")
-		if err == nil {
-			t.Fatal("expected the walk to fail on a file over the size limit")
+	t.Run("an ordinary clone skips an oversized file", func(t *testing.T) {
+		delivered, err := walk(t, "oversized")
+		if err != nil {
+			t.Fatalf("expected an oversized file to be skipped, got error: %v", err)
 		}
-		if code := meshkiterrors.GetCode(err); code != ErrCloningRepoCode {
-			t.Fatalf("expected error code %q, got %q: %v", ErrCloningRepoCode, code, err)
+		if want := []string{"deployment.yaml"}; !reflect.DeepEqual(delivered, want) {
+			t.Errorf("expected only the in-limit file to be delivered as %v, got %v", want, delivered)
 		}
 	})
 

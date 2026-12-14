@@ -110,8 +110,8 @@ assume `Chart.yaml` arrives before `values.yaml`.
 host, a registered directory interceptor and a symlinked `Root` take the clone route on their own
 terms, not as a substitute for a Trees walk, so with neither `MaxDepth` nor `AllowedExtensions`
 set they behave exactly as they always have even when the caller enabled `UseGithubAPI()`: every
-file under `Root`, in the order it always arrived, with the usual oversize error rather than a
-silent skip.
+file under `Root`, in the order it always arrived, with the usual oversize error logged and that
+one file skipped rather than filtered out silently.
 Opting in does change the file paths the interceptor is handed on any clone - see **Paths** below.
 
 Symlinks are followed on an unfiltered clone, with one
@@ -311,12 +311,17 @@ SourceURL into an imported model. Its traversal is part of the generator contrac
     default, means no limit.
   - `Extensions` - the suffixes a file must end with to be read, matched as `AllowedExtensions`
     matches them above. Left `nil`, the generator walks the manifest extensions `.yaml`, `.yml`
-    and `.json`, so a `README.md`, a `.txt` note or a shell script never reaches
-    `helm.ConvertToK8sManifest`. A caller-supplied list - including an explicitly empty one, which
-    keeps every file - takes precedence over that default.
+    and `.json` plus the archives its file interceptor unpacks, `.tgz`, `.tar.gz` and `.zip`, so a
+    `README.md`, a `.txt` note or a shell script never reaches `helm.ConvertToK8sManifest`. A
+    caller-supplied list - including an explicitly empty one, which keeps every file - takes
+    precedence over that default.
 
 A file the file interceptor rejects while walking below the root, such as a `.yaml` that is not a
 mapping, is logged and skipped rather than ending the import: the walk carries on with the files
-after it. A root naming one exact file still fails if that file cannot be converted, since it is
-the only thing the caller asked for. A file the walker cannot read still fails the walk, so an
-unreadable clone is never reported as a successful partial import.
+after it. The same rule holds one level up: a directory the directory interceptor cannot convert -
+a broken Helm chart sitting next to a valid one, say - is logged and its subtree skipped, so the
+valid charts and manifests are still imported. A root naming one exact file still fails if that
+file cannot be converted, since it is the only thing the caller asked for. A file the walker
+cannot read still fails the walk, so an unreadable clone is never reported as a successful partial
+import; an oversized file in a recursive walk is the exception, skipped and logged the way the
+root-only walk already skips it.

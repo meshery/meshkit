@@ -229,6 +229,142 @@ func TestRecursiveImportContinuesPastRejectedFiles(t *testing.T) {
 	}
 }
 
+// A Helm chart the directory interceptor cannot convert must not end the
+// recursive import: the broken chart's subtree is skipped and the valid chart
+// and manifest next to it still come through.
+func TestRecursiveImportContinuesPastRejectedDirectories(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "test-recursive-dirs")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	r, err := git.PlainInit(tempDir, false)
+	if err != nil {
+		t.Fatalf("Failed to init git repo: %v", err)
+	}
+	w, err := r.Worktree()
+	if err != nil {
+		t.Fatalf("Failed to get worktree: %v", err)
+	}
+
+	createFile(t, tempDir, "charts/ok/Chart.yaml", "apiVersion: v2\nname: widgets\nversion: 1.0.0\n")
+	createFile(t, tempDir, "charts/ok/crds/widget.yaml", widgetCRD)
+	createFile(t, tempDir, "charts/broken/Chart.yaml", "")
+	createFile(t, tempDir, "manifests/service.yaml", "apiVersion: v1\nkind: Service\nmetadata:\n  name: demo\n")
+
+	_, err = w.Add(".")
+	if err != nil {
+		t.Fatalf("Failed to add files: %v", err)
+	}
+	_, err = w.Commit("Initial commit", &git.CommitOptions{
+		Author: &object.Signature{
+			Name:  "Test",
+			Email: "test@example.com",
+			When:  time.Now(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Failed to commit: %v", err)
+	}
+
+	workDir, err := os.MkdirTemp("", "test-recursive-unpack")
+	if err != nil {
+		t.Fatalf("Failed to create work dir: %v", err)
+	}
+	defer os.RemoveAll(workDir)
+
+	repoPath := filepath.ToSlash(tempDir)
+	if !strings.HasPrefix(repoPath, "/") {
+		repoPath = "/" + repoPath
+	}
+
+	var manifest bytes.Buffer
+	walkerInst := walker.NewGit().
+		Owner("").
+		Repo("").
+		BaseURL("file://" + repoPath).
+		Branch("master").
+		Root("/**").
+		AllowedExtensions([]string{".yaml", ".yml", ".json"}).
+		RegisterFileInterceptor(fileInterceptor(&manifest, workDir)).
+		RegisterDirInterceptor(dirInterceptor(&manifest, true))
+
+	if err := walkerInst.Walk(); err != nil {
+		t.Fatalf("Recursive import failed on a directory the interceptor rejected: %v", err)
+	}
+	for _, want := range []string{"kind: Service", "kind: CustomResourceDefinition"} {
+		if !strings.Contains(manifest.String(), want) {
+			t.Errorf("manifest is missing %q:\n%s", want, manifest.String())
+		}
+	}
+}
+
+// The default allow-list must keep the archives the file interceptor unpacks:
+// a root holding only a chart archive still yields the chart's manifest.
+func TestRecursiveImportUnpacksDefaultArchiveInput(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "test-recursive-archive")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	r, err := git.PlainInit(tempDir, false)
+	if err != nil {
+		t.Fatalf("Failed to init git repo: %v", err)
+	}
+	w, err := r.Worktree()
+	if err != nil {
+		t.Fatalf("Failed to get worktree: %v", err)
+	}
+
+	createFile(t, tempDir, "charts/redis-1.0.0.tgz", string(chartArchive(t)))
+
+	_, err = w.Add(".")
+	if err != nil {
+		t.Fatalf("Failed to add files: %v", err)
+	}
+	_, err = w.Commit("Initial commit", &git.CommitOptions{
+		Author: &object.Signature{
+			Name:  "Test",
+			Email: "test@example.com",
+			When:  time.Now(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Failed to commit: %v", err)
+	}
+
+	workDir, err := os.MkdirTemp("", "test-recursive-unpack")
+	if err != nil {
+		t.Fatalf("Failed to create work dir: %v", err)
+	}
+	defer os.RemoveAll(workDir)
+
+	repoPath := filepath.ToSlash(tempDir)
+	if !strings.HasPrefix(repoPath, "/") {
+		repoPath = "/" + repoPath
+	}
+
+	var manifest bytes.Buffer
+	walkerInst := walker.NewGit().
+		Owner("").
+		Repo("").
+		BaseURL("file://" + repoPath).
+		Branch("master").
+		Root("/**").
+		AllowedExtensions([]string{".yaml", ".yml", ".json", ".tgz", ".tar.gz", ".zip"}).
+		RegisterFileInterceptor(fileInterceptor(&manifest, workDir)).
+		RegisterDirInterceptor(dirInterceptor(&manifest, true))
+
+	if err := walkerInst.Walk(); err != nil {
+		t.Fatalf("Recursive import failed on a chart archive: %v", err)
+	}
+	if !strings.Contains(manifest.String(), "kind: CustomResourceDefinition") {
+		t.Errorf("manifest is missing the archive's CRD:\n%s", manifest.String())
+	}
+}
+
 // A Helm chart is converted once, as a directory. In a recursive walk the
 // interceptor must then stop the walker from descending into that chart, or the
 // chart's own files are converted a second time and its template syntax aborts
