@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -45,6 +46,47 @@ func TestExtractTarGzSkipsPaxGlobalHeader(t *testing.T) {
 		t.Fatalf("ExtractTarGz: %v", err)
 	}
 	got, err := os.ReadFile(filepath.Join(dest, "chart", "Chart.yaml"))
+	if err != nil {
+		t.Fatalf("read extracted file: %v", err)
+	}
+	if !bytes.Equal(got, body) {
+		t.Errorf("extracted body = %q, want %q", got, body)
+	}
+}
+
+// TestExtractTarGzKeepsALongName covers the extended-header case. A name too
+// long for the ustar header makes the writer put a pax extended header ('x')
+// before the file. Go's tar.Reader consumes that header itself, so the switch
+// sees the file, and the long path must come out whole.
+func TestExtractTarGzKeepsALongName(t *testing.T) {
+	long := "chart/" + strings.Repeat("a", 120) + "/values.yaml"
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	body := []byte("replicaCount: 1\n")
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: long, Mode: 0o644, Size: int64(len(body))}); err != nil {
+		t.Fatalf("write long-name header: %v", err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatalf("write file body: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	archive := filepath.Join(t.TempDir(), "src.tar.gz")
+	if err := os.WriteFile(archive, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	if err := ExtractTarGz(dest, archive); err != nil {
+		t.Fatalf("ExtractTarGz: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(long)))
 	if err != nil {
 		t.Fatalf("read extracted file: %v", err)
 	}
