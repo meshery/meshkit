@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/meshery/meshkit/errors"
+	yamlnew "go.yaml.in/yaml/v3"
 	"gopkg.in/yaml.v3"
 )
 
@@ -59,6 +60,25 @@ func TestUnmarshal_YAMLNode(t *testing.T) {
 	}
 }
 
+func TestUnmarshal_MaintainedYAMLNode(t *testing.T) {
+	var node yamlnew.Node
+	if err := Unmarshal([]byte("key: value\n"), &node); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if node.Kind != yamlnew.DocumentNode || len(node.Content) != 1 {
+		t.Errorf("expected a document with one child, got kind %v with %d children", node.Kind, len(node.Content))
+	}
+}
+
+func TestUnmarshal_InvalidYAMLNodeCode(t *testing.T) {
+	for _, node := range []interface{}{&yamlnew.Node{}, &yaml.Node{}} {
+		err := Unmarshal([]byte("a: b: c"), node)
+		if code := errors.GetCode(err); code != ErrDecodeYamlCode {
+			t.Errorf("%T: error code = %q, want %q (%v)", node, code, ErrDecodeYamlCode, err)
+		}
+	}
+}
+
 func TestUnmarshal_EmptyJSON(t *testing.T) {
 	input := []byte(`{}`)
 	var result map[string]interface{}
@@ -93,6 +113,23 @@ func TestMarshal_JSON(t *testing.T) {
 	expected := "{\n  \"hello\": \"world\"\n}"
 	if string(result) != expected {
 		t.Errorf("expected %q, got %q", expected, string(result))
+	}
+}
+
+// A map with bool keys cannot go through JSON, so Marshal writes it as YAML. Line breaks at the start of a text are part of it.
+func TestMarshal_YAMLFallbackKeepsLeadingNewline(t *testing.T) {
+	for _, text := range []string{"\nabc\n", "\n\nabc", "\n  abc\ndef\n", "\n"} {
+		result, err := Marshal(map[bool]string{true: text})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		var check map[bool]string
+		if err := yamlnew.Unmarshal(result, &check); err != nil {
+			t.Fatalf("output is not valid YAML: %v", err)
+		}
+		if check[true] != text {
+			t.Errorf("text = %q, want %q (output %q)", check[true], text, result)
+		}
 	}
 }
 
@@ -157,7 +194,7 @@ func TestToYaml_LeadingNewline(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		var check map[string]string
-		if err := yaml.Unmarshal(result, &check); err != nil {
+		if err := yamlnew.Unmarshal(result, &check); err != nil {
 			t.Fatalf("output is not valid YAML: %v", err)
 		}
 		if check["text"] != text {
