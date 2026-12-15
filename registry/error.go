@@ -54,7 +54,7 @@ func ErrGenerateComponent(err error, modelName, compName string) error {
 func ErrUpdateRelationshipFile(err error) error {
 	return errors.New(ErrUpdateRelationshipFileCode, errors.Alert, []string{"error while comparing files"},
 		[]string{err.Error()},
-		[]string{"Error occurred while comapring the new file and the existing relationship file generated from the spreadsheet"},
+		[]string{"Error occurred while comparing the new file and the existing relationship file generated from the spreadsheet"},
 		[]string{"Ensure that the new file is in the correct format and has the correct data"})
 }
 

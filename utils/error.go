@@ -126,7 +126,7 @@ func ErrUnmarshalInvalid(err error, typ reflect.Type) error {
 }
 
 func ErrUnmarshalSyntax(err error, offset int64) error {
-	return errors.New(ErrUnmarshalSyntaxCode, errors.Alert, []string{"Unmarshal syntax error at offest: ", strconv.Itoa(int(offset))}, []string{err.Error()}, []string{"Invalid object format"}, []string{"Make sure to input a valid JSON object"})
+	return errors.New(ErrUnmarshalSyntaxCode, errors.Alert, []string{"Unmarshal syntax error at offset: ", strconv.Itoa(int(offset))}, []string{err.Error()}, []string{"Invalid object format"}, []string{"Make sure to input a valid JSON object"})
 }
 
 func ErrUnmarshalType(err error, value string) error {
@@ -150,11 +150,11 @@ func ErrGetBool(key string, err error) error {
 }
 
 func ErrRemoteFileNotFound(url string) error {
-	return errors.New(ErrRemoteFileNotFoundCode, errors.Alert, []string{"remote file not found at", url}, []string{}, []string{"File doesnt exist in the location", "File name is incorrect"}, []string{"Make sure to input the right file name and location"})
+	return errors.New(ErrRemoteFileNotFoundCode, errors.Alert, []string{"remote file not found at", url}, []string{}, []string{"File does not exist in the location", "File name is incorrect"}, []string{"Make sure to input the right file name and location"})
 }
 
 func ErrReadingRemoteFile(err error) error {
-	return errors.New(ErrReadingRemoteFileCode, errors.Alert, []string{"error reading remote file"}, []string{err.Error()}, []string{"File doesnt exist in the location", "File name is incorrect"}, []string{"Make sure to input the right file name and location"})
+	return errors.New(ErrReadingRemoteFileCode, errors.Alert, []string{"error reading remote file"}, []string{err.Error()}, []string{"File does not exist in the location", "File name is incorrect"}, []string{"Make sure to input the right file name and location"})
 }
 
 func ErrReadingLocalFile(err error) error {
@@ -193,7 +193,7 @@ func ErrGettingLatestReleaseTag(err error) error {
 }
 
 func ErrTypeCast(err error) error {
-	return errors.New(ErrTypeCastCode, errors.Alert, []string{"invaid type assertion requested"}, []string{err.Error()}, []string{"The interface type is not compatible with the request type cast"}, []string{"use correct data type for type casting"})
+	return errors.New(ErrTypeCastCode, errors.Alert, []string{"invalid type assertion requested"}, []string{err.Error()}, []string{"The interface type is not compatible with the request type cast"}, []string{"use correct data type for type casting"})
 }
 
 // ErrDecodeYaml is the error when the yaml unmarshal fails
@@ -237,7 +237,7 @@ func ErrRelPath(err error, path string) error {
 		[]string{"Error determining relative path"},
 		[]string{err.Error()},
 		[]string{("The provided directory path is incorrect."), "The user might not have sufficient permission."},
-		[]string{"Verify the provided directory path is correct and if the user has sufficent permission."},
+		[]string{"Verify the provided directory path is correct and if the user has sufficient permission."},
 	)
 }
 func ErrCopyFile(err error) error {

@@ -56,7 +56,7 @@ func Convert(dockerCompose DockerComposeFile) (result string, err error) {
 
 	defer func() {
 		if r := recover(); r != nil {
-		  fmt.Println("paniced will converting dockercompose to go")
+		  fmt.Println("panicked while converting Docker Compose to go")
 		}
 	}()
 
