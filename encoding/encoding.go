@@ -5,25 +5,15 @@ import (
 	"encoding/json"
 
 	"github.com/meshery/meshkit/utils"
-	"go.yaml.in/yaml/v3"
-	// Only for callers that still pass the node type of the archived library.
-	yamlv3 "gopkg.in/yaml.v3"
+	"gopkg.in/yaml.v3"
 )
 
 // Unmarshal parses the JSON/YAML data and stores the result in the value pointed to by out
 func Unmarshal(data []byte, out interface{}) error {
-	switch node := out.(type) {
-	case *yaml.Node:
+	if node, ok := out.(*yaml.Node); ok {
 		// A yaml.Node holds the parsed document tree; decoding the same bytes
 		// into it again as JSON would overwrite that tree.
 		return unmarshalYAML(data, node)
-	case *yamlv3.Node:
-		// The same for the node type of the archived library, which has to
-		// be filled by that library.
-		if err := yamlv3.Unmarshal(data, node); err != nil {
-			return ErrDecodeYaml(err)
-		}
-		return nil
 	}
 
 	err := unmarshalJSON(data, out)

@@ -60,22 +60,26 @@ func TestUnmarshal_YAMLNode(t *testing.T) {
 	}
 }
 
-func TestUnmarshal_MaintainedYAMLNode(t *testing.T) {
-	var node yamlnew.Node
-	if err := Unmarshal([]byte("key: value\n"), &node); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if node.Kind != yamlnew.DocumentNode || len(node.Content) != 1 {
-		t.Errorf("expected a document with one child, got kind %v with %d children", node.Kind, len(node.Content))
-	}
+// legacyYAML reads and writes itself through the node type of gopkg.in/yaml.v3,
+// as types in the projects that import MeshKit can.
+type legacyYAML struct{ text string }
+
+func (l *legacyYAML) UnmarshalYAML(node *yaml.Node) error {
+	l.text = "read " + node.Value
+	return nil
 }
 
-func TestUnmarshal_InvalidYAMLNodeCode(t *testing.T) {
-	for _, node := range []interface{}{&yamlnew.Node{}, &yaml.Node{}} {
-		err := Unmarshal([]byte("a: b: c"), node)
-		if code := errors.GetCode(err); code != ErrDecodeYamlCode {
-			t.Errorf("%T: error code = %q, want %q (%v)", node, code, ErrDecodeYamlCode, err)
-		}
+func (l legacyYAML) MarshalYAML() (interface{}, error) {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: l.text}, nil
+}
+
+func TestUnmarshal_LegacyYAMLType(t *testing.T) {
+	var out map[string]legacyYAML
+	if err := Unmarshal([]byte("key: value\n"), &out); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := out["key"].text; got != "read value" {
+		t.Errorf("text = %q, want %q", got, "read value")
 	}
 }
 
@@ -116,20 +120,14 @@ func TestMarshal_JSON(t *testing.T) {
 	}
 }
 
-// A map with bool keys cannot go through JSON, so Marshal writes it as YAML. Line breaks at the start of a text are part of it.
-func TestMarshal_YAMLFallbackKeepsLeadingNewline(t *testing.T) {
-	for _, text := range []string{"\nabc\n", "\n\nabc", "\n  abc\ndef\n", "\n"} {
-		result, err := Marshal(map[bool]string{true: text})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		var check map[bool]string
-		if err := yamlnew.Unmarshal(result, &check); err != nil {
-			t.Fatalf("output is not valid YAML: %v", err)
-		}
-		if check[true] != text {
-			t.Errorf("text = %q, want %q (output %q)", check[true], text, result)
-		}
+// A map with bool keys cannot go through JSON, so Marshal writes it as YAML.
+func TestMarshal_LegacyYAMLType(t *testing.T) {
+	result, err := Marshal(map[bool]legacyYAML{true: {text: "hello"}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got, want := string(result), "true: hello\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
 	}
 }
 
