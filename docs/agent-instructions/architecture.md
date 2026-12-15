@@ -47,6 +47,14 @@ Intentionally reusable across Meshery services and tools:
   transport helpers (see `tracing/README.md`).
 - `logger/`, `utils/`, `encoding/`, and `converter/` provide shared support code used by
   Meshery services and tools.
+- YAML is written with `go.yaml.in/yaml/v3`, the maintained continuation of the archived
+  `gopkg.in/yaml.v3`, whose emitter drops the line breaks at the start of a string. Writers
+  that take a caller's value of any type (`encoding.Marshal`'s YAML fallback,
+  `utils.WriteYamlToFile`) go through `internal/yamlwrite`, which falls back to
+  `gopkg.in/yaml.v3` only for a value that holds or returns (through `MarshalYAML`) a
+  `gopkg.in/yaml.v3` `Node`; the maintained library would write such a node's fields
+  instead of its value. `encoding.Unmarshal` still reads with `gopkg.in/yaml.v3`, because
+  callers' `UnmarshalYAML(*yaml.Node)` methods take that library's `Node`.
 - `utils/kubernetes/` builds Kubernetes and Helm clients from a kubeconfig through a
   `RESTClientGetter` that keeps exec credential plugins working (client-go runs them),
   and provides canonical cluster identity resolution (`GetClusterID` and cached
