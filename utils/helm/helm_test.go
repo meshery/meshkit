@@ -203,6 +203,11 @@ func TestDryRunHelmChartKubeVersion(t *testing.T) {
 		{name: "named patch is found anywhere in the constraint", constraint: "1.30.5 || <1.21.0", want: []string{`version: "v1.30.5"`}},
 		{name: "range inside one minor", constraint: ">=1.24.3 <1.25.0", want: []string{`version: "v1.24.3"`}},
 		{name: "range inside one minor rejects its upper bound", constraint: ">=1.30.5 <1.31.0", want: []string{`version: "v1.30.5"`, `minor: "30"`}},
+		{name: "range inside one minor excludes its lower bound", constraint: ">1.24.3 <1.25.0", want: []string{`version: "v1.24.4"`, `minor: "24"`}},
+		{name: "range skips an excluded patch", constraint: ">1.24.3 !=1.24.4 <1.25.0", want: []string{`version: "v1.24.5"`}},
+		{name: "excluded lower bound newer than the default", constraint: ">1.99.3", want: []string{`version: "v1.99.4"`}},
+		{name: "unnamed release is preferred over a named prerelease", constraint: ">1.24.3 <=1.25.0-0", want: []string{`version: "v1.24.4"`}},
+		{name: "unnamed patch is not preferred over a named version", constraint: "~1.24.3", want: []string{`version: "v1.24.3"`}},
 		{name: "bounded range newer than the default", constraint: ">=1.99.0 <1.101.0", want: []string{`version: "v1.99.0"`}},
 		{name: "release is preferred over a newer prerelease", constraint: "<=1.33.0-0", want: []string{`version: "v1.32.0"`}},
 		{name: "named version newer than the request is not preferred", constraint: "<1.25.0 || 1.30.5", requested: "v1.28.0", want: []string{`version: "v1.24.0"`}},
@@ -223,8 +228,10 @@ func TestDryRunHelmChartKubeVersion(t *testing.T) {
 }
 
 func TestDryRunHelmChartNoUsableKubeVersion(t *testing.T) {
-	if _, err := DryRunHelmChart(chartWithKubeVersion(">=1.30.0 <1.30.0"), ""); err == nil {
-		t.Error("expected an error for a constraint no version satisfies")
+	for _, constraint := range []string{">=1.30.0 <1.30.0", ">1.24.3 <1.24.4"} {
+		if _, err := DryRunHelmChart(chartWithKubeVersion(constraint), ""); err == nil {
+			t.Errorf("expected an error for %q, which no version satisfies", constraint)
+		}
 	}
 	if _, err := DryRunHelmChart(chartWithKubeVersion(""), "not-a-version"); err == nil {
 		t.Error("expected an error for an invalid requested version")

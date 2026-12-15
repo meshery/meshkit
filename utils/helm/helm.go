@@ -77,13 +77,12 @@ func selectKubeVersion(constraint, requested string) (*chartutil.KubeVersion, er
 	if err != nil {
 		return nil, err
 	}
-	var best *semver.Version
-	for _, candidate := range kubeVersionCandidates(constraint, limit) {
-		if !chartutil.IsCompatibleRange(constraint, candidate.String()) {
-			continue
-		}
-		if best == nil || isBetterKubeVersion(candidate, best, limit) {
-			best = candidate
+	named := namedKubeVersions(constraint)
+	best := bestKubeVersion(constraint, limit, kubeVersionCandidates(named, limit))
+	if best == nil || best.Prerelease() != "" {
+		// A range such as ">1.24.3 <1.25.0" allows releases but names none of them.
+		if next := bestKubeVersion(constraint, limit, nextPatches(named)); next != nil {
+			best = next
 		}
 	}
 	if best == nil {
@@ -98,21 +97,52 @@ func selectKubeVersion(constraint, requested string) (*chartutil.KubeVersion, er
 	}, nil
 }
 
+// bestKubeVersion returns the candidate to render the chart for, or nil when the
+// constraint allows none of them.
+func bestKubeVersion(constraint string, limit *semver.Version, candidates []*semver.Version) *semver.Version {
+	var best *semver.Version
+	for _, candidate := range candidates {
+		if !chartutil.IsCompatibleRange(constraint, candidate.String()) {
+			continue
+		}
+		if best == nil || isBetterKubeVersion(candidate, best, limit) {
+			best = candidate
+		}
+	}
+	return best
+}
+
+// namedKubeVersions returns the full versions written in the constraint.
+func namedKubeVersions(constraint string) []*semver.Version {
+	var versions []*semver.Version
+	for _, name := range namedVersions.FindAllString(constraint, -1) {
+		if named, err := semver.NewVersion(name); err == nil {
+			versions = append(versions, named)
+		}
+	}
+	return versions
+}
+
+// nextPatches returns the release one patch after each given version.
+func nextPatches(versions []*semver.Version) []*semver.Version {
+	var next []*semver.Version
+	for _, v := range versions {
+		next = append(next, semver.New(v.Major(), v.Minor(), v.Patch()+1, "", ""))
+	}
+	return next
+}
+
 // kubeVersionCandidates returns the minors before limit at patch zero, and the
-// versions written in the constraint both as written and without their suffix.
-func kubeVersionCandidates(constraint string, limit *semver.Version) []*semver.Version {
+// named versions both as written and without their suffix.
+func kubeVersionCandidates(named []*semver.Version, limit *semver.Version) []*semver.Version {
 	// Bound the search even when a caller supplies an unusually large minor.
 	const maxFallbackMinor = 255
 	var candidates []*semver.Version
 	for minor := min(limit.Minor(), maxFallbackMinor+1); minor > 0; minor-- {
 		candidates = append(candidates, semver.New(limit.Major(), minor-1, 0, "", ""))
 	}
-	for _, name := range namedVersions.FindAllString(constraint, -1) {
-		named, err := semver.NewVersion(name)
-		if err != nil {
-			continue
-		}
-		candidates = append(candidates, semver.New(named.Major(), named.Minor(), named.Patch(), "", ""), named)
+	for _, v := range named {
+		candidates = append(candidates, semver.New(v.Major(), v.Minor(), v.Patch(), "", ""), v)
 	}
 	return candidates
 }
@@ -144,8 +174,10 @@ func isBetterKubeVersion(a, b, limit *semver.Version) bool {
 // looks at earlier minors of the same major at patch zero, starting no higher
 // than minor 255, and at the full versions written in the constraint. Of those
 // the chart allows, it uses the newest one up to the preferred version, or else
-// the closest later one. A prerelease is used only when no release fits. If no
-// version fits, Helm reports the incompatibility.
+// the closest later one. If none of those releases fits, it tries the next patch
+// after each version written in the constraint, so ">1.24.3 <1.25.0" renders for
+// 1.24.4. A prerelease is used only when no release fits. If no version fits,
+// Helm reports the incompatibility.
 //
 // It appends only hooks whose events include pre-install or post-install,
 // preserving their annotations and the order Helm returns them in.
