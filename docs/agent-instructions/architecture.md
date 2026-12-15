@@ -117,6 +117,18 @@ Intentionally reusable across Meshery services and tools:
   as part of the package (meshery/meshery#10504). `generators/github/temp_dir_test.go`
   checks that generation leaves the temp root as it found it.
 
+## Helm chart export
+
+[`converter/helm.go`](../../converter/helm.go) packages the generated Kubernetes manifest
+as `templates/manifest.yaml`. Before writing that file, the converter escapes every `{{`
+so Helm reproduces the original text when it renders the chart. This preserves expressions
+embedded in Kubernetes configuration, such as Prometheus alert messages. It also leaves
+intentional Helm expressions such as `{{ .Values.x }}` as literal text. The exported
+chart supplies no values for those expressions.
+
+[`converter/tests/helm_render_test.go`](../../converter/tests/helm_render_test.go) renders
+the packaged chart and checks the resulting manifest, including multi-resource designs.
+
 ## Executable entrypoints (`cmd/`)
 
 - `cmd/errorutil` - the error-code utility described above.
