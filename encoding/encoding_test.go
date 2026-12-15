@@ -131,6 +131,24 @@ func TestMarshal_LegacyYAMLType(t *testing.T) {
 	}
 }
 
+// A map with bool keys cannot go through JSON, so Marshal writes it as YAML,
+// and a text that starts with a line break keeps it (meshery/meshkit issue 1320).
+func TestMarshal_YAMLKeepsLeadingNewline(t *testing.T) {
+	for _, text := range []string{"\nx", "\n", "\n\nabc", "\n  abc\ndef\n"} {
+		result, err := Marshal(map[bool]string{true: text})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		var check map[bool]string
+		if err := yamlnew.Unmarshal(result, &check); err != nil {
+			t.Fatalf("output is not valid YAML: %v\n%s", err, result)
+		}
+		if check[true] != text {
+			t.Errorf("text = %q, want %q; output:\n%s", check[true], text, result)
+		}
+	}
+}
+
 func TestMarshal_Struct(t *testing.T) {
 	type sample struct {
 		Name  string `json:"name"`

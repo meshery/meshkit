@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/logger"
 	"github.com/meshery/meshkit/models/meshmodel/entity"
 	log "github.com/sirupsen/logrus"
@@ -416,10 +417,6 @@ func WriteYamlToFile[K any](outputPath string, data K) (err error) {
 	}
 	defer func() { _ = file.Close() }()
 
-	encoder := yaml.NewEncoder(file)
-	encoder.SetIndent(2)
-
-	defer func() { _ = encoder.Close() }()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			switch value := recovered.(type) {
@@ -431,7 +428,7 @@ func WriteYamlToFile[K any](outputPath string, data K) (err error) {
 		}
 	}()
 
-	if err := encoder.Encode(data); err != nil {
+	if err := yamlwrite.Encode(file, data, 2); err != nil {
 		return ErrMarshal(err)
 	}
 
