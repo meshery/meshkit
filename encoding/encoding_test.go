@@ -1,8 +1,11 @@
 package encoding
 
 import (
+	"encoding/json"
 	"testing"
 
+	"github.com/meshery/meshkit/errors"
+	yamlnew "go.yaml.in/yaml/v3"
 	"gopkg.in/yaml.v3"
 )
 
@@ -57,6 +60,29 @@ func TestUnmarshal_YAMLNode(t *testing.T) {
 	}
 }
 
+// legacyYAML reads and writes itself through the node type of gopkg.in/yaml.v3,
+// as types in the projects that import MeshKit can.
+type legacyYAML struct{ text string }
+
+func (l *legacyYAML) UnmarshalYAML(node *yaml.Node) error {
+	l.text = "read " + node.Value
+	return nil
+}
+
+func (l legacyYAML) MarshalYAML() (interface{}, error) {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: l.text}, nil
+}
+
+func TestUnmarshal_LegacyYAMLType(t *testing.T) {
+	var out map[string]legacyYAML
+	if err := Unmarshal([]byte("key: value\n"), &out); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := out["key"].text; got != "read value" {
+		t.Errorf("text = %q, want %q", got, "read value")
+	}
+}
+
 func TestUnmarshal_EmptyJSON(t *testing.T) {
 	input := []byte(`{}`)
 	var result map[string]interface{}
@@ -91,6 +117,17 @@ func TestMarshal_JSON(t *testing.T) {
 	expected := "{\n  \"hello\": \"world\"\n}"
 	if string(result) != expected {
 		t.Errorf("expected %q, got %q", expected, string(result))
+	}
+}
+
+// A map with bool keys cannot go through JSON, so Marshal writes it as YAML.
+func TestMarshal_LegacyYAMLType(t *testing.T) {
+	result, err := Marshal(map[bool]legacyYAML{true: {text: "hello"}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got, want := string(result), "true: hello\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
 	}
 }
 
@@ -140,6 +177,34 @@ func TestToYaml_FromYAML(t *testing.T) {
 	}
 	if check["name"] != "test" {
 		t.Errorf("expected name=test, got %v", check["name"])
+	}
+}
+
+// Line breaks at the start of a text are part of it.
+func TestToYaml_LeadingNewline(t *testing.T) {
+	for _, text := range []string{"\nabc\n", "\n\nabc", "\n  abc\ndef\n", "\n"} {
+		input, err := json.Marshal(map[string]string{"text": text})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		result, err := ToYaml(input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		var check map[string]string
+		if err := yamlnew.Unmarshal(result, &check); err != nil {
+			t.Fatalf("output is not valid YAML: %v", err)
+		}
+		if check["text"] != text {
+			t.Errorf("text = %q, want %q", check["text"], text)
+		}
+	}
+}
+
+func TestToYaml_Invalid(t *testing.T) {
+	_, err := ToYaml([]byte("a: b: c"))
+	if code := errors.GetCode(err); code != ErrDecodeYamlCode {
+		t.Errorf("error code = %q, want %q (%v)", code, ErrDecodeYamlCode, err)
 	}
 }
 

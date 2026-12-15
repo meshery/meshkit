@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"fmt"
 
-	"gopkg.in/yaml.v3"
+	// gopkg.in/yaml.v3 drops a line break at the start of a text.
+	"go.yaml.in/yaml/v3"
 )
 
 // ToYaml converts input JSON (or YAML) data into YAML while preserving key order.
@@ -12,9 +13,9 @@ import (
 // maps do not preserve field order.
 func ToYaml(data []byte) ([]byte, error) {
 	var out yaml.Node
-	err := Unmarshal(data, &out)
+	err := yaml.Unmarshal(data, &out)
 	if err != nil {
-		return nil, err
+		return nil, ErrDecodeYaml(err)
 	}
 
 	if len(out.Content) == 0 {
