@@ -37,7 +37,7 @@ type ValidationDetails struct {
 // ValidationDetailsFromError extracts structured validation details from a MeshKit validation error.
 func ValidationDetailsFromError(err error) (ValidationDetails, bool) {
 	var meshkitError *meshkiterrors.ErrorV2
-	if !stderrors.As(err, &meshkitError) {
+	if !stderrors.As(err, &meshkitError) || meshkitError == nil {
 		return ValidationDetails{}, false
 	}
 
