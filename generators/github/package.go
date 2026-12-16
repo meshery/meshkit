@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
 	"github.com/meshery/meshkit/utils/component"
 	"github.com/meshery/meshkit/utils/kubernetes"
@@ -61,7 +62,7 @@ func (gp GitHubPackage) GenerateComponents(group string) ([]_component.Component
 			return components, ErrGenerateGitHubPackage(fmt.Errorf("error decoding yaml: %w", err), gp.Name)
 		}
 
-		resourceBytes, err := yaml.Marshal(crd)
+		resourceBytes, err := yamlwrite.Marshal(crd, 4)
 		if err != nil {
 			return components, ErrGenerateGitHubPackage(fmt.Errorf("error marshaling yaml: %w", err), gp.Name)
 		}

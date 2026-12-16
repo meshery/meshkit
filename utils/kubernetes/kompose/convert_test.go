@@ -8,7 +8,8 @@ import (
 
 // formatComposeFile rewrites the compose version as text so that 3.3 and
 // "3.3" read the same; the text it writes reads back as the text it read,
-// including a leading line break (meshery/meshkit issue 1320).
+// including a leading line break (meshery/meshkit issue 1320) or a leading
+// tab before a line break.
 func TestFormatComposeFile_KeepsVersionText(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -18,6 +19,7 @@ func TestFormatComposeFile_KeepsVersionText(t *testing.T) {
 		{"number", "version: 3.3\nservices:\n  web:\n    image: nginx\n", "3.3"},
 		{"quoted", "version: \"3.8\"\nservices:\n  web:\n    image: nginx\n", "3.8"},
 		{"leading line break", "version: \"\\n3\"\n", "\n3"},
+		{"leading tab", "version: \"\\t\\n3\"\n", "\t\n3"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

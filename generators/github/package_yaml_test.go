@@ -7,7 +7,8 @@ import (
 
 // GenerateComponents reads each manifest in the package and writes it back as
 // YAML before building a component from it; a description that starts with a
-// line break keeps it in the component's schema (meshery/meshkit issue 1320).
+// line break keeps it in the component's schema (meshery/meshkit issue 1320),
+// and one that starts with a tab still reads back.
 func TestGenerateComponents_KeepsLeadingNewline(t *testing.T) {
 	const manifest = `apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -35,6 +36,7 @@ spec:
             properties:
               replicas:
                 type: integer
+                description: "\tNumber of widgets.\nDefaults to 1.\n"
 `
 	gp := GitHubPackage{Name: "widgets", manifest: []byte(manifest), SourceURL: "https://example.com/widgets.yaml"}
 	comps, err := gp.GenerateComponents("")
@@ -52,6 +54,11 @@ spec:
 		Properties struct {
 			Spec struct {
 				Description string `json:"description"`
+				Properties  struct {
+					Replicas struct {
+						Description string `json:"description"`
+					} `json:"replicas"`
+				} `json:"properties"`
 			} `json:"spec"`
 		} `json:"properties"`
 	}
@@ -60,5 +67,8 @@ spec:
 	}
 	if got, want := schema.Properties.Spec.Description, "\nWidget settings.\n"; got != want {
 		t.Errorf("spec description = %q, want %q; schema:\n%s", got, want, comp.Component.Schema)
+	}
+	if got, want := schema.Properties.Spec.Properties.Replicas.Description, "\tNumber of widgets.\nDefaults to 1.\n"; got != want {
+		t.Errorf("replicas description = %q, want %q; schema:\n%s", got, want, comp.Component.Schema)
 	}
 }

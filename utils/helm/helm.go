@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
 	// gopkg.in/yaml.v3 drops a line break at the start of a text.
 	"go.yaml.in/yaml/v3"
@@ -116,7 +117,7 @@ func writeToFile(w io.Writer, path string) error {
 	if err != nil {
 		return utils.ErrWriteFile(err, path)
 	}
-	byt, err := yaml.Marshal(manifest)
+	byt, err := yamlwrite.Marshal(manifest, 4)
 
 	if err != nil {
 		return utils.ErrWriteFile(err, path)

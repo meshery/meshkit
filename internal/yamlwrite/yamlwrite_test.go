@@ -3,9 +3,11 @@ package yamlwrite
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
+	yamlv2 "gopkg.in/yaml.v2"
 	legacyyaml "gopkg.in/yaml.v3"
 )
 
@@ -112,5 +114,206 @@ func TestEncode_MarshalerError(t *testing.T) {
 	err := Encode(&buf, map[string]any{"item": failingMarshaler{}}, 2)
 	if !errors.Is(err, errMarshal) {
 		t.Fatalf("error = %v, want %v; output:\n%s", err, errMarshal, buf.String())
+	}
+}
+
+// The three YAML parsers that read what MeshKit writes.
+var decoders = map[string]func([]byte, any) error{
+	"go.yaml.in/yaml/v3": yaml.Unmarshal,
+	"gopkg.in/yaml.v3":   legacyyaml.Unmarshal,
+	"gopkg.in/yaml.v2":   yamlv2.Unmarshal,
+}
+
+// A text that starts with a tab and spans lines, such as the recipe lines of
+// a Makefile kept in a ConfigMap, reads back exactly with every parser
+// wherever it sits in the value (meshery/meshkit, follow-up to the same fix
+// in encoding.ToYaml). The emitters write such a text as a literal block that
+// all three parsers reject.
+func TestEncode_LeadingTab(t *testing.T) {
+	const recipe = "\tgo build ./...\n\tgo test ./...\n"
+	type configMap struct {
+		Data map[string]string `yaml:"data"`
+	}
+	tests := []struct {
+		name string
+		in   any
+		read func(decode func([]byte, any) error, out []byte) (string, error)
+	}{
+		{"struct field", configMap{Data: map[string]string{"recipe": recipe}}, func(decode func([]byte, any) error, out []byte) (string, error) {
+			var got configMap
+			err := decode(out, &got)
+			return got.Data["recipe"], err
+		}},
+		{"sequence item", []string{recipe}, func(decode func([]byte, any) error, out []byte) (string, error) {
+			var got []string
+			err := decode(out, &got)
+			if len(got) != 1 {
+				return "", err
+			}
+			return got[0], err
+		}},
+		{"map key", map[string]int{recipe: 1}, func(decode func([]byte, any) error, out []byte) (string, error) {
+			var got map[string]int
+			err := decode(out, &got)
+			for key := range got {
+				return key, err
+			}
+			return "", err
+		}},
+		{"document", recipe, func(decode func([]byte, any) error, out []byte) (string, error) {
+			var got string
+			err := decode(out, &got)
+			return got, err
+		}},
+		{"gopkg.in/yaml.v3 node beside it", map[string]any{"recipe": recipe, "name": legacyText{text: "build"}}, func(decode func([]byte, any) error, out []byte) (string, error) {
+			var got map[string]string
+			err := decode(out, &got)
+			return got["recipe"], err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := Marshal(tt.in, 2)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			for name, decode := range decoders {
+				got, err := tt.read(decode, out)
+				if err != nil {
+					t.Errorf("%s cannot read the output: %v\n%s", name, err, out)
+					continue
+				}
+				if got != recipe {
+					t.Errorf("%s: text = %q, want %q; output:\n%s", name, got, recipe, out)
+				}
+			}
+		})
+	}
+}
+
+// Only the text that starts with a tab changes: a Makefile whose tabs come
+// after its first line keeps its literal block in the same document.
+func TestEncode_LeadingTabQuotesOnlyThatText(t *testing.T) {
+	in := map[string]string{
+		"Makefile": "all:\n\tgo build ./...\n",
+		"recipe":   "\tgo build ./...\n",
+	}
+	out, err := Marshal(in, 2)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := "Makefile: |\n  all:\n  \tgo build ./...\nrecipe: \"\\tgo build ./...\\n\"\n"
+	if string(out) != want {
+		t.Errorf("output = %q, want %q", out, want)
+	}
+}
+
+// Tabs are stood in for by a character the text does not contain while the
+// document is read back, so a text holding the first such candidate keeps it.
+func TestEncode_LeadingTabKeepsOtherCharacters(t *testing.T) {
+	in := map[string]string{"private": "\ue000\t\ue001", "recipe": "\tgo build ./...\n"}
+	out, err := Marshal(in, 2)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var got map[string]string
+	if err := yaml.Unmarshal(out, &got); err != nil {
+		t.Fatalf("output is not valid YAML: %v\n%s", err, out)
+	}
+	for key, text := range in {
+		if got[key] != text {
+			t.Errorf("%s = %q, want %q; output:\n%s", key, got[key], text, out)
+		}
+	}
+}
+
+// An Encoder separates its documents as yaml.Encoder does, and repairs each.
+func TestEncoder_Documents(t *testing.T) {
+	var buf bytes.Buffer
+	enc := NewEncoder(&buf, 2)
+	for _, doc := range []any{map[string]int{"a": 1}, map[string]string{"b": "\tx\ny"}} {
+		if err := enc.Encode(doc); err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+	}
+	if got, want := buf.String(), "a: 1\n---\nb: \"\\tx\\ny\"\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+}
+
+// A document that is unreadable for another reason as well is left as the
+// emitter wrote it, rather than turned into one that reads back wrong. At
+// indent 4 the emitter gives a sequence item that starts with spaces an
+// indentation indicator its lines do not follow, so "  \t\n" would read back
+// as "\t\n" once the second item's tab no longer stops the parser.
+func TestMarshal_OtherUnreadableDocumentUnchanged(t *testing.T) {
+	out, err := Marshal([]string{"  \t\n", "\tx\ny"}, 4)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if got, want := string(out), "- |4\n    \t\n- |-\n  \tx\n  y\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+}
+
+// failAfter accepts writes until it has taken limit bytes, then keeps the
+// part that fits and fails, like a full disk.
+type failAfter struct {
+	bytes.Buffer
+	limit int
+}
+
+var errFull = errors.New("no space left")
+
+func (f *failAfter) Write(p []byte) (int, error) {
+	room := f.limit - f.Len()
+	if len(p) > room {
+		f.Buffer.Write(p[:room])
+		return room, errFull
+	}
+	return f.Buffer.Write(p)
+}
+
+// Once a write fails the stream may end inside a document, so the Encoder
+// refuses later documents instead of appending them to the broken one
+// (review of meshery/meshkit pull request 1328).
+func TestEncoder_StopsAfterWriteError(t *testing.T) {
+	w := &failAfter{limit: 3}
+	enc := NewEncoder(w, 2)
+	if err := enc.Encode(map[string]string{"name": "demo"}); !errors.Is(err, errFull) {
+		t.Fatalf("first Encode error = %v, want %v", err, errFull)
+	}
+	w.limit = 1 << 20
+	if err := enc.Encode(map[string]string{"kind": "ConfigMap"}); !errors.Is(err, errFull) {
+		t.Fatalf("second Encode error = %v, want %v", err, errFull)
+	}
+	if got, want := w.String(), "nam"; got != want {
+		t.Errorf("stream = %q, want only the part written before the failure, %q", got, want)
+	}
+}
+
+// A text that holds every rune of the private use area leaves no stand-in
+// for its tabs, so the document is returned as the emitter wrote it.
+func TestMarshal_NoFreeStandIn(t *testing.T) {
+	var private strings.Builder
+	for r := rune(0xE000); r <= 0xF8FF; r++ {
+		private.WriteRune(r)
+	}
+	in := map[string]string{"private": private.String(), "recipe": "\tgo build ./...\n"}
+	out, err := Marshal(in, 2)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var asWritten bytes.Buffer
+	enc := yaml.NewEncoder(&asWritten)
+	enc.SetIndent(2)
+	if err := enc.Encode(in); err != nil {
+		t.Fatalf("yaml.Encoder: %v", err)
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatalf("yaml.Encoder: %v", err)
+	}
+	if !bytes.Equal(out, asWritten.Bytes()) {
+		t.Errorf("output ends %q, want the emitter's text, which ends %q", out[len(out)-40:], asWritten.Bytes()[asWritten.Len()-40:])
 	}
 }

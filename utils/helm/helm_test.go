@@ -13,7 +13,7 @@ import (
 
 // A manifest that is not part of a Helm chart is read and written back as
 // YAML; a text that starts with a line break keeps it (meshery/meshkit
-// issue 1320).
+// issue 1320), and one that starts with a tab still reads back.
 func TestConvertToK8sManifest_KeepsLeadingNewline(t *testing.T) {
 	const manifest = `apiVersion: v1
 kind: ConfigMap
@@ -27,6 +27,7 @@ data:
 
     Welcome
   empty-first-line: "\n"
+  recipe: "\tgo build ./...\n\tgo test ./...\n"
 `
 	path := filepath.Join(t.TempDir(), "configmap.yaml")
 	if err := os.WriteFile(path, []byte(manifest), 0o600); err != nil {
@@ -72,6 +73,7 @@ data:
 		"start.sh":         "\n#!/bin/sh\necho ready\n",
 		"banner":           "\nWelcome\n",
 		"empty-first-line": "\n",
+		"recipe":           "\tgo build ./...\n\tgo test ./...\n",
 	}
 	for key, text := range want {
 		if got.Data[key] != text {
