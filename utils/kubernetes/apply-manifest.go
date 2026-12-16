@@ -313,9 +313,12 @@ func createObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 	object, err = restHelper.Create(namespace, update, obj)
 	if err != nil {
 		if kubeerror.IsAlreadyExists(err) && update {
+			if er = keepJobSelector(restHelper, namespace, name, obj); er != nil {
+				return nil, er
+			}
 			object, er = replaceObject(restHelper, namespace, name, obj)
 			if er != nil {
-				if (kubeerror.IsInvalid(er) && strings.Contains(er.Error(), "field is immutable")) || (kubeerror.IsInvalid(er) && strings.Contains(er.Error(), "primary clusterIP can not be unset")) {
+				if kubeerror.IsInvalid(er) && strings.Contains(er.Error(), "primary clusterIP can not be unset") {
 					return object, nil
 				}
 				return nil, er
@@ -327,6 +330,53 @@ func createObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 	}
 
 	return object, nil
+}
+
+// keepJobSelector copies the selector and pod labels the API server generated
+// for an existing Job onto the manifest that is about to replace it. Without
+// them, replacing a Job with an unchanged manifest is rejected as a change to
+// immutable fields. A manifest that sets its own selector is left as it is.
+func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj runtime.Object) error {
+	job, ok := obj.(*unstructured.Unstructured)
+	if !ok || job.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
+		return nil
+	}
+	if _, found, _ := unstructured.NestedMap(job.Object, "spec", "selector"); found {
+		return nil
+	}
+
+	current, err := restHelper.Get(namespace, name)
+	if err != nil {
+		return err
+	}
+	live, ok := current.(*unstructured.Unstructured)
+	if !ok {
+		return nil
+	}
+	selector, found, err := unstructured.NestedMap(live.Object, "spec", "selector")
+	if err != nil || !found {
+		return err
+	}
+	liveLabels, _, err := unstructured.NestedStringMap(live.Object, "spec", "template", "metadata", "labels")
+	if err != nil {
+		return err
+	}
+	labels, _, err := unstructured.NestedStringMap(job.Object, "spec", "template", "metadata", "labels")
+	if err != nil {
+		return err
+	}
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	for _, key := range []string{"controller-uid", "job-name", "batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name"} {
+		if value, ok := liveLabels[key]; ok {
+			labels[key] = value
+		}
+	}
+	if err := unstructured.SetNestedStringMap(job.Object, labels, "spec", "template", "metadata", "labels"); err != nil {
+		return err
+	}
+	return unstructured.SetNestedMap(job.Object, selector, "spec", "selector")
 }
 
 func deleteObject(restHelper *resource.Helper, namespace string, obj runtime.Object) (runtime.Object, error) {
