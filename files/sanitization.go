@@ -130,6 +130,10 @@ func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 		// Use the resolved absolute path safely
 		targetPath = absTargetPath
 
+		if header.Typeflag == tar.TypeSymlink || header.Typeflag == tar.TypeLink {
+			return errLinkEntry(header.Name)
+		}
+
 		// Use an anonymous function to ensure file descriptors are closed immediately
 		if err := func() error {
 			// Ensure the parent directory exists
@@ -166,6 +170,13 @@ func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 	return nil
 }
 
+// errLinkEntry refuses a symlink or hard link in an archive. Written as a regular
+// file it would silently lose its content, and created as a link it could lead
+// later entries out of the output directory.
+func errLinkEntry(name string) error {
+	return fmt.Errorf("archive entry %q is a link, which is not supported: add the file itself to the archive instead", name)
+}
+
 // ExtractZipFromBytes takes a []byte representing a ZIP file and extracts it to the specified output directory.
 func ExtractZipFromBytes(data []byte, outputDir string) error {
 	// Create a bytes.Reader from the input byte slice
@@ -199,6 +210,10 @@ func ExtractZipFromBytes(data []byte, outputDir string) error {
 		}
 		// Use the resolved absolute path safely
 		filePath = absFilePath
+
+		if file.Mode()&os.ModeSymlink != 0 {
+			return errLinkEntry(file.Name)
+		}
 
 		// Use an anonymous function to ensure file descriptors are closed immediately
 		if err := func() error {
