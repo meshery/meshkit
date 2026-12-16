@@ -32,6 +32,8 @@ type ApplyOptions struct {
 // If the namespace does not exist, it is created when the credentials allow it.
 // Credentials that cannot create namespaces are still allowed through, and the
 // resource operation reports whether they can act inside the namespace.
+// An update that changes an immutable field returns the API server's error,
+// unless ApplyOptions.IgnoreErrors is set.
 func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) error {
 	manifests := splitManifests(contents)
 
