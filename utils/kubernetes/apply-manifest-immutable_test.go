@@ -176,6 +176,8 @@ func TestApplyManifestUpdateOfImmutableFields(t *testing.T) {
 		{name: "job with empty selector", manifest: job("once", `"selector":{},`, ownLabels, "busybox:1.35")},
 		{name: "job with null selector", manifest: job("once", `"selector":null,`, ownLabels, "busybox:1.35")},
 		{name: "job with null match labels", manifest: job("once", `"selector":{"matchLabels":null},`, ownLabels, "busybox:1.35")},
+		{name: "job with empty match labels", manifest: job("once", `"selector":{"matchLabels":{}},`, ownLabels, "busybox:1.35")},
+		{name: "job with empty match expressions", manifest: job("once", `"selector":{"matchExpressions":[]},`, ownLabels, "busybox:1.35")},
 		{name: "job with null pod labels", manifest: bareJob(`"labels":{}`, `"labels":null`)},
 		{name: "job with null pod metadata", manifest: bareJob(`"metadata":{"labels":{}}`, `"metadata":null`)},
 		{name: "job with null pod label value", manifest: job("once", "", `"app":null`, "busybox:1.35"), rejected: true},
