@@ -27,6 +27,12 @@ import (
 // A text that starts with a tab and spans lines is written double-quoted
 // instead of as the literal block both emitters write for it, which no YAML
 // parser of this module reads back; see readable.
+//
+// Write at indent 2. At any other indent, such as the 4 yaml.Marshal uses,
+// both emitters give a block scalar inside a sequence item an indentation
+// indicator its lines do not follow, so a text in a list that spans lines and
+// starts with a space or a line break reads back wrong or not at all; the
+// repair here does not cover that.
 func Encode(w io.Writer, in any, indent int) error {
 	out, err := Marshal(in, indent)
 	if err != nil {
@@ -37,7 +43,7 @@ func Encode(w io.Writer, in any, indent int) error {
 }
 
 // Marshal returns in as one YAML document indented by indent spaces, written
-// as Encode writes it. yaml.Marshal of go.yaml.in/yaml/v3 indents by 4.
+// as Encode writes it.
 func Marshal(in any, indent int) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := emit(&buf, in, indent); err != nil {
