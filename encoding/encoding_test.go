@@ -6,6 +6,7 @@ import (
 
 	"github.com/meshery/meshkit/errors"
 	yamlnew "go.yaml.in/yaml/v3"
+	yamlv2 "gopkg.in/yaml.v2"
 	"gopkg.in/yaml.v3"
 )
 
@@ -216,6 +217,61 @@ func TestToYaml_LeadingNewline(t *testing.T) {
 		if check["text"] != text {
 			t.Errorf("text = %q, want %q", check["text"], text)
 		}
+	}
+}
+
+// A text that starts with a tab and spans lines, such as a Makefile recipe
+// kept in a ConfigMap, reads back exactly with each YAML library Meshery
+// components decode with. Written as a literal block, gopkg.in/yaml.v2 and both
+// yaml.v3 modules reject it: "found a tab character where an indentation space
+// is expected".
+func TestToYaml_LeadingTab(t *testing.T) {
+	decoders := map[string]func([]byte, any) error{
+		"go.yaml.in/yaml/v3": yamlnew.Unmarshal,
+		"gopkg.in/yaml.v3":   yaml.Unmarshal,
+		"gopkg.in/yaml.v2":   yamlv2.Unmarshal,
+	}
+	for _, text := range []string{"\t\nx", "\tgo build ./...\n\tgo test ./...\n", "all:\n\tgo build ./...\n"} {
+		input, err := json.Marshal(map[string]string{"text": text})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		result, err := ToYaml(input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		for name, decode := range decoders {
+			var check map[string]string
+			if err := decode(result, &check); err != nil {
+				t.Errorf("%s cannot read the output for %q: %v\n%s", name, text, err, result)
+				continue
+			}
+			if check["text"] != text {
+				t.Errorf("%s: text = %q, want %q", name, check["text"], text)
+			}
+		}
+	}
+}
+
+// Only a leading tab needs quoting: a Makefile whose recipe lines start with a
+// tab after its first line still reads back from a literal block, which keeps
+// it readable.
+func TestToYaml_TabAfterFirstLineKeepsLiteralBlock(t *testing.T) {
+	input, err := json.Marshal(map[string]string{"text": "all:\n\tgo build ./...\n"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	result, err := ToYaml(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var doc yamlnew.Node
+	if err := yamlnew.Unmarshal(result, &doc); err != nil {
+		t.Fatalf("output is not valid YAML: %v\n%s", err, result)
+	}
+	value := doc.Content[0].Content[1]
+	if value.Style != yamlnew.LiteralStyle {
+		t.Errorf("text style = %v, want literal block; output:\n%s", value.Style, result)
 	}
 }
 
