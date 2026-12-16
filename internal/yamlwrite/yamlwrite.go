@@ -302,20 +302,25 @@ func holdsLegacyNodeChildren(v reflect.Value) (bool, error) {
 		t := v.Type()
 		for i := 0; i < v.NumField(); i++ {
 			field := t.Field(i)
-			if (!field.IsExported() && !field.Anonymous) || field.Tag.Get("yaml") == "-" {
+			if !field.IsExported() && !field.Anonymous {
+				continue
+			}
+			if yamlTag(field) == "-" {
 				continue
 			}
 			value := v.Field(i)
-			// A field the encoder omits is never marshaled, so neither its
-			// MarshalYAML method nor an error from it is reached.
-			if isOmitted(field, value) {
-				continue
-			}
 			var found bool
 			var err error
 			if hasYamlOption(field, "inline") {
+				// The encoder flattens an inline field and does not apply that
+				// field's own omitempty to what it inlines.
 				found, err = holdsLegacyNodeInlined(value)
 			} else {
+				// A field the encoder omits is never marshaled, so neither its
+				// MarshalYAML method nor an error from it is reached.
+				if isOmitted(field, value) {
+					continue
+				}
 				found, err = holdsLegacyNode(value)
 			}
 			if found || err != nil {
@@ -336,12 +341,35 @@ func holdsLegacyNodeInlined(v reflect.Value) (bool, error) {
 		}
 		v = v.Elem()
 	}
+	// A struct whose pointer unmarshals itself is left out of the fields the
+	// encoder writes, so nothing inside it is reached.
+	if v.Kind() == reflect.Struct {
+		pointer := reflect.PointerTo(v.Type())
+		if pointer.Implements(unmarshalerType) || pointer.Implements(legacyUnmarshalerType) {
+			return false, nil
+		}
+	}
 	return holdsLegacyNodeChildren(v)
+}
+
+var (
+	unmarshalerType       = reflect.TypeOf((*yaml.Unmarshaler)(nil)).Elem()
+	legacyUnmarshalerType = reflect.TypeOf((*legacyyaml.Unmarshaler)(nil)).Elem()
+)
+
+// yamlTag returns the struct tag the encoder reads for the field: the yaml
+// tag when there is one, and otherwise a bare tag that holds no colon.
+func yamlTag(field reflect.StructField) string {
+	tag := field.Tag.Get("yaml")
+	if tag == "" && !strings.Contains(string(field.Tag), ":") {
+		tag = string(field.Tag)
+	}
+	return tag
 }
 
 // hasYamlOption reports whether the field's yaml tag carries the option.
 func hasYamlOption(field reflect.StructField, option string) bool {
-	for _, flag := range strings.Split(field.Tag.Get("yaml"), ",")[1:] {
+	for _, flag := range strings.Split(yamlTag(field), ",")[1:] {
 		if flag == option {
 			return true
 		}
