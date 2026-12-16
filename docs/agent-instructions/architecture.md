@@ -56,7 +56,12 @@ Intentionally reusable across Meshery services and tools:
   `gopkg.in/yaml.v3` `Node`; the maintained library would write such a node's fields
   instead of its value. `encoding.Unmarshal` still reads with `gopkg.in/yaml.v3`, because
   callers' `UnmarshalYAML(*yaml.Node)` methods take that library's `Node`. Call
-  `yamlwrite.Marshal`, `Encode` or `NewEncoder` rather than `yaml.Marshal` for new writers.
+  `yamlwrite.Marshal`, `Encode` or `NewEncoder` rather than `yaml.Marshal` for new writers,
+  and pass indent 2, as every writer does. At any other indent, including the 4 that
+  `yaml.Marshal` uses, both emitters give a literal block inside a sequence item an
+  indentation indicator its lines do not follow, so a list item that spans lines and starts
+  with a space or a line break (a container's `command`, a CRD's
+  `x-kubernetes-validations` rule) reads back wrong or not at all.
 - The yaml.v3 emitters write a string that spans lines as a literal block (`|`), and when
   the string starts with a tab that block cannot be read back: `gopkg.in/yaml.v2` and both
   yaml.v3 modules reject it with "found a tab character where an indentation space is

@@ -174,7 +174,7 @@ func formatComposeFile(yamlManifest *DockerComposeFile) {
 		return
 	}
 	// so that "3.3" and 3.3 are treated differently by `Kompose`
-	out, err := yamlwrite.Marshal(data, 4)
+	out, err := yamlwrite.Marshal(data, 2)
 	if err != nil {
 		return
 	}

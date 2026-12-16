@@ -72,3 +72,70 @@ spec:
 		t.Errorf("replicas description = %q, want %q; schema:\n%s", got, want, comp.Component.Schema)
 	}
 }
+
+// A text in a list that spans lines and starts with a line break or a space
+// keeps it in the component's schema. At yaml.Marshal's indent of 4 the
+// emitter gives such a list item an indentation indicator its lines do not
+// follow, so the manifest it wrote back could not be read.
+func TestGenerateComponents_KeepsListTexts(t *testing.T) {
+	const manifest = `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+spec:
+  group: example.com
+  names:
+    kind: Widget
+    listKind: WidgetList
+    plural: widgets
+    singular: widget
+  scope: Namespaced
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            x-kubernetes-validations:
+            - rule: "\nself.replicas >= 0\n"
+              message: "  replicas must not be negative\nset replicas to 0 or more\n"
+            properties:
+              replicas:
+                type: integer
+`
+	gp := GitHubPackage{Name: "widgets", manifest: []byte(manifest), SourceURL: "https://example.com/widgets.yaml"}
+	comps, err := gp.GenerateComponents("")
+	if err != nil {
+		t.Fatalf("GenerateComponents: %v", err)
+	}
+	if len(comps) != 1 {
+		t.Fatalf("got %d components, want 1", len(comps))
+	}
+	var schema struct {
+		Properties struct {
+			Spec struct {
+				Validations []struct {
+					Rule    string `json:"rule"`
+					Message string `json:"message"`
+				} `json:"x-kubernetes-validations"`
+			} `json:"spec"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(comps[0].Component.Schema), &schema); err != nil {
+		t.Fatalf("schema is not JSON: %v\n%s", err, comps[0].Component.Schema)
+	}
+	got := schema.Properties.Spec.Validations
+	if len(got) != 1 {
+		t.Fatalf("got %d validations, want 1; schema:\n%s", len(got), comps[0].Component.Schema)
+	}
+	if want := "\nself.replicas >= 0\n"; got[0].Rule != want {
+		t.Errorf("rule = %q, want %q", got[0].Rule, want)
+	}
+	if want := "  replicas must not be negative\nset replicas to 0 or more\n"; got[0].Message != want {
+		t.Errorf("message = %q, want %q", got[0].Message, want)
+	}
+}

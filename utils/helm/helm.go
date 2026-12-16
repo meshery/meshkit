@@ -117,7 +117,7 @@ func writeToFile(w io.Writer, path string) error {
 	if err != nil {
 		return utils.ErrWriteFile(err, path)
 	}
-	byt, err := yamlwrite.Marshal(manifest, 4)
+	byt, err := yamlwrite.Marshal(manifest, 2)
 
 	if err != nil {
 		return utils.ErrWriteFile(err, path)
