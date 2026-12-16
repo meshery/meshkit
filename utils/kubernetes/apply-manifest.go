@@ -314,12 +314,14 @@ func createObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 
 	object, err = restHelper.Create(namespace, update, obj)
 	if err != nil {
-		if kubeerror.IsAlreadyExists(err) && update {
+		if update && (kubeerror.IsAlreadyExists(err) || (kubeerror.IsInvalid(err) && jobExists(restHelper, namespace, name, obj))) {
 			if er = keepJobSelector(restHelper, namespace, name, obj); er != nil {
 				return nil, er
 			}
 			object, er = replaceObject(restHelper, namespace, name, obj)
 			if er != nil {
+				// A redeployed manifest leaves out the clusterIP the API server
+				// assigned, so this one is not a change the user asked for.
 				if kubeerror.IsInvalid(er) && strings.Contains(er.Error(), "primary clusterIP can not be unset") {
 					return object, nil
 				}
@@ -334,18 +336,33 @@ func createObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 	return object, nil
 }
 
+// jobExists reports whether obj is a Job that is already in the cluster. The API
+// server validates a Job's selector before it looks at the name, so a manifest
+// that repeats the live selector without the generated pod labels is refused as
+// invalid on create, not as already existing.
+func jobExists(restHelper *resource.Helper, namespace, name string, obj runtime.Object) bool {
+	if obj.GetObjectKind().GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
+		return false
+	}
+	_, err := restHelper.Get(namespace, name)
+	return err == nil
+}
+
 // keepJobSelector copies the selector and pod labels the API server generated
 // for an existing Job onto the manifest that is about to replace it. Without
 // them, replacing a Job with an unchanged manifest is rejected as a change to
-// immutable fields. A manifest that sets its own selector is left as it is.
+// immutable fields. A selector set in the manifest is kept, and only the
+// generated labels it leaves out are copied.
 func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj runtime.Object) error {
 	job, ok := obj.(*unstructured.Unstructured)
 	if !ok || job.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
 		return nil
 	}
-	if _, found, _ := unstructured.NestedMap(job.Object, "spec", "selector"); found {
-		return nil
+	own, _, err := unstructured.NestedMap(job.Object, "spec", "selector")
+	if err != nil {
+		return err
 	}
+	hasOwnSelector := len(own) > 0
 
 	current, err := restHelper.Get(namespace, name)
 	if err != nil {
@@ -359,6 +376,10 @@ func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj ru
 	if err != nil || !found {
 		return err
 	}
+	// With a manual selector the pod labels are the user's own, not generated.
+	if manual, _, _ := unstructured.NestedBool(live.Object, "spec", "manualSelector"); manual && hasOwnSelector {
+		return nil
+	}
 	liveLabels, _, err := unstructured.NestedStringMap(live.Object, "spec", "template", "metadata", "labels")
 	if err != nil {
 		return err
@@ -371,12 +392,16 @@ func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj ru
 		labels = map[string]string{}
 	}
 	for _, key := range []string{"controller-uid", "job-name", "batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name"} {
-		if value, ok := liveLabels[key]; ok {
+		value, ok := liveLabels[key]
+		if _, set := labels[key]; ok && (!set || !hasOwnSelector) {
 			labels[key] = value
 		}
 	}
 	if err := unstructured.SetNestedStringMap(job.Object, labels, "spec", "template", "metadata", "labels"); err != nil {
 		return err
+	}
+	if hasOwnSelector {
+		return nil
 	}
 	return unstructured.SetNestedMap(job.Object, selector, "spec", "selector")
 }

@@ -18,10 +18,32 @@ const (
 	liveDeployment = `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"demo","resourceVersion":"1"},
 "spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"c","image":"nginx:1.25"}]}}}}`
 	liveJob = `{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"once","namespace":"demo","resourceVersion":"1"},
-"spec":{"selector":{"matchLabels":{"batch.kubernetes.io/controller-uid":"u1"}},"template":{"metadata":{"labels":{"batch.kubernetes.io/controller-uid":"u1","controller-uid":"u1","batch.kubernetes.io/job-name":"once","job-name":"once"}},"spec":{"restartPolicy":"Never","containers":[{"name":"c","image":"busybox:1.35"}]}}}}`
+"spec":{"selector":{"matchLabels":{"batch.kubernetes.io/controller-uid":"u1"}},"template":{"metadata":{"labels":{"app":"once","batch.kubernetes.io/controller-uid":"u1","controller-uid":"u1","batch.kubernetes.io/job-name":"once","job-name":"once"}},"spec":{"restartPolicy":"Never","containers":[{"name":"c","image":"busybox:1.35"}]}}}}`
+	liveManualJob = `{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"manual","namespace":"demo","resourceVersion":"1"},
+"spec":{"manualSelector":true,"selector":{"matchLabels":{"app":"manual"}},"template":{"metadata":{"labels":{"app":"manual","job-name":"custom"}},"spec":{"restartPolicy":"Never","containers":[{"name":"c","image":"busybox:1.35"}]}}}}`
 )
 
-// newImmutableTestClient serves a Deployment and a Job that already exist. A
+// selectorWithoutLabels reports whether a new Job sets its own selector without
+// the pod labels it would need. The API server refuses that before it checks
+// whether the name is taken.
+func selectorWithoutLabels(t *testing.T, body io.Reader) bool {
+	t.Helper()
+	var o unstructured.Unstructured
+	if err := json.NewDecoder(body).Decode(&o.Object); err != nil {
+		t.Errorf("reading request body: %v", err)
+	}
+	selector, _, _ := unstructured.NestedStringMap(o.Object, "spec", "selector", "matchLabels")
+	labels, _, _ := unstructured.NestedStringMap(o.Object, "spec", "template", "metadata", "labels")
+	manual, _, _ := unstructured.NestedBool(o.Object, "spec", "manualSelector")
+	for key, value := range selector {
+		if !manual && labels[key] != value {
+			return true
+		}
+	}
+	return false
+}
+
+// newImmutableTestClient serves a Deployment and two Jobs that already exist. A
 // replace is rejected as immutable unless it keeps the live selector and pod
 // template, which is what the API server does for these fields.
 func newImmutableTestClient(t *testing.T) *Client {
@@ -59,6 +81,9 @@ func newImmutableTestClient(t *testing.T) *Client {
 		if strings.Contains(r.URL.Path, "/jobs") {
 			live = liveJob
 		}
+		if strings.HasSuffix(r.URL.Path, "/jobs/manual") {
+			live = liveManualJob
+		}
 
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api":
@@ -78,8 +103,12 @@ func newImmutableTestClient(t *testing.T) *Client {
 			discovery(w, &metav1.APIResourceList{GroupVersion: "batch/v1", APIResources: []metav1.APIResource{{Name: "jobs", Kind: "Job", Namespaced: true}}})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces":
 			reply(w, http.StatusCreated, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"demo"}}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/jobs") && selectorWithoutLabels(t, r.Body):
+			reply(w, http.StatusUnprocessableEntity, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Invalid","code":422,"message":"selector does not match template labels"}`)
 		case r.Method == http.MethodPost:
 			reply(w, http.StatusConflict, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"AlreadyExists","code":409,"message":"already exists"}`)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs/missing"):
+			reply(w, http.StatusNotFound, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","code":404,"message":"not found"}`)
 		case r.Method == http.MethodGet:
 			reply(w, http.StatusOK, live)
 		case r.Method == http.MethodPut:
@@ -113,24 +142,44 @@ func TestApplyManifestUpdateOfImmutableFields(t *testing.T) {
 		return `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"demo"},
 "spec":{"selector":{"matchLabels":{"app":"` + tier + `"}},"template":{"metadata":{"labels":{"app":"` + tier + `"}},"spec":{"containers":[{"name":"c","image":"nginx:1.26"}]}}}}`
 	}
-	job := func(image string) string {
-		return `{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"once","namespace":"demo"},
-"spec":{"template":{"spec":{"restartPolicy":"Never","containers":[{"name":"c","image":"` + image + `"}]}}}}`
+	job := func(name, spec, labels, image string) string {
+		return `{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"` + name + `","namespace":"demo"},
+"spec":{` + spec + `"template":{"metadata":{"labels":{` + labels + `}},"spec":{"restartPolicy":"Never","containers":[{"name":"c","image":"` + image + `"}]}}}}`
 	}
+	const (
+		ownLabels      = `"app":"once"`
+		copiedSelector = `"selector":{"matchLabels":{"batch.kubernetes.io/controller-uid":"u1"}},`
+		manualSelector = `"manualSelector":true,"selector":{"matchLabels":{"app":"manual"}},`
+	)
 
 	tests := []struct {
 		name     string
 		manifest string
 		rejected bool
+		invalid  bool
 	}{
+		{name: "deployment image changed", manifest: deployment("web")},
 		{name: "deployment selector changed", manifest: deployment("other"), rejected: true},
-		{name: "job unchanged", manifest: job("busybox:1.35")},
-		{name: "job image changed", manifest: job("busybox:1.36"), rejected: true},
+		{name: "job unchanged", manifest: job("once", "", ownLabels, "busybox:1.35")},
+		{name: "job image changed", manifest: job("once", "", ownLabels, "busybox:1.36"), rejected: true},
+		{name: "job own pod label changed", manifest: job("once", "", `"app":"other"`, "busybox:1.35"), rejected: true},
+		{name: "job with copied selector", manifest: job("once", copiedSelector, ownLabels, "busybox:1.35")},
+		{name: "job with empty selector", manifest: job("once", `"selector":{},`, ownLabels, "busybox:1.35")},
+		{name: "job selector changed", manifest: job("once", `"selector":{"matchLabels":{"app":"other"}},`, ownLabels, "busybox:1.35"), rejected: true},
+		{name: "new job with a selector and no labels", manifest: job("missing", copiedSelector, ownLabels, "busybox:1.35"), invalid: true},
+		{name: "manual selector job unchanged", manifest: job("manual", manualSelector, `"app":"manual","job-name":"custom"`, "busybox:1.35")},
+		{name: "manual selector job label removed", manifest: job("manual", manualSelector, `"app":"manual"`, "busybox:1.35"), rejected: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := newImmutableTestClient(t).ApplyManifest([]byte(tt.manifest), ApplyOptions{Update: true})
+			if tt.invalid {
+				if err == nil || !strings.Contains(err.Error(), "does not match template labels") {
+					t.Fatalf("ApplyManifest() = %v, want the error from create", err)
+				}
+				return
+			}
 			if !tt.rejected {
 				if err != nil {
 					t.Fatalf("ApplyManifest() = %v, want nil", err)
