@@ -351,8 +351,8 @@ func jobExists(restHelper *resource.Helper, namespace, name string, obj runtime.
 // keepJobSelector copies the selector and pod labels the API server generated
 // for an existing Job onto the manifest that is about to replace it. Without
 // them, replacing a Job with an unchanged manifest is rejected as a change to
-// immutable fields. A selector set in the manifest is kept, and only the
-// generated labels it leaves out are copied.
+// immutable fields. A selector or pod label set in the manifest is kept, and
+// only the generated labels it leaves out are copied.
 func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj runtime.Object) error {
 	job, ok := obj.(*unstructured.Unstructured)
 	if !ok || job.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
@@ -397,7 +397,7 @@ func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj ru
 	}
 	for _, key := range []string{"controller-uid", "job-name", "batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name"} {
 		value, ok := liveLabels[key]
-		if _, set := labels[key]; ok && (!set || !hasOwnSelector) {
+		if _, set := labels[key]; ok && !set {
 			labels[key] = value
 		}
 	}
