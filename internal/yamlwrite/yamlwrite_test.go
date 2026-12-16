@@ -317,3 +317,100 @@ func TestMarshal_NoFreeStandIn(t *testing.T) {
 		t.Errorf("output ends %q, want the emitter's text, which ends %q", out[len(out)-40:], asWritten.Bytes()[asWritten.Len()-40:])
 	}
 }
+
+// A nil named map or slice still reaches its MarshalYAML method, so the node it
+// returns is written as that node rather than as the node's struct fields
+// (meshery/meshkit issue 1326).
+type legacyMap map[string]string
+
+func (legacyMap) MarshalYAML() (interface{}, error) {
+	return &legacyyaml.Node{Kind: legacyyaml.ScalarNode, Tag: "!!str", Value: "map"}, nil
+}
+
+type legacySlice []string
+
+func (legacySlice) MarshalYAML() (interface{}, error) {
+	return &legacyyaml.Node{Kind: legacyyaml.ScalarNode, Tag: "!!str", Value: "slice"}, nil
+}
+
+func TestEncode_NilLegacyMapAndSlice(t *testing.T) {
+	tests := []struct {
+		name string
+		in   any
+		want string
+	}{
+		{"nil map", map[string]any{"item": legacyMap(nil)}, "item: map\n"},
+		{"nil slice", map[string]any{"item": legacySlice(nil)}, "item: slice\n"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := Encode(&buf, test.in, 2); err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			if got := buf.String(); got != test.want {
+				t.Errorf("output = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// An inline field is written as its own fields and its MarshalYAML method is
+// not called, so a legacy node it holds is still found (issue 1326).
+type inlineLegacy struct {
+	Inner *legacyyaml.Node `yaml:"inner"`
+}
+
+func (inlineLegacy) MarshalYAML() (interface{}, error) {
+	return "inline", nil
+}
+
+func TestEncode_LegacyNodeInInlineField(t *testing.T) {
+	type holder struct {
+		Field inlineLegacy `yaml:",inline"`
+	}
+	scalar := legacyyaml.Node{Kind: legacyyaml.ScalarNode, Tag: "!!str", Value: "hello"}
+	var buf bytes.Buffer
+	if err := Encode(&buf, holder{Field: inlineLegacy{Inner: &scalar}}, 2); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if got, want := buf.String(), "inner: hello\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+}
+
+// A marshaler that fails only on its first call fails the write, because the
+// walker's call is the first one (issue 1326).
+type failFirstCall struct{ calls *int }
+
+func (f failFirstCall) MarshalYAML() (interface{}, error) {
+	*f.calls++
+	if *f.calls == 1 {
+		return nil, errMarshal
+	}
+	return "ok", nil
+}
+
+func TestEncode_MarshalerFailsOnce(t *testing.T) {
+	calls := 0
+	var buf bytes.Buffer
+	err := Encode(&buf, map[string]any{"item": failFirstCall{calls: &calls}}, 2)
+	if !errors.Is(err, errMarshal) {
+		t.Fatalf("error = %v, want %v; output:\n%s", err, errMarshal, buf.String())
+	}
+}
+
+// A field the encoder omits is never marshaled, so its marshaler is not called
+// and its error does not fail the write (issue 1326).
+func TestEncode_OmitsEmptyFieldBeforeMarshaling(t *testing.T) {
+	type holder struct {
+		Item failFirstCall `yaml:"item,omitempty"`
+	}
+	var buf bytes.Buffer
+	if err := Encode(&buf, holder{}, 2); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if got, want := buf.String(), "{}\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+}
