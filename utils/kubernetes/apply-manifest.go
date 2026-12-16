@@ -358,14 +358,15 @@ func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj ru
 	if !ok || job.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
 		return nil
 	}
-	dropNull(job.Object, "spec", "selector", "matchLabels")
-	dropNull(job.Object, "spec", "selector", "matchExpressions")
+	dropNull(job.Object, "spec", "selector")
 	dropNull(job.Object, "spec", "template", "metadata", "labels")
 	own, _, err := unstructured.NestedMap(job.Object, "spec", "selector")
 	if err != nil {
 		return err
 	}
-	hasOwnSelector := len(own) > 0
+	matchLabels, _ := own["matchLabels"].(map[string]interface{})
+	matchExpressions, _ := own["matchExpressions"].([]interface{})
+	hasOwnSelector := len(matchLabels)+len(matchExpressions) > 0
 
 	current, err := restHelper.Get(namespace, name)
 	if err != nil {
