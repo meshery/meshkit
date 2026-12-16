@@ -10,7 +10,8 @@ import (
 )
 
 // Texts in a design must come out of the exported manifest unchanged, also when
-// they start with a line break.
+// they start with a line break or, like the recipe lines of a Makefile, with a
+// tab.
 func TestK8sConverter_KeepsText(t *testing.T) {
 	tests := []struct{ name, text string }{
 		{"no line break first", "abc\ndef\n"},
@@ -20,6 +21,7 @@ func TestK8sConverter_KeepsText(t *testing.T) {
 		{"line break first, none last", "\nabc"},
 		{"only a line break", "\n"},
 		{"script", "\n#!/bin/sh\necho hi\n"},
+		{"tab first", "\tgo build ./...\n\tgo test ./...\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -3,14 +3,11 @@ package converter
 import (
 	"bytes"
 
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/models/patterns"
 	"github.com/meshery/meshkit/utils"
 	component "github.com/meshery/schemas/models/v1beta2/component"
 	pattern "github.com/meshery/schemas/models/v1beta3/design"
-	// gopkg.in/yaml.v3 drops a line break at the start of a text.
-	// Configuration values have to be plain JSON data: this library ignores
-	// YAML methods written for gopkg.in/yaml.v3.
-	"go.yaml.in/yaml/v3"
 )
 
 type K8sConverter struct{}
@@ -30,8 +27,7 @@ func NewK8sManifestsFromPatternfile(patternFile *pattern.PatternFile) (string, e
 
 	buf := bytes.NewBufferString("")
 
-	enc := yaml.NewEncoder(buf)
-	enc.SetIndent(2)
+	enc := yamlwrite.NewEncoder(buf, 2)
 	for _, comp := range patternFile.Components {
 		err := enc.Encode(CreateK8sResourceStructure(comp))
 		if err != nil {

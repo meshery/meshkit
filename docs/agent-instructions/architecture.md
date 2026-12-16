@@ -49,18 +49,25 @@ Intentionally reusable across Meshery services and tools:
   Meshery services and tools.
 - YAML is written with `go.yaml.in/yaml/v3`, the maintained continuation of the archived
   `gopkg.in/yaml.v3`, whose emitter drops the line breaks at the start of a string. Writers
-  that take a caller's value of any type (`encoding.Marshal`'s YAML fallback,
-  `utils.WriteYamlToFile`) go through `internal/yamlwrite`, which falls back to
+  that encode Go values (`encoding.Marshal`'s YAML fallback, `utils.WriteYamlToFile`, the
+  Kubernetes manifest converter, the Helm manifest writer, the compose version rewrite and
+  the GitHub generator) go through `internal/yamlwrite`, which falls back to
   `gopkg.in/yaml.v3` only for a value that holds or returns (through `MarshalYAML`) a
   `gopkg.in/yaml.v3` `Node`; the maintained library would write such a node's fields
   instead of its value. `encoding.Unmarshal` still reads with `gopkg.in/yaml.v3`, because
-  callers' `UnmarshalYAML(*yaml.Node)` methods take that library's `Node`.
-- The YAML libraries write a string that spans lines as a literal block (`|`), and when
+  callers' `UnmarshalYAML(*yaml.Node)` methods take that library's `Node`. Call
+  `yamlwrite.Marshal`, `Encode` or `NewEncoder` rather than `yaml.Marshal` for new writers.
+- The yaml.v3 emitters write a string that spans lines as a literal block (`|`), and when
   the string starts with a tab that block cannot be read back: `gopkg.in/yaml.v2` and both
   yaml.v3 modules reject it with "found a tab character where an indentation space is
-  expected". `encoding.ToYaml` works on a `yaml.Node`, so it writes such strings
-  double-quoted. Writers that encode Go values (`yaml.Marshal`, `internal/yamlwrite`)
-  cannot choose a string's style and still write the unreadable block.
+  expected" (yaml/go-yaml#383; `go.yaml.in/yaml/v4` has the same emitter code).
+  `yamlwrite.QuoteTabLedBlock` sets such a node to double-quoted style. `encoding.ToYaml`
+  calls it on the node tree it builds. A Go value cannot choose a string's style, so
+  `internal/yamlwrite` reads a written document that contains a tab back as a node tree,
+  standing in for its tabs with a character the text lacks, quotes those strings and writes
+  the tree again; any other document is returned byte for byte. Strings whose tabs come
+  after the first character keep their literal block. `sigs.k8s.io/yaml` and
+  `gopkg.in/yaml.v2` already write such strings double-quoted.
 - `utils/kubernetes/` builds Kubernetes and Helm clients from a kubeconfig through a
   `RESTClientGetter` that keeps exec credential plugins working (client-go runs them),
   and provides canonical cluster identity resolution (`GetClusterID` and cached

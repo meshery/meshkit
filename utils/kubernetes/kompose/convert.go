@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/kubernetes/kompose/client"
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
 	"github.com/sirupsen/logrus"
 	// gopkg.in/yaml.v3 drops a line break at the start of a text.
@@ -173,7 +174,7 @@ func formatComposeFile(yamlManifest *DockerComposeFile) {
 		return
 	}
 	// so that "3.3" and 3.3 are treated differently by `Kompose`
-	out, err := yaml.Marshal(data)
+	out, err := yamlwrite.Marshal(data, 4)
 	if err != nil {
 		return
 	}

@@ -3,8 +3,8 @@ package encoding
 import (
 	"bytes"
 	"fmt"
-	"strings"
 
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	// gopkg.in/yaml.v3 drops a line break at the start of a text.
 	"go.yaml.in/yaml/v3"
 )
@@ -38,16 +38,9 @@ func ToYaml(data []byte) ([]byte, error) {
 // instead of one single inline line that looks like JSON.
 func setBlockStyle(n *yaml.Node) {
 	n.Style = 0 // Reset style to default (block style).
-	if n.Kind == yaml.ScalarNode && strings.HasPrefix(n.Value, "\t") && strings.Contains(n.Value, "\n") {
-		// The encoder writes a text with a line break as a literal block, and
-		// that block's header gives no indentation indicator when the text
-		// starts with a tab. gopkg.in/yaml.v2 and both yaml.v3 modules then
-		// meet the tab while still working out the block's indentation and
-		// reject the whole document ("found a tab character where an
-		// indentation space is expected"). A double-quoted scalar reads back
-		// exactly; tabs later in a text keep the literal block.
-		n.Style = yaml.DoubleQuotedStyle
-	}
+	// A text that starts with a tab and spans lines would become a literal
+	// block that cannot be read back.
+	yamlwrite.QuoteTabLedBlock(n)
 	for _, child := range n.Content {
 		setBlockStyle(child)
 	}
