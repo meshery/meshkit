@@ -923,3 +923,30 @@ func TestRandomAlphabetCharset(t *testing.T) {
 		seen[r] = true
 	}
 }
+
+type failingYAML struct{}
+
+func (failingYAML) MarshalYAML() (interface{}, error) {
+	return nil, errors.New("marshal failed")
+}
+
+// A document that cannot be encoded leaves an existing file untouched rather
+// than emptying it first (meshery/meshkit#1326).
+func TestWriteYamlToFile_KeepsExistingFileOnMarshalError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "output.yaml")
+	if err := os.WriteFile(path, []byte("keep: me\n"), 0o644); err != nil {
+		t.Fatalf("failed to write the file: %v", err)
+	}
+
+	if err := WriteYamlToFile(path, map[string]any{"item": failingYAML{}}); err == nil {
+		t.Fatal("expected an error from a failing marshaler")
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read the file: %v", err)
+	}
+	if got, want := string(content), "keep: me\n"; got != want {
+		t.Errorf("file = %q, want %q", got, want)
+	}
+}
