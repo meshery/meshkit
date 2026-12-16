@@ -55,7 +55,7 @@ Intentionally reusable across Meshery services and tools:
   `gopkg.in/yaml.v3` `Node`; the maintained library would write such a node's fields
   instead of its value. `encoding.Unmarshal` still reads with `gopkg.in/yaml.v3`, because
   callers' `UnmarshalYAML(*yaml.Node)` methods take that library's `Node`.
-- Both YAML libraries write a string that spans lines as a literal block (`|`), and when
+- The YAML libraries write a string that spans lines as a literal block (`|`), and when
   the string starts with a tab that block cannot be read back: `gopkg.in/yaml.v2` and both
   yaml.v3 modules reject it with "found a tab character where an indentation space is
   expected". `encoding.ToYaml` works on a `yaml.Node`, so it writes such strings
