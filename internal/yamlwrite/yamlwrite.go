@@ -342,20 +342,19 @@ func holdsLegacyNodeInlined(v reflect.Value) (bool, error) {
 		v = v.Elem()
 	}
 	// A struct whose pointer unmarshals itself is left out of the fields the
-	// encoder writes, so nothing inside it is reached.
+	// encoder writes, so nothing inside it is reached. The interface that
+	// matters is the maintained package's: a struct that implements only the
+	// archived one still inlines its fields here, and when the node inside it
+	// picks the archived encoder, that encoder leaves them out on its own.
 	if v.Kind() == reflect.Struct {
-		pointer := reflect.PointerTo(v.Type())
-		if pointer.Implements(unmarshalerType) || pointer.Implements(legacyUnmarshalerType) {
+		if reflect.PointerTo(v.Type()).Implements(unmarshalerType) {
 			return false, nil
 		}
 	}
 	return holdsLegacyNodeChildren(v)
 }
 
-var (
-	unmarshalerType       = reflect.TypeOf((*yaml.Unmarshaler)(nil)).Elem()
-	legacyUnmarshalerType = reflect.TypeOf((*legacyyaml.Unmarshaler)(nil)).Elem()
-)
+var unmarshalerType = reflect.TypeOf((*yaml.Unmarshaler)(nil)).Elem()
 
 // yamlTag returns the struct tag the encoder reads for the field: the yaml
 // tag when there is one, and otherwise a bare tag that holds no colon.
