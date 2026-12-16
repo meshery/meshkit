@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/gofrs/uuid"
 	"github.com/meshery/meshkit/models/patterns"
 	"github.com/meshery/meshkit/utils/helm"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/chart/loader"
 	"sigs.k8s.io/yaml"
 )
 
@@ -29,7 +31,7 @@ func (h *HelmConverter) Convert(patternFile string) (string, error) {
 	}
 	if pattern.Version == "" {
 		return "", ErrCreateHelmChart(fmt.Errorf("missing version"), "chart metadata")
-	}		
+	}
 	//fmt.Println("Pattern loaded successfully" + pattern.Name + " " + pattern.Version)
 	k8sConverter := K8sConverter{}
 	k8sManifest, err := k8sConverter.Convert(patternFile)
@@ -46,7 +48,7 @@ func (h *HelmConverter) Convert(patternFile string) (string, error) {
 
 	chartContent, err := createHelmChartContent(k8sManifest, chartName, chartVersion)
 	if err != nil {
-		return "", err 
+		return "", err
 	}
 
 	return chartContent, nil
@@ -80,7 +82,7 @@ func createHelmChartContent(manifestContent, chartName, chartVersion string) (st
 			fmt.Printf("Warning: Failed to clean up build directory: %v\n", err)
 		}
 	}()
-	
+
 	if err := os.MkdirAll(chartSourcePath, 0755); err != nil {
 		return "", ErrCreateHelmChart(err, "creating chart source directory")
 	}
@@ -108,8 +110,15 @@ func createHelmChartContent(manifestContent, chartName, chartVersion string) (st
 		return "", ErrCreateHelmChart(err, "writing Chart.yaml")
 	}
 
-	if err := os.WriteFile(filepath.Join(templatesDir, "manifest.yaml"), []byte(manifestContent), 0644); err != nil {
-		return "", ErrCreateHelmChart(err, "writing manifest.yaml")
+	files := splitManifest(manifestContent, int(loader.MaxDecompressedFileSize))
+	for i, content := range files {
+		name := "manifest.yaml"
+		if len(files) > 1 {
+			name = fmt.Sprintf("manifest-%03d.yaml", i+1)
+		}
+		if err := os.WriteFile(filepath.Join(templatesDir, name), []byte(content), 0644); err != nil {
+			return "", ErrCreateHelmChart(err, "writing "+name)
+		}
 	}
 
 	packager := action.NewPackage()
@@ -126,9 +135,41 @@ func createHelmChartContent(manifestContent, chartName, chartVersion string) (st
 	}
 
 	if err := os.Remove(packagedChartPath); err != nil {
-		fmt.Printf("Warning: Failed to clean up packaged chart: %v\n", err)	
+		fmt.Printf("Warning: Failed to clean up packaged chart: %v\n", err)
 	}
 
 	return string(chartData), nil
 }
 
+// splitManifest cuts a multi-document manifest into pieces of at most limit
+// bytes, only ever between two documents. Helm refuses a chart file over
+// limit, so one big manifest.yaml cannot be loaded. A manifest that fits is
+// returned as it is. A single document over limit stays whole and still fails
+// in Helm, because there is no way to cut it.
+func splitManifest(manifest string, limit int) []string {
+	if len(manifest) <= limit {
+		return []string{manifest}
+	}
+	const sep = "\n---\n"
+	var pieces []string
+	start := 0 // start of the piece being built
+	cut := 0   // last document boundary inside it
+	for pos := 0; ; {
+		i := strings.Index(manifest[pos:], sep)
+		if i < 0 {
+			break
+		}
+		boundary := pos + i + 1 // the next document starts at its "---" line
+		if boundary-start > limit && cut > start {
+			pieces = append(pieces, manifest[start:cut])
+			start = cut
+		}
+		cut = boundary
+		pos = boundary + len(sep) - 1
+	}
+	if len(manifest)-start > limit && cut > start {
+		pieces = append(pieces, manifest[start:cut])
+		start = cut
+	}
+	return append(pieces, manifest[start:])
+}
