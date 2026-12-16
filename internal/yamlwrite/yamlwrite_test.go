@@ -460,3 +460,29 @@ func TestEncode_LegacyNodeInInlineUnmarshalerIsNotWalked(t *testing.T) {
 		t.Errorf("output = %q, want %q", got, want)
 	}
 }
+
+// An inline struct that implements only the archived package's UnmarshalYAML is
+// still inlined by the maintained encoder, so the legacy node inside it has to
+// be found. The archived encoder then leaves those fields out itself, which is
+// what the base wrote (issue 1326).
+type inlineLegacyUnmarshaler struct {
+	Inner *legacyyaml.Node `yaml:"inner"`
+}
+
+func (*inlineLegacyUnmarshaler) UnmarshalYAML(*legacyyaml.Node) error {
+	return nil
+}
+
+func TestEncode_LegacyNodeInInlineLegacyUnmarshaler(t *testing.T) {
+	type holder struct {
+		Field inlineLegacyUnmarshaler `yaml:",inline"`
+	}
+	scalar := legacyyaml.Node{Kind: legacyyaml.ScalarNode, Tag: "!!str", Value: "hello"}
+	var buf bytes.Buffer
+	if err := Encode(&buf, holder{Field: inlineLegacyUnmarshaler{Inner: &scalar}}, 2); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if got, want := buf.String(), "{}\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+}
