@@ -90,7 +90,11 @@ func (e *Encoder) Encode(in any) error {
 }
 
 func emit(w io.Writer, in any, indent int) error {
-	if holdsLegacyNode(reflect.ValueOf(in)) {
+	legacy, err := holdsLegacyNode(reflect.ValueOf(in))
+	if err != nil {
+		return err
+	}
+	if legacy {
 		enc := legacyyaml.NewEncoder(w)
 		enc.SetIndent(indent)
 		if err := enc.Encode(in); err != nil {
@@ -229,50 +233,69 @@ func restoreTabs(n *yaml.Node, standIn string) bool {
 
 // holdsLegacyNode reports whether encoding v reaches a gopkg.in/yaml.v3 Node,
 // following the same paths the encoder takes: pointers, interfaces, map keys
-// and values, slice elements, the struct fields it writes, and the values
-// MarshalYAML methods return.
-func holdsLegacyNode(v reflect.Value) bool {
+// and values, slice elements, the struct fields it writes, the fields or
+// entries of the fields it inlines, and the values MarshalYAML methods return.
+//
+// It returns the error a MarshalYAML method returns. The encoder calls that
+// method again, so a method that fails once can succeed on the next call; the
+// first error is the one the write has to report.
+func holdsLegacyNode(v reflect.Value) (bool, error) {
 	if !v.IsValid() {
-		return false
+		return false, nil
 	}
+	// A nil pointer or interface is written as null without a method call. A
+	// nil named map or slice still reaches its MarshalYAML method, so it is
+	// checked with the other values below.
 	switch v.Kind() {
-	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice:
+	case reflect.Pointer, reflect.Interface:
 		if v.IsNil() {
-			return false
+			return false, nil
 		}
 	}
 	if v.CanInterface() {
 		switch value := v.Interface().(type) {
 		case legacyyaml.Node, *legacyyaml.Node:
-			return true
+			return true, nil
 		case yaml.Node, *yaml.Node:
-			return false
+			return false, nil
 		case yaml.Marshaler:
 			out, err := value.MarshalYAML()
 			if err != nil {
-				// The encoder calls MarshalYAML again and reports the error.
-				return false
+				return false, err
 			}
 			return holdsLegacyNode(reflect.ValueOf(out))
 		case encoding.TextMarshaler:
-			return false
+			return false, nil
 		}
 	}
 
+	return holdsLegacyNodeChildren(v)
+}
+
+// holdsLegacyNodeChildren walks the values the encoder reaches from v without
+// calling v's own MarshalYAML method: a map's keys and values, a slice's
+// elements, and a struct's written fields.
+func holdsLegacyNodeChildren(v reflect.Value) (bool, error) {
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return false, nil
+		}
 		return holdsLegacyNode(v.Elem())
 	case reflect.Map:
 		iter := v.MapRange()
 		for iter.Next() {
-			if holdsLegacyNode(iter.Key()) || holdsLegacyNode(iter.Value()) {
-				return true
+			if found, err := holdsLegacyNode(iter.Key()); found || err != nil {
+				return found, err
+			}
+			if found, err := holdsLegacyNode(iter.Value()); found || err != nil {
+				return found, err
 			}
 		}
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < v.Len(); i++ {
-			if holdsLegacyNode(v.Index(i)) {
-				return true
+			if found, err := holdsLegacyNode(v.Index(i)); found || err != nil {
+				return found, err
 			}
 		}
 	case reflect.Struct:
@@ -282,10 +305,94 @@ func holdsLegacyNode(v reflect.Value) bool {
 			if (!field.IsExported() && !field.Anonymous) || field.Tag.Get("yaml") == "-" {
 				continue
 			}
-			if holdsLegacyNode(v.Field(i)) {
-				return true
+			value := v.Field(i)
+			// A field the encoder omits is never marshaled, so neither its
+			// MarshalYAML method nor an error from it is reached.
+			if isOmitted(field, value) {
+				continue
+			}
+			var found bool
+			var err error
+			if hasYamlOption(field, "inline") {
+				found, err = holdsLegacyNodeInlined(value)
+			} else {
+				found, err = holdsLegacyNode(value)
+			}
+			if found || err != nil {
+				return found, err
 			}
 		}
+	}
+	return false, nil
+}
+
+// holdsLegacyNodeInlined walks a field tagged ",inline" the way the encoder
+// inlines it, through the fields of a struct or the entries of a map, without
+// calling the inline value's own MarshalYAML method.
+func holdsLegacyNodeInlined(v reflect.Value) (bool, error) {
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return false, nil
+		}
+		v = v.Elem()
+	}
+	return holdsLegacyNodeChildren(v)
+}
+
+// hasYamlOption reports whether the field's yaml tag carries the option.
+func hasYamlOption(field reflect.StructField, option string) bool {
+	for _, flag := range strings.Split(field.Tag.Get("yaml"), ",")[1:] {
+		if flag == option {
+			return true
+		}
+	}
+	return false
+}
+
+// isOmitted reports whether the encoder skips the field: it is tagged
+// omitempty and holds the zero value for its type.
+func isOmitted(field reflect.StructField, v reflect.Value) bool {
+	return hasYamlOption(field, "omitempty") && isZero(v)
+}
+
+// isZero reports whether v holds the zero value for its type, as the encoder
+// decides it for an omitempty field.
+func isZero(v reflect.Value) bool {
+	kind := v.Kind()
+	if v.CanInterface() {
+		if zeroer, ok := v.Interface().(yaml.IsZeroer); ok {
+			if (kind == reflect.Pointer || kind == reflect.Interface) && v.IsNil() {
+				return true
+			}
+			return zeroer.IsZero()
+		}
+	}
+	switch kind {
+	case reflect.String:
+		return len(v.String()) == 0
+	case reflect.Pointer, reflect.Interface:
+		return v.IsNil()
+	case reflect.Slice, reflect.Map:
+		return v.Len() == 0
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return v.Int() == 0
+	case reflect.Float32, reflect.Float64:
+		return v.Float() == 0
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return v.Uint() == 0
+	case reflect.Bool:
+		return !v.Bool()
+	case reflect.Struct:
+		t := v.Type()
+		for i := v.NumField() - 1; i >= 0; i-- {
+			if t.Field(i).PkgPath != "" {
+				continue
+			}
+			if !isZero(v.Field(i)) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }
