@@ -43,7 +43,7 @@ func Marshal(in any, indent int) ([]byte, error) {
 	if err := emit(&buf, in, indent); err != nil {
 		return nil, err
 	}
-	return readable(buf.Bytes(), indent)
+	return readable(buf.Bytes(), indent), nil
 }
 
 // An Encoder writes a stream of YAML documents, each as Encode writes it.
@@ -51,6 +51,9 @@ type Encoder struct {
 	w       io.Writer
 	indent  int
 	written bool
+	// writeErr is the first error w returned. The stream may then hold part
+	// of a document, so later documents are refused rather than appended to it.
+	writeErr error
 }
 
 // NewEncoder returns an Encoder that writes to w with indent spaces.
@@ -60,17 +63,20 @@ func NewEncoder(w io.Writer, indent int) *Encoder {
 
 // Encode writes in as the next document of the stream. Documents after the
 // first start with the "---" line that yaml.Encoder writes between them.
+// After w fails once, Encode writes nothing more and returns that error.
 func (e *Encoder) Encode(in any) error {
+	if e.writeErr != nil {
+		return e.writeErr
+	}
 	out, err := Marshal(in, e.indent)
 	if err != nil {
 		return err
 	}
 	if e.written {
-		if _, err := io.WriteString(e.w, "---\n"); err != nil {
-			return err
-		}
+		out = append([]byte("---\n"), out...)
 	}
 	if _, err := e.w.Write(out); err != nil {
+		e.writeErr = err
 		return err
 	}
 	e.written = true
@@ -138,27 +144,39 @@ func QuoteTabLedBlock(n *yaml.Node) bool {
 // with the same stand-ins. A document can also be unreadable for another
 // reason: at indent 4 the emitter gives a sequence item that starts with a
 // space or a line break an indentation indicator its lines do not follow, and
-// the stand-ins may then let the parser read a different tree. Such a document is returned as the emitter wrote it, as before.
-func readable(out []byte, indent int) ([]byte, error) {
+// the stand-ins may then let the parser read a different tree.
+//
+// Whenever the repair cannot be made, out is returned as the emitter wrote
+// it, as before the repair existed, so the repair adds no error.
+func readable(out []byte, indent int) []byte {
 	if bytes.IndexByte(out, '\t') < 0 {
-		return out, nil
+		return out
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(out, &doc); err == nil {
-		return out, nil
+	var asWritten yaml.Node
+	if err := yaml.Unmarshal(out, &asWritten); err == nil {
+		return out
 	}
-	standIn := string(absentRune(out))
+	r, ok := absentRune(out)
+	if !ok {
+		return out
+	}
+	standIn := string(r)
 	stoodIn := bytes.ReplaceAll(out, []byte("\t"), []byte(standIn))
+	var doc yaml.Node
 	if err := yaml.Unmarshal(stoodIn, &doc); err != nil {
-		return out, nil
+		return out
 	}
 	if again, err := encodeNode(&doc, indent); err != nil || !bytes.Equal(again, stoodIn) {
-		return out, nil
+		return out
 	}
 	if !restoreTabs(&doc, standIn) {
-		return out, nil
+		return out
 	}
-	return encodeNode(&doc, indent)
+	repaired, err := encodeNode(&doc, indent)
+	if err != nil {
+		return out
+	}
+	return repaired
 }
 
 func encodeNode(n *yaml.Node, indent int) ([]byte, error) {
@@ -174,16 +192,17 @@ func encodeNode(n *yaml.Node, indent int) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// absentRune returns the first rune of the Unicode private use area that out
-// does not contain. The emitters write such runes as they are, never as an
-// escape, so one that is absent from the text is absent from what it reads
-// back as too.
-func absentRune(out []byte) rune {
-	r := rune(0xE000)
-	for bytes.ContainsRune(out, r) {
-		r++
+// absentRune returns the first rune of the Unicode private use area
+// (U+E000 to U+F8FF) that out does not contain, and false when out holds them
+// all. The emitters write such runes as they are, never as an escape, so one
+// that is absent from the text is absent from what it reads back as too.
+func absentRune(out []byte) (rune, bool) {
+	for r := rune(0xE000); r <= 0xF8FF; r++ {
+		if !bytes.ContainsRune(out, r) {
+			return r, true
+		}
 	}
-	return r
+	return 0, false
 }
 
 // restoreTabs turns standIn back into tabs throughout the tree under n,

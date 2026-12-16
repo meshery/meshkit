@@ -3,6 +3,7 @@ package yamlwrite
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
@@ -252,5 +253,67 @@ func TestMarshal_OtherUnreadableDocumentUnchanged(t *testing.T) {
 	}
 	if got, want := string(out), "- |4\n    \t\n- |-\n  \tx\n  y\n"; got != want {
 		t.Errorf("output = %q, want %q", got, want)
+	}
+}
+
+// failAfter accepts writes until it has taken limit bytes, then keeps the
+// part that fits and fails, like a full disk.
+type failAfter struct {
+	bytes.Buffer
+	limit int
+}
+
+var errFull = errors.New("no space left")
+
+func (f *failAfter) Write(p []byte) (int, error) {
+	room := f.limit - f.Len()
+	if len(p) > room {
+		f.Buffer.Write(p[:room])
+		return room, errFull
+	}
+	return f.Buffer.Write(p)
+}
+
+// Once a write fails the stream may end inside a document, so the Encoder
+// refuses later documents instead of appending them to the broken one
+// (review of meshery/meshkit pull request 1328).
+func TestEncoder_StopsAfterWriteError(t *testing.T) {
+	w := &failAfter{limit: 3}
+	enc := NewEncoder(w, 2)
+	if err := enc.Encode(map[string]string{"name": "demo"}); !errors.Is(err, errFull) {
+		t.Fatalf("first Encode error = %v, want %v", err, errFull)
+	}
+	w.limit = 1 << 20
+	if err := enc.Encode(map[string]string{"kind": "ConfigMap"}); !errors.Is(err, errFull) {
+		t.Fatalf("second Encode error = %v, want %v", err, errFull)
+	}
+	if got, want := w.String(), "nam"; got != want {
+		t.Errorf("stream = %q, want only the part written before the failure, %q", got, want)
+	}
+}
+
+// A text that holds every rune of the private use area leaves no stand-in
+// for its tabs, so the document is returned as the emitter wrote it.
+func TestMarshal_NoFreeStandIn(t *testing.T) {
+	var private strings.Builder
+	for r := rune(0xE000); r <= 0xF8FF; r++ {
+		private.WriteRune(r)
+	}
+	in := map[string]string{"private": private.String(), "recipe": "\tgo build ./...\n"}
+	out, err := Marshal(in, 2)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var asWritten bytes.Buffer
+	enc := yaml.NewEncoder(&asWritten)
+	enc.SetIndent(2)
+	if err := enc.Encode(in); err != nil {
+		t.Fatalf("yaml.Encoder: %v", err)
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatalf("yaml.Encoder: %v", err)
+	}
+	if !bytes.Equal(out, asWritten.Bytes()) {
+		t.Errorf("output ends %q, want the emitter's text, which ends %q", out[len(out)-40:], asWritten.Bytes()[asWritten.Len()-40:])
 	}
 }
