@@ -358,6 +358,9 @@ func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj ru
 	if !ok || job.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
 		return nil
 	}
+	dropNull(job.Object, "spec", "selector", "matchLabels")
+	dropNull(job.Object, "spec", "selector", "matchExpressions")
+	dropNull(job.Object, "spec", "template", "metadata", "labels")
 	own, _, err := unstructured.NestedMap(job.Object, "spec", "selector")
 	if err != nil {
 		return err
@@ -377,19 +380,19 @@ func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj ru
 		return err
 	}
 	// With a manual selector the pod labels are the user's own, not generated.
-	if manual, _, _ := unstructured.NestedBool(live.Object, "spec", "manualSelector"); manual && hasOwnSelector {
+	if manual, _, _ := unstructured.NestedBool(live.Object, "spec", "manualSelector"); manual {
 		return nil
 	}
 	liveLabels, _, err := unstructured.NestedStringMap(live.Object, "spec", "template", "metadata", "labels")
 	if err != nil {
 		return err
 	}
-	labels, _, err := unstructured.NestedStringMap(job.Object, "spec", "template", "metadata", "labels")
+	labels, _, err := unstructured.NestedMap(job.Object, "spec", "template", "metadata", "labels")
 	if err != nil {
 		return err
 	}
 	if labels == nil {
-		labels = map[string]string{}
+		labels = map[string]interface{}{}
 	}
 	for _, key := range []string{"controller-uid", "job-name", "batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name"} {
 		value, ok := liveLabels[key]
@@ -397,13 +400,29 @@ func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj ru
 			labels[key] = value
 		}
 	}
-	if err := unstructured.SetNestedStringMap(job.Object, labels, "spec", "template", "metadata", "labels"); err != nil {
+	if err := unstructured.SetNestedMap(job.Object, labels, "spec", "template", "metadata", "labels"); err != nil {
 		return err
 	}
 	if hasOwnSelector {
 		return nil
 	}
 	return unstructured.SetNestedMap(job.Object, selector, "spec", "selector")
+}
+
+// dropNull removes the first null key along path, so it reads as left out.
+func dropNull(object map[string]interface{}, path ...string) {
+	for _, key := range path {
+		value, found := object[key]
+		if found && value == nil {
+			delete(object, key)
+			return
+		}
+		next, ok := value.(map[string]interface{})
+		if !ok {
+			return
+		}
+		object = next
+	}
 }
 
 func deleteObject(restHelper *resource.Helper, namespace string, obj runtime.Object) (runtime.Object, error) {

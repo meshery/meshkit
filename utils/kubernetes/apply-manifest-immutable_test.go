@@ -19,6 +19,8 @@ const (
 "spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"c","image":"nginx:1.25"}]}}}}`
 	liveJob = `{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"once","namespace":"demo","resourceVersion":"1"},
 "spec":{"selector":{"matchLabels":{"batch.kubernetes.io/controller-uid":"u1"}},"template":{"metadata":{"labels":{"app":"once","batch.kubernetes.io/controller-uid":"u1","controller-uid":"u1","batch.kubernetes.io/job-name":"once","job-name":"once"}},"spec":{"restartPolicy":"Never","containers":[{"name":"c","image":"busybox:1.35"}]}}}}`
+	liveBareJob = `{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"bare","namespace":"demo","resourceVersion":"1"},
+"spec":{"selector":{"matchLabels":{"batch.kubernetes.io/controller-uid":"u2"}},"template":{"metadata":{"labels":{"batch.kubernetes.io/controller-uid":"u2","job-name":"bare"}},"spec":{"restartPolicy":"Never","containers":[{"name":"c","image":"busybox:1.35"}]}}}}`
 	liveManualJob = `{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"manual","namespace":"demo","resourceVersion":"1"},
 "spec":{"manualSelector":true,"selector":{"matchLabels":{"app":"manual"}},"template":{"metadata":{"labels":{"app":"manual","job-name":"custom"}},"spec":{"restartPolicy":"Never","containers":[{"name":"c","image":"busybox:1.35"}]}}}}`
 )
@@ -43,7 +45,7 @@ func selectorWithoutLabels(t *testing.T, body io.Reader) bool {
 	return false
 }
 
-// newImmutableTestClient serves a Deployment and two Jobs that already exist. A
+// newImmutableTestClient serves a Deployment and three Jobs that already exist. A
 // replace is rejected as immutable unless it keeps the live selector and pod
 // template, which is what the API server does for these fields.
 func newImmutableTestClient(t *testing.T) *Client {
@@ -83,6 +85,9 @@ func newImmutableTestClient(t *testing.T) *Client {
 		}
 		if strings.HasSuffix(r.URL.Path, "/jobs/manual") {
 			live = liveManualJob
+		}
+		if strings.HasSuffix(r.URL.Path, "/jobs/bare") {
+			live = liveBareJob
 		}
 
 		switch {
@@ -152,6 +157,10 @@ func TestApplyManifestUpdateOfImmutableFields(t *testing.T) {
 		manualSelector = `"manualSelector":true,"selector":{"matchLabels":{"app":"manual"}},`
 	)
 
+	bareJob := func(old, null string) string {
+		return strings.Replace(job("bare", "", "", "busybox:1.35"), old, null, 1)
+	}
+
 	tests := []struct {
 		name     string
 		manifest string
@@ -165,10 +174,16 @@ func TestApplyManifestUpdateOfImmutableFields(t *testing.T) {
 		{name: "job own pod label changed", manifest: job("once", "", `"app":"other"`, "busybox:1.35"), rejected: true},
 		{name: "job with copied selector", manifest: job("once", copiedSelector, ownLabels, "busybox:1.35")},
 		{name: "job with empty selector", manifest: job("once", `"selector":{},`, ownLabels, "busybox:1.35")},
+		{name: "job with null selector", manifest: job("once", `"selector":null,`, ownLabels, "busybox:1.35")},
+		{name: "job with null match labels", manifest: job("once", `"selector":{"matchLabels":null},`, ownLabels, "busybox:1.35")},
+		{name: "job with null pod labels", manifest: bareJob(`"labels":{}`, `"labels":null`)},
+		{name: "job with null pod metadata", manifest: bareJob(`"metadata":{"labels":{}}`, `"metadata":null`)},
+		{name: "job with null pod label value", manifest: job("once", "", `"app":null`, "busybox:1.35"), rejected: true},
 		{name: "job selector changed", manifest: job("once", `"selector":{"matchLabels":{"app":"other"}},`, ownLabels, "busybox:1.35"), rejected: true},
 		{name: "new job with a selector and no labels", manifest: job("missing", copiedSelector, ownLabels, "busybox:1.35"), invalid: true},
 		{name: "manual selector job unchanged", manifest: job("manual", manualSelector, `"app":"manual","job-name":"custom"`, "busybox:1.35")},
 		{name: "manual selector job label removed", manifest: job("manual", manualSelector, `"app":"manual"`, "busybox:1.35"), rejected: true},
+		{name: "manual selector job selector left out", manifest: job("manual", `"manualSelector":true,`, `"app":"manual","job-name":"new"`, "busybox:1.35"), rejected: true},
 	}
 
 	for _, tt := range tests {
