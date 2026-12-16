@@ -414,3 +414,49 @@ func TestEncode_OmitsEmptyFieldBeforeMarshaling(t *testing.T) {
 		t.Errorf("output = %q, want %q", got, want)
 	}
 }
+
+// An inline field's own omitempty does not reach what the encoder inlines, so a
+// zero inline struct that still writes a legacy node is found (issue 1326).
+type inlineLegacyMap struct {
+	Item legacyMap `yaml:"item"`
+}
+
+func (inlineLegacyMap) MarshalYAML() (interface{}, error) {
+	return "inline", nil
+}
+
+func TestEncode_LegacyNodeInInlineFieldWithOmitEmpty(t *testing.T) {
+	type holder struct {
+		Field inlineLegacyMap `yaml:",inline,omitempty"`
+	}
+	var buf bytes.Buffer
+	if err := Encode(&buf, holder{Field: inlineLegacyMap{Item: legacyMap{}}}, 2); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if got, want := buf.String(), "item: map\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+}
+
+// An inline struct whose pointer unmarshals itself is left out of the fields the
+// encoder writes, so its children are not walked (issue 1326).
+type inlineUnmarshaler struct {
+	Item failFirstCall `yaml:"item"`
+}
+
+func (*inlineUnmarshaler) UnmarshalYAML(*yaml.Node) error {
+	return nil
+}
+
+func TestEncode_LegacyNodeInInlineUnmarshalerIsNotWalked(t *testing.T) {
+	type holder struct {
+		Field inlineUnmarshaler `yaml:",inline"`
+	}
+	var buf bytes.Buffer
+	if err := Encode(&buf, holder{}, 2); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if got, want := buf.String(), "{}\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+}
