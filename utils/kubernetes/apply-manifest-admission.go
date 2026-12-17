@@ -1,14 +1,11 @@
 package kubernetes
 
 import (
-	"context"
 	"encoding/json"
-	"reflect"
 	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/cli-runtime/pkg/resource"
 )
 
 const (
@@ -17,42 +14,24 @@ const (
 	limitRangePrefix     = "LimitRanger plugin set: "
 )
 
-// lookup reads another object in the cluster by its API path. When a service
-// account or priority class cannot be read, nothing is copied from it.
-type lookup func(path string) (map[string]any, error)
-
-func restLookup(helper *resource.Helper) lookup {
-	return func(path string) (map[string]any, error) {
-		raw, err := helper.RESTClient.Get().AbsPath(path).Do(context.TODO()).Raw()
-		if err != nil {
-			return nil, err
-		}
-		object := &unstructured.Unstructured{}
-		if err := object.UnmarshalJSON(raw); err != nil {
-			return nil, err
-		}
-		return object.Object, nil
-	}
-}
-
 // keepAdmissionFields copies onto a Pod or PersistentVolumeClaim replacement the
 // fields the API server filled in on create and does not fill in again on
 // update. Those fields cannot be changed later, so a replacement without them is
-// rejected. A value is copied only when it is what the cluster would have picked
-// itself, so that removing something the design used to set is still rejected.
+// rejected. A value is copied only when the cluster picked it, so that removing
+// something the design used to set is still rejected.
 // It reports whether anything was copied.
 //
 // Not covered, so those redeploys still fail with the API server's error: fields
 // added by third-party mutating webhooks, the node selector and tolerations a
 // RuntimeClass adds, and affinity merged from matchLabelKeys.
-func keepAdmissionFields(desired, live *unstructured.Unstructured, get lookup) bool {
+func keepAdmissionFields(desired, live *unstructured.Unstructured) bool {
 	spec, ok := desired.Object["spec"].(map[string]any)
 	liveSpec, liveOK := live.Object["spec"].(map[string]any)
 	if !ok || !liveOK {
 		return false
 	}
 	if desired.GetKind() == "PersistentVolumeClaim" {
-		return keepStorageClass(spec, liveSpec, live)
+		return keepUnowned(spec, liveSpec, live, "accessModes", "storageClassName")
 	}
 
 	for _, field := range []string{"serviceAccountName", "priorityClassName"} {
@@ -67,8 +46,9 @@ func keepAdmissionFields(desired, live *unstructured.Unstructured, get lookup) b
 	if spec["serviceAccount"] == nil && liveSpec["serviceAccountName"] == "default" {
 		kept = keepMissing(spec, liveSpec, "serviceAccountName")
 	}
-	kept = keepPullSecrets(spec, liveSpec, live.GetNamespace(), get) || kept
-	kept = keepDefaultPriorityClass(spec, liveSpec, get) || kept
+	for _, field := range []string{"imagePullSecrets", "priorityClassName"} {
+		kept = keepUnowned(spec, liveSpec, live, "containers", field) || kept
+	}
 	kept = keepMissing(spec, liveSpec, "overhead") || kept
 	if spec["automountServiceAccountToken"] == liveSpec["automountServiceAccountToken"] {
 		kept = keepTokenVolume(spec, liveSpec) || kept
@@ -95,12 +75,12 @@ func keepMissing(desired, live map[string]any, field string) bool {
 	return true
 }
 
-// keepStorageClass uses the claim's field ownership because the cluster's default
-// can change after creation. Kubernetes records field ownership before the
-// DefaultStorageClass admission plugin sets the class.
-func keepStorageClass(spec, liveSpec map[string]any, live *unstructured.Unstructured) bool {
-	name, _ := liveSpec["storageClassName"].(string)
-	if spec["storageClassName"] != nil || name == "" {
+// keepUnowned copies a field the manifest leaves out when field ownership shows
+// the cluster set it. Kubernetes records ownership before admission sets
+// defaults, and the volume controller owns a class it assigns retroactively.
+// required is a field every create sends, which shows the history is complete.
+func keepUnowned(spec, liveSpec map[string]any, live *unstructured.Unstructured, required, field string) bool {
+	if spec[field] != nil || liveSpec[field] == nil || liveSpec[field] == "" {
 		return false
 	}
 	hasSpecHistory := false
@@ -117,44 +97,17 @@ func keepStorageClass(spec, liveSpec map[string]any, live *unstructured.Unstruct
 		if err := json.Unmarshal(entry.FieldsV1.Raw, &fields); err != nil {
 			return false
 		}
-		if _, owned := fields.Spec["f:storageClassName"]; owned {
+		assigned := field == "storageClassName" && entry.Manager == "kube-controller-manager"
+		if _, owned := fields.Spec["f:"+field]; owned && !assigned {
 			return false
 		}
-		// accessModes is required on create. Ownership of only metadata or
-		// controller fields cannot tell us what was originally requested.
-		if _, owned := fields.Spec["f:accessModes"]; owned {
+		// Ownership of only metadata or controller fields cannot tell us what
+		// was originally requested.
+		if _, owned := fields.Spec["f:"+required]; owned {
 			hasSpecHistory = true
 		}
 	}
-	return hasSpecHistory && keepMissing(spec, liveSpec, "storageClassName")
-}
-
-// keepPullSecrets keeps the pull secrets the Pod took from its service account.
-func keepPullSecrets(spec, live map[string]any, namespace string, get lookup) bool {
-	account, _ := live["serviceAccountName"].(string)
-	secrets, _ := live["imagePullSecrets"].([]any)
-	if spec["imagePullSecrets"] != nil || len(secrets) == 0 || account == "" {
-		return false
-	}
-	serviceAccount, err := get("/api/v1/namespaces/" + namespace + "/serviceaccounts/" + account)
-	if err != nil || !reflect.DeepEqual(serviceAccount["imagePullSecrets"], live["imagePullSecrets"]) {
-		return false
-	}
-	return keepMissing(spec, live, "imagePullSecrets")
-}
-
-// keepDefaultPriorityClass keeps the class a global default PriorityClass gave
-// the Pod. The API server restores the priority itself.
-func keepDefaultPriorityClass(spec, live map[string]any, get lookup) bool {
-	name, _ := live["priorityClassName"].(string)
-	if spec["priorityClassName"] != nil || name == "" {
-		return false
-	}
-	class, err := get("/apis/scheduling.k8s.io/v1/priorityclasses/" + name)
-	if err != nil || class["globalDefault"] != true {
-		return false
-	}
-	return keepMissing(spec, live, "priorityClassName")
+	return hasSpecHistory && keepMissing(spec, liveSpec, field)
 }
 
 // objects returns the entries of a list field that are objects.

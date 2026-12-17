@@ -89,12 +89,14 @@ Intentionally reusable across Meshery services and tools:
   when the manifest names the same volume as the live claim, `ApplyManifest` also
   retains the volume controller's binding annotations that the manifest omits.
   The same replacement keeps fields the API server filled in on create, such
-  as the default service account, token volume and pull secrets. For a claim
-  that omits its storage class, MeshKit carries the live class forward when
-  managed fields record the claim spec and no manager owns the class field.
-  Kubernetes validates the replacement if the class was managed explicitly or
-  the claim lacks that field history. Fields from third-party webhooks, RuntimeClass
-  scheduling and `matchLabelKeys` affinity are outside this handling.
+  as the default service account and token volume. For a claim's storage class,
+  and a Pod's pull secrets and priority class name, MeshKit carries the live
+  value forward when the manifest omits it, managed fields record the object's
+  spec and no manager owns the field. A storage class owned by
+  `kube-controller-manager` was assigned retroactively, so it is carried too.
+  Kubernetes validates the replacement if the field was managed explicitly or
+  the object lacks that field history. Fields from third-party webhooks,
+  RuntimeClass scheduling and `matchLabelKeys` affinity are outside this handling.
   Known cloud plugins (`aws eks get-token`, `aws-iam-authenticator`,
   `gke-gcloud-auth-plugin --use_application_default_credentials`) are instead replaced
   by in-process token minting in `utils/kubernetes/cloudauth`, the only package that
