@@ -37,7 +37,7 @@ var (
 var RegistrantToModelsToComponentsMap = make(map[string]map[string]map[string]bool)
 
 // registrant:model:[true/false]
-// Tracks if component sheet requires update
+// Tracks models already present in the models sheet.
 var RegistrantToModelsMap = make(map[string]map[string]bool)
 
 func ProcessModelToComponentsMap(existingComponents map[string]map[string][]ComponentCSV) {
@@ -109,7 +109,8 @@ func flushSheetBatch[K any](entries []*K, minBatch int, updateFn func([]*K) erro
 	return []*K{}
 }
 
-// Verifies if the component entry already exist in the spreadsheet, otherwise updates the spreadshhet to include new component entry.
+// VerifyandUpdateSpreadsheet deduplicates model and component entries from spreadsheetUpdateChan
+// and appends new rows in batches to the target Google Sheet or local CSV files.
 func VerifyandUpdateSpreadsheet(cred string, wg *sync.WaitGroup, srv *sheets.Service, spreadsheetUpdateChan chan SpreadsheetData, sheetId, modelCSVFilePath, componentCSVFilePath string) {
 	defer wg.Done()
 
