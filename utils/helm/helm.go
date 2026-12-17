@@ -30,8 +30,9 @@ func extractSemVer(versionConstraint string) string {
 	return ""
 }
 
-// DryRun a given helm chart to convert into k8s manifest. The result includes
-// the pre-install and post-install hooks, after the rest of the manifest.
+// DryRunHelmChart renders a Helm chart as a Kubernetes manifest. It appends
+// only hooks whose events include pre-install or post-install, preserving
+// their annotations and the order Helm returns them in.
 func DryRunHelmChart(chart *chart.Chart, kubernetesVersion string) ([]byte, error) {
 	actconfig := new(action.Configuration)
 	act := action.NewInstall(actconfig)
