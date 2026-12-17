@@ -4,15 +4,20 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	meshkiterrors "github.com/meshery/meshkit/errors"
+	"github.com/meshery/meshkit/generators/models"
+	csvUtils "github.com/meshery/meshkit/utils/csv"
+	"github.com/meshery/schemas/models/v1beta1/category"
 	"github.com/meshery/schemas/models/v1beta3/component"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -92,8 +97,8 @@ func TestAddEntriesInModelUpdateList(t *testing.T) {
 	require.Len(t, list, 2)
 	assert.Equal(t, "kubernetes", list[0].Model)
 	assert.Equal(t, "istio", list[1].Model)
-	assert.True(t, RegistrantToModelsMap["meshery"]["kubernetes"])
-	assert.True(t, RegistrantToModelsMap["meshery"]["istio"])
+	assert.False(t, RegistrantToModelsMap["meshery"]["kubernetes"], "pending queueing must not mark model persisted")
+	assert.False(t, RegistrantToModelsMap["meshery"]["istio"], "pending queueing must not mark model persisted")
 	assert.Equal(t, 100, modelBatchSize)
 }
 
@@ -111,8 +116,8 @@ func TestAddEntriesInCompUpdateList(t *testing.T) {
 	require.Len(t, got, 2)
 	assert.Equal(t, "Application", got[0].Component)
 	assert.Equal(t, "AppProject", got[1].Component)
-	assert.True(t, RegistrantToModelsToComponentsMap["artifacthub"]["argo-cd"]["Application"])
-	assert.True(t, RegistrantToModelsToComponentsMap["artifacthub"]["argo-cd"]["AppProject"])
+	assert.False(t, RegistrantToModelsToComponentsMap["artifacthub"]["argo-cd"]["Application"], "pending queueing must not mark component persisted")
+	assert.False(t, RegistrantToModelsToComponentsMap["artifacthub"]["argo-cd"]["AppProject"], "pending queueing must not mark component persisted")
 	assert.Equal(t, 100, compBatchSize)
 }
 
@@ -220,11 +225,19 @@ func TestVerifyandUpdateSpreadsheetSheetsService(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var calls []appendCall
+	var decodeErr error
 
 	srv := newTestSheetsService(t, func(w http.ResponseWriter, r *http.Request) {
 		var body sheets.ValueRange
-		err := json.NewDecoder(r.Body).Decode(&body)
-		require.NoError(t, err)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
+			if decodeErr == nil {
+				decodeErr = err
+			}
+			mu.Unlock()
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 
 		mu.Lock()
 		calls = append(calls, appendCall{path: r.URL.Path, rows: len(body.Values)})
@@ -256,6 +269,7 @@ func TestVerifyandUpdateSpreadsheetSheetsService(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
+	require.NoError(t, decodeErr)
 
 	modelRows := 0
 	compRows := 0
@@ -276,4 +290,266 @@ func TestVerifyandUpdateSpreadsheetSheetsService(t *testing.T) {
 	assert.Equal(t, 3, compRows)
 	assert.Equal(t, 2, modelBatches)
 	assert.Equal(t, 2, compBatches)
+}
+
+func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *testing.T) {
+	t.Run("transient flush failure retains entries and commits on final retry", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 1)
+		Log = nil
+
+		var attempts atomic.Int32
+		var mu sync.Mutex
+		var appendedModels []string
+
+		srv := newTestSheetsService(t, func(w http.ResponseWriter, r *http.Request) {
+			var body sheets.ValueRange
+			err := json.NewDecoder(r.Body).Decode(&body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if strings.Contains(r.URL.Path, ModelsSheetAppendRange) && attempts.Add(1) == 1 {
+				http.Error(w, "temporary outage", http.StatusInternalServerError)
+				return
+			}
+			if strings.Contains(r.URL.Path, ModelsSheetAppendRange) {
+				mu.Lock()
+				for _, row := range body.Values {
+					if len(row) > 2 {
+						appendedModels = append(appendedModels, row[2].(string))
+					}
+				}
+				mu.Unlock()
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheet-1"}`))
+		})
+
+		ch := make(chan SpreadsheetData, 2)
+		ch <- SpreadsheetData{
+			Model:      &ModelCSV{Registrant: "meshery", Model: "kubernetes", ModelDisplayName: "Kubernetes"},
+			Components: []component.ComponentDefinition{makeComponentDef("Pod")},
+		}
+		ch <- SpreadsheetData{
+			Model:      &ModelCSV{Registrant: "meshery", Model: "istio", ModelDisplayName: "Istio"},
+			Components: []component.ComponentDefinition{makeComponentDef("VirtualService")},
+		}
+		close(ch)
+
+		err := verifyAndUpdateSpreadsheet("", srv, ch, "sheet-1", "", "")
+		require.NoError(t, err)
+
+		mu.Lock()
+		assert.Equal(t, []string{"kubernetes", "istio"}, appendedModels)
+		mu.Unlock()
+		assert.True(t, RegistrantToModelsMap["meshery"]["kubernetes"])
+		assert.True(t, RegistrantToModelsMap["meshery"]["istio"])
+		assert.True(t, RegistrantToModelsToComponentsMap["meshery"]["kubernetes"]["Pod"])
+		assert.True(t, RegistrantToModelsToComponentsMap["meshery"]["istio"]["VirtualService"])
+	})
+
+	t.Run("terminal failure keeps dedup state unpersisted so restored destination can retry", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 1)
+		Log = nil
+
+		srvFail := newTestSheetsService(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		})
+
+		ch1 := make(chan SpreadsheetData, 1)
+		ch1 <- SpreadsheetData{
+			Model:      &ModelCSV{Registrant: "meshery", Model: "helm", ModelDisplayName: "Helm"},
+			Components: []component.ComponentDefinition{makeComponentDef("Release")},
+		}
+		close(ch1)
+
+		err := verifyAndUpdateSpreadsheet("", srvFail, ch1, "sheet-1", "", "")
+		require.Error(t, err)
+		assert.False(t, RegistrantToModelsMap["meshery"]["helm"])
+		assert.False(t, RegistrantToModelsToComponentsMap["meshery"]["helm"]["Release"])
+
+		var mu sync.Mutex
+		var retriedModels []string
+		srvRecover := newTestSheetsService(t, func(w http.ResponseWriter, r *http.Request) {
+			var body sheets.ValueRange
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if strings.Contains(r.URL.Path, ModelsSheetAppendRange) {
+				mu.Lock()
+				for _, row := range body.Values {
+					if len(row) > 2 {
+						retriedModels = append(retriedModels, row[2].(string))
+					}
+				}
+				mu.Unlock()
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheet-1"}`))
+		})
+
+		ch2 := make(chan SpreadsheetData, 1)
+		ch2 <- SpreadsheetData{
+			Model:      &ModelCSV{Registrant: "meshery", Model: "helm", ModelDisplayName: "Helm"},
+			Components: []component.ComponentDefinition{makeComponentDef("Release")},
+		}
+		close(ch2)
+
+		err = verifyAndUpdateSpreadsheet("", srvRecover, ch2, "sheet-1", "", "")
+		require.NoError(t, err)
+
+		mu.Lock()
+		assert.Equal(t, []string{"helm"}, retriedModels)
+		mu.Unlock()
+		assert.True(t, RegistrantToModelsMap["meshery"]["helm"])
+		assert.True(t, RegistrantToModelsToComponentsMap["meshery"]["helm"]["Release"])
+	})
+}
+
+func TestInvokeGenerationFromSheetPropagatesSpreadsheetFailure(t *testing.T) {
+	resetSpreadsheetGlobals(t, 1, 1)
+	prevLog, prevLogErr, prevGen := Log, LogError, newGenerator
+	Log = SetupLogger("sheet-err-test", false, io.Discard)
+	LogError = Log
+	t.Cleanup(func() {
+		Log, LogError, newGenerator = prevLog, prevLogErr, prevGen
+	})
+
+	inputDir, err := os.MkdirTemp("", "sheet-err-input-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(inputDir) })
+	outputDir := t.TempDir()
+	modelCSV := filepath.Join(inputDir, "Models.csv")
+	compCSV := filepath.Join(inputDir, "Components.csv")
+	require.NoError(t, os.WriteFile(modelCSV, []byte(",,,,\nregistrant,modelDisplayName,model,sourceURL,publishToRegistry\ngithub,Fake,fake,https://example.invalid/fake,true\n"), 0o600))
+	require.NoError(t, os.WriteFile(compCSV, []byte(",,,,\nregistrant,model,component,schema,capabilities\ngithub,fake,Widget,{},[]\n"), 0o600))
+
+	// Corrupt Components.csv after parsing so verifyAndUpdateSpreadsheet fails
+	// deterministically across platforms when appending the newly generated component.
+	newGenerator = func(string, string, string) (models.PackageManager, error) {
+		require.NoError(t, os.WriteFile(compCSV, []byte(",,,,\n\"unclosed"), 0o600))
+		return fakePackageManager{pkg: fakePackage{kinds: []string{"Widget", "Gadget"}}}, nil
+	}
+
+	var wg sync.WaitGroup
+	err = InvokeGenerationFromSheetWithOptions(
+		&wg, outputDir, 0, 0, "", "fake", modelCSV, compCSV, "", "", 0, nil, DefaultGenerationOptions(),
+	)
+	require.Error(t, err)
+}
+
+func TestVerifyandUpdateSpreadsheetAlignsAndDeduplicatesExistingCSVs(t *testing.T) {
+	t.Run("abbreviated 5-column CSV deduplicates existing model and preserves column width", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 10, 10)
+		Log = nil
+
+		dir, err := os.MkdirTemp("", "sheet-align-5col-*")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		modelCSVPath := filepath.Join(dir, "Models.csv")
+		compCSVPath := filepath.Join(dir, "Components.csv")
+
+		// Intentionally omit trailing newline to verify clean newline handling before append.
+		require.NoError(t, os.WriteFile(modelCSVPath, []byte(",,,,\nregistrant,modelDisplayName,model,sourceURL,publishToRegistry\nmeshery,Kubernetes,kubernetes,https://k8s.io,true"), 0o600))
+		require.NoError(t, os.WriteFile(compCSVPath, []byte(",,,,\nregistrant,model,component,schema,capabilities\nmeshery,kubernetes,Pod,{},[]\n"), 0o600))
+
+		ch := make(chan SpreadsheetData, 2)
+		ch <- SpreadsheetData{
+			Model:      &ModelCSV{Registrant: "meshery", Model: "kubernetes", ModelDisplayName: "Kubernetes", SourceURL: "https://k8s.io", PublishToRegistry: "true"},
+			Components: []component.ComponentDefinition{makeComponentDef("Pod")},
+		}
+		ch <- SpreadsheetData{
+			Model:      &ModelCSV{Registrant: "meshery", Model: "istio", ModelDisplayName: "Istio", SourceURL: "https://istio.io", PublishToRegistry: "true", Category: category.CategoryDefinitionName("Cloud Native Network")},
+			Components: []component.ComponentDefinition{makeComponentDef("VirtualService")},
+		}
+		close(ch)
+
+		require.NoError(t, verifyAndUpdateSpreadsheet("", nil, ch, "", modelCSVPath, compCSVPath))
+
+		modelRows := readAllCSVRows(t, modelCSVPath)
+		require.Len(t, modelRows, 4) // spacer + header + 2 models (kubernetes not duplicated)
+		assert.Len(t, modelRows[3], 5)
+		assert.Equal(t, []string{"meshery", "Istio", "istio", "https://istio.io", "true"}, modelRows[3])
+
+		compRows := readAllCSVRows(t, compCSVPath)
+		require.Len(t, compRows, 4) // spacer + header + 2 components (Pod not duplicated)
+		assert.Len(t, compRows[3], 5)
+		assert.Equal(t, "VirtualService", compRows[3][2])
+
+		// Re-parse using utils/csv.NewCSVParser to verify field count and mapping stay valid.
+		parser, err := csvUtils.NewCSVParser[ModelCSV](modelCSVPath, 1, nil, func(_ []string, _ []string) bool { return true })
+		require.NoError(t, err)
+		parsedCh := make(chan ModelCSV, 4)
+		errCh := make(chan error, 4)
+		require.NoError(t, parser.Parse(parsedCh, errCh))
+		close(parsedCh)
+		close(errCh)
+		for parseErr := range errCh {
+			require.NoError(t, parseErr)
+		}
+
+		var parsed []ModelCSV
+		for m := range parsedCh {
+			parsed = append(parsed, m)
+		}
+		require.Len(t, parsed, 2)
+		assert.Equal(t, "kubernetes", parsed[0].Model)
+		assert.Equal(t, "istio", parsed[1].Model)
+		assert.Equal(t, "https://istio.io", parsed[1].SourceURL)
+		assert.Equal(t, "true", parsed[1].PublishToRegistry)
+	})
+
+	t.Run("reordered columns CSV writes fields under matching headers", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 10, 10)
+		Log = nil
+
+		dir, err := os.MkdirTemp("", "sheet-align-reorder-*")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		modelCSVPath := filepath.Join(dir, "Models.csv")
+		compCSVPath := filepath.Join(dir, "Components.csv")
+
+		require.NoError(t, os.WriteFile(modelCSVPath, []byte("publishToRegistry,model,category,registrant,modelDisplayName\ntrue,kubernetes,Orchestration,meshery,Kubernetes\n"), 0o600))
+
+		ch := make(chan SpreadsheetData, 1)
+		ch <- SpreadsheetData{
+			Model: &ModelCSV{
+				Registrant:        "github",
+				ModelDisplayName:  "Cert Manager",
+				Model:             "cert-manager",
+				Category:          category.CategoryDefinitionName("Security & Compliance"),
+				PublishToRegistry: "false",
+			},
+		}
+		close(ch)
+
+		require.NoError(t, verifyAndUpdateSpreadsheet("", nil, ch, "", modelCSVPath, compCSVPath))
+
+		rows := readAllCSVRows(t, modelCSVPath)
+		require.Len(t, rows, 3)
+		assert.Equal(t, []string{"false", "cert-manager", "Security & Compliance", "github", "Cert Manager"}, rows[2])
+
+		parser, err := csvUtils.NewCSVParser[ModelCSV](modelCSVPath, 0, nil, func(_ []string, _ []string) bool { return true })
+		require.NoError(t, err)
+		parsedCh := make(chan ModelCSV, 4)
+		errCh := make(chan error, 4)
+		require.NoError(t, parser.Parse(parsedCh, errCh))
+		close(parsedCh)
+		close(errCh)
+		for parseErr := range errCh {
+			require.NoError(t, parseErr)
+		}
+
+		var parsed []ModelCSV
+		for m := range parsedCh {
+			parsed = append(parsed, m)
+		}
+		require.Len(t, parsed, 2)
+		assert.Equal(t, "cert-manager", parsed[1].Model)
+		assert.Equal(t, "github", parsed[1].Registrant)
+		assert.Equal(t, "Cert Manager", parsed[1].ModelDisplayName)
+		assert.Equal(t, category.CategoryDefinitionName("Security & Compliance"), parsed[1].Category)
+		assert.Equal(t, "false", parsed[1].PublishToRegistry)
+	})
 }
