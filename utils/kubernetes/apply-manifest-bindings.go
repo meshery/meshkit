@@ -3,7 +3,6 @@ package kubernetes
 import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/cli-runtime/pkg/resource"
 )
 
@@ -22,11 +21,15 @@ func keepResourceBinding(helper *resource.Helper, namespace, name string, obj ru
 	if !ok {
 		return nil
 	}
+	kind := desired.GroupVersionKind()
+	if kind.Group != "" {
+		return nil
+	}
 	var field string
-	switch desired.GroupVersionKind().GroupKind() {
-	case schema.GroupKind{Kind: "Pod"}:
+	switch kind.Kind {
+	case "Pod":
 		field = "nodeName"
-	case schema.GroupKind{Kind: "PersistentVolumeClaim"}:
+	case "PersistentVolumeClaim":
 		field = "volumeName"
 	default:
 		return nil
