@@ -82,7 +82,7 @@ Intentionally reusable across Meshery services and tools:
   `RESTClientGetter` that keeps exec credential plugins working (client-go runs them),
   and provides canonical cluster identity resolution (`GetClusterID` and cached
   `(*Client).ClusterID` via the `kube-system` namespace UID).
-  When replacing an existing Pod or PersistentVolumeClaim, `ApplyManifest` carries
+  When replacing an existing core-group Pod or PersistentVolumeClaim, `ApplyManifest` carries
   forward the live node or volume binding if the manifest omits it. The live
   resource version ties the replacement to the same read. Kubernetes validates
   any explicitly supplied binding. When carrying a volume binding forward, or
