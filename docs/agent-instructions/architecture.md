@@ -47,6 +47,32 @@ Intentionally reusable across Meshery services and tools:
   transport helpers (see `tracing/README.md`).
 - `logger/`, `utils/`, `encoding/`, and `converter/` provide shared support code used by
   Meshery services and tools.
+- YAML is written with `go.yaml.in/yaml/v3`, the maintained continuation of the archived
+  `gopkg.in/yaml.v3`, whose emitter drops the line breaks at the start of a string. Writers
+  that encode Go values (`encoding.Marshal`'s YAML fallback, `utils.WriteYamlToFile`, the
+  Kubernetes manifest converter, the Helm manifest writer, the compose version rewrite and
+  the GitHub generator) go through `internal/yamlwrite`, which falls back to
+  `gopkg.in/yaml.v3` only for a value that holds or returns (through `MarshalYAML`) a
+  `gopkg.in/yaml.v3` `Node`; the maintained library would write such a node's fields
+  instead of its value. `encoding.Unmarshal` still reads with `gopkg.in/yaml.v3`, because
+  callers' `UnmarshalYAML(*yaml.Node)` methods take that library's `Node`. Call
+  `yamlwrite.Marshal`, `Encode` or `NewEncoder` rather than `yaml.Marshal` for new writers,
+  and pass indent 2, as every writer does. At any other indent, including the 4 that
+  `yaml.Marshal` uses, both emitters give a literal block inside a sequence item an
+  indentation indicator its lines do not follow, so a list item that spans lines and starts
+  with a space or a line break (a container's `command`, a CRD's
+  `x-kubernetes-validations` rule) reads back wrong or not at all.
+- The yaml.v3 emitters write a string that spans lines as a literal block (`|`), and when
+  the string starts with a tab that block cannot be read back: `gopkg.in/yaml.v2` and both
+  yaml.v3 modules reject it with "found a tab character where an indentation space is
+  expected" (yaml/go-yaml#383; `go.yaml.in/yaml/v4` has the same emitter code).
+  `yamlwrite.QuoteTabLedBlock` sets such a node to double-quoted style. `encoding.ToYaml`
+  calls it on the node tree it builds. A Go value cannot choose a string's style, so
+  `internal/yamlwrite` reads a written document that contains a tab back as a node tree,
+  standing in for its tabs with a character the text lacks, quotes those strings and writes
+  the tree again; any other document is returned byte for byte. Strings whose tabs come
+  after the first character keep their literal block. `sigs.k8s.io/yaml` and
+  `gopkg.in/yaml.v2` already write such strings double-quoted.
 - `utils/kubernetes/` builds Kubernetes and Helm clients from a kubeconfig through a
   `RESTClientGetter` that keeps exec credential plugins working (client-go runs them),
   and provides canonical cluster identity resolution (`GetClusterID` and cached
@@ -119,15 +145,20 @@ Intentionally reusable across Meshery services and tools:
 
 ## Helm chart export
 
-[`converter/helm.go`](../../converter/helm.go) packages the generated Kubernetes manifest
-as `templates/manifest.yaml`. Before writing that file, the converter escapes every `{{`
-so Helm reproduces the original text when it renders the chart. This preserves expressions
-embedded in Kubernetes configuration, such as Prometheus alert messages. It also leaves
-intentional Helm expressions such as `{{ .Values.x }}` as literal text. The exported
-chart supplies no values for those expressions.
+[`converter/helm.go`](../../converter/helm.go) escapes every `{{` in the generated
+Kubernetes manifest so Helm reproduces the original text when it renders the chart.
+This preserves expressions embedded in Kubernetes configuration, such as Prometheus
+alert messages. It also leaves intentional Helm expressions such as `{{ .Values.x }}`
+as literal text. The exported chart supplies no values for those expressions.
+
+The converter writes a single `templates/manifest.yaml` when the escaped manifest
+fits within Helm's per-file limit. Larger manifests are split between YAML documents
+into numbered template files. Measuring after escaping accounts for the extra bytes
+in the templates Helm reads.
 
 [`converter/tests/helm_render_test.go`](../../converter/tests/helm_render_test.go) renders
-the packaged chart and checks the resulting manifest, including multi-resource designs.
+the packaged chart and checks the resulting manifest, including when escaping makes
+a multi-resource design large enough to split.
 
 ## Executable entrypoints (`cmd/`)
 

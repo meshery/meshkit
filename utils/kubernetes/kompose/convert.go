@@ -7,9 +7,11 @@ import (
 	"strconv"
 
 	"github.com/kubernetes/kompose/client"
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
 	"github.com/sirupsen/logrus"
-	"gopkg.in/yaml.v3"
+	// gopkg.in/yaml.v3 drops a line break at the start of a text.
+	"go.yaml.in/yaml/v3"
 )
 
 // Pinned to an immutable ref: validation semantics must not drift with the
@@ -43,23 +45,22 @@ func IsManifestADockerCompose(manifest []byte, schemaURL string) (err error) {
 // expects a validated docker-compose file
 func Convert(dockerCompose DockerComposeFile) (result string, err error) {
 
-  exitFunc := logrus.StandardLogger().ExitFunc;
+	exitFunc := logrus.StandardLogger().ExitFunc
 	// revert back to original exit func for logrus
 	defer func() {
 		logrus.StandardLogger().ExitFunc = exitFunc
 	}()
 
 	// temporarly disable the default exit function ( os.exit) , because kompose using fatal logging rather than returning errors
-	logrus.StandardLogger().ExitFunc = func (exitCode int){
-		logrus.Errorf("Failed to convert dockercompose to manifest %v",exitCode)
+	logrus.StandardLogger().ExitFunc = func(exitCode int) {
+		logrus.Errorf("Failed to convert dockercompose to manifest %v", exitCode)
 	}
 
 	defer func() {
 		if r := recover(); r != nil {
-		  fmt.Println("paniced will converting dockercompose to go")
+			fmt.Println("paniced will converting dockercompose to go")
 		}
 	}()
-
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -106,19 +107,17 @@ func Convert(dockerCompose DockerComposeFile) (result string, err error) {
 
 	komposeOpts := client.WithSuppressWarnings()
 	komposeClient, err := client.NewClient(komposeOpts)
-	
+
 	if err != nil {
 		return "", ErrCvrtKompose(err)
 	}
 
 	ConvertOpt := client.ConvertOptions{
 		InputFiles:              []string{tempFilePath},
-		ToStdout: false,
+		ToStdout:                false,
 		OutFile:                 resultFilePath,
 		GenerateNetworkPolicies: true,
 	}
-
-	
 
 	_, err = komposeClient.Convert(ConvertOpt)
 	if err != nil {
@@ -127,10 +126,9 @@ func Convert(dockerCompose DockerComposeFile) (result string, err error) {
 
 	resultBytes, err := os.ReadFile(resultFilePath)
 
-	if len(resultBytes) == 0{
+	if len(resultBytes) == 0 {
 		return "", ErrCvrtKompose(err)
 	}
-
 
 	if err != nil {
 		return "", ErrCvrtKompose(err)
@@ -176,7 +174,7 @@ func formatComposeFile(yamlManifest *DockerComposeFile) {
 		return
 	}
 	// so that "3.3" and 3.3 are treated differently by `Kompose`
-	out, err := yaml.Marshal(data)
+	out, err := yamlwrite.Marshal(data, 2)
 	if err != nil {
 		return
 	}
