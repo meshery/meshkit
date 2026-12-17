@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	meshkiterrors "github.com/meshery/meshkit/errors"
 	"github.com/meshery/meshkit/generators/models"
@@ -437,6 +438,61 @@ func TestInvokeGenerationFromSheetPropagatesSpreadsheetFailure(t *testing.T) {
 		&wg, outputDir, 0, 0, "", "fake", modelCSV, compCSV, "", "", 0, nil, DefaultGenerationOptions(),
 	)
 	require.Error(t, err)
+}
+
+func TestVerifyandUpdateSpreadsheetDrainsChannelOnSeedError(t *testing.T) {
+	cases := []struct {
+		name         string
+		modelContent string
+		compContent  string
+	}{
+		{
+			name:         "models CSV seed error",
+			modelContent: ",,,,\n\"unclosed",
+			compContent:  ",,,,\nregistrant,model,component,schema,capabilities\n",
+		},
+		{
+			name:         "components CSV seed error",
+			modelContent: ",,,,\nregistrant,modelDisplayName,model,sourceURL,publishToRegistry\n",
+			compContent:  ",,,,\n\"unclosed",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetSpreadsheetGlobals(t, 10, 10)
+			Log = nil
+
+			dir := t.TempDir()
+			modelCSVPath := filepath.Join(dir, "Models.csv")
+			compCSVPath := filepath.Join(dir, "Components.csv")
+			require.NoError(t, os.WriteFile(modelCSVPath, []byte(tc.modelContent), 0o600))
+			require.NoError(t, os.WriteFile(compCSVPath, []byte(tc.compContent), 0o600))
+
+			ch := make(chan SpreadsheetData)
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- verifyAndUpdateSpreadsheet("", nil, ch, "", modelCSVPath, compCSVPath)
+			}()
+
+			select {
+			case ch <- SpreadsheetData{
+				Model:      &ModelCSV{Registrant: "meshery", Model: "kubernetes"},
+				Components: []component.ComponentDefinition{makeComponentDef("Pod")},
+			}:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out sending to unbuffered spreadsheetUpdateChan on seed error")
+			}
+			close(ch)
+
+			select {
+			case err := <-errCh:
+				require.Error(t, err)
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for verifyAndUpdateSpreadsheet to return")
+			}
+		})
+	}
 }
 
 func TestVerifyandUpdateSpreadsheetAlignsAndDeduplicatesExistingCSVs(t *testing.T) {
