@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 
 	"github.com/kubernetes/kompose/client"
 	"github.com/meshery/meshkit/internal/yamlwrite"
@@ -41,9 +42,16 @@ func IsManifestADockerCompose(manifest []byte, schemaURL string) (err error) {
 	return err
 }
 
-// converts a given docker-compose file into kubernetes manifests
-// expects a validated docker-compose file
+// conversionMu serializes Convert calls within this process, protecting the
+// shared Compose working files under ~/.meshery and the Logrus exit handler.
+// It does not protect against concurrent conversions in other processes
+// sharing the same home directory; per-call temp directories would.
+var conversionMu sync.Mutex
+
+// Convert converts a validated Docker Compose file into Kubernetes manifests.
 func Convert(dockerCompose DockerComposeFile) (result string, err error) {
+	conversionMu.Lock()
+	defer conversionMu.Unlock()
 
 	exitFunc := logrus.StandardLogger().ExitFunc
 	// revert back to original exit func for logrus
