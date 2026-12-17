@@ -7,7 +7,7 @@ import (
 	"k8s.io/cli-runtime/pkg/resource"
 )
 
-// replaceObject carries forward an omitted binding before replacing an existing resource.
+// replaceObject carries forward live binding state before replacing an existing resource.
 func replaceObject(helper *resource.Helper, namespace, name string, obj runtime.Object) (runtime.Object, error) {
 	if err := keepResourceBinding(helper, namespace, name, obj); err != nil {
 		return nil, err
@@ -31,8 +31,8 @@ func keepResourceBinding(helper *resource.Helper, namespace, name string, obj ru
 	default:
 		return nil
 	}
-	_, specified, err := unstructured.NestedFieldNoCopy(desired.Object, "spec", field)
-	if err != nil || specified {
+	requested, specified, err := unstructured.NestedFieldNoCopy(desired.Object, "spec", field)
+	if err != nil || (specified && field != "volumeName") {
 		return err
 	}
 
@@ -48,6 +48,9 @@ func keepResourceBinding(helper *resource.Helper, namespace, name string, obj ru
 	binding, _, err := unstructured.NestedString(live.Object, "spec", field)
 	if err != nil {
 		return err
+	}
+	if specified && (binding == "" || requested != binding) {
+		return nil
 	}
 	if binding != "" {
 		if err := unstructured.SetNestedField(desired.Object, binding, "spec", field); err != nil {
@@ -65,7 +68,7 @@ func keepResourceBinding(helper *resource.Helper, namespace, name string, obj ru
 }
 
 // keepVolumeBindingAnnotations retains the volume controller's binding markers
-// when carrying the live volume name into a manifest that did not specify one.
+// that the manifest omits when the replacement keeps the live volume name.
 func keepVolumeBindingAnnotations(desired, live *unstructured.Unstructured) {
 	liveAnnotations := live.GetAnnotations()
 	annotations := desired.GetAnnotations()

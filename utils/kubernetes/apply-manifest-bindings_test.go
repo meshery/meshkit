@@ -24,8 +24,13 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 	} {
 		for _, test := range []struct {
 			name, desired, live, sent string
+			keepsMarkers              bool
+			designMarker              string
 		}{
-			{name: "preserve live binding", live: "existing", sent: "existing"},
+			{name: "preserve live binding", live: "existing", sent: "existing", keepsMarkers: true},
+			{name: "keep explicit matching binding", desired: "existing", live: "existing", sent: "existing", keepsMarkers: true},
+			{name: "keep design annotation value", live: "existing", sent: "existing", keepsMarkers: true, designMarker: "from-design"},
+			{name: "keep design annotation value with matching binding", desired: "existing", live: "existing", sent: "existing", keepsMarkers: true, designMarker: "from-design"},
 			{name: "keep explicit binding", desired: "different", live: "existing", sent: "different"},
 			{name: "leave unbound resource unbound"},
 		} {
@@ -44,6 +49,9 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 					}
 				}
 				obj.SetAnnotations(map[string]string{"example.com/from-design": "keep"})
+				if test.designMarker != "" {
+					obj.SetAnnotations(map[string]string{"pv.kubernetes.io/bind-completed": test.designMarker})
+				}
 				live := obj.DeepCopy()
 				live.SetResourceVersion("12")
 				unstructured.RemoveNestedField(live.Object, "spec", kind.field)
@@ -59,8 +67,10 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 						"pv.kubernetes.io/bound-by-controller": "yes",
 						"example.com/from-cluster":             "unrelated",
 					})
-					if test.desired == "" {
-						wantAnnotations["pv.kubernetes.io/bind-completed"] = "yes"
+					if test.keepsMarkers {
+						if test.designMarker == "" {
+							wantAnnotations["pv.kubernetes.io/bind-completed"] = "yes"
+						}
 						wantAnnotations["pv.kubernetes.io/bound-by-controller"] = "yes"
 					}
 				}
