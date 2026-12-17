@@ -375,7 +375,7 @@ func FormatName(input string) string {
 	return formatedName
 }
 
-// randomAlphabetCharset is the set of characters used by GetRandomAlphabetsOfDigit.
+// Each lowercase ASCII letter must appear exactly once so sampling by index gives every letter equal probability.
 const randomAlphabetCharset = "abcdefghijklmnopqrstuvwxyz"
 
 func GetRandomAlphabetsOfDigit(length int) (s string) {
