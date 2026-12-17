@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,8 +15,6 @@ const (
 	tokenVolumePrefix    = "kube-api-access-"
 	limitRangeAnnotation = "kubernetes.io/limit-ranger"
 	limitRangePrefix     = "LimitRanger plugin set: "
-	defaultClassKey      = "storageclass.kubernetes.io/is-default-class"
-	betaDefaultClassKey  = "storageclass.beta.kubernetes.io/is-default-class"
 )
 
 // lookup reads another object in the cluster by its API path. When a service
@@ -53,7 +52,7 @@ func keepAdmissionFields(desired, live *unstructured.Unstructured, get lookup) b
 		return false
 	}
 	if desired.GetKind() == "PersistentVolumeClaim" {
-		return keepStorageClass(spec, liveSpec, get)
+		return keepStorageClass(spec, liveSpec, live)
 	}
 
 	for _, field := range []string{"serviceAccountName", "priorityClassName"} {
@@ -96,21 +95,38 @@ func keepMissing(desired, live map[string]any, field string) bool {
 	return true
 }
 
-// keepStorageClass keeps the class of a claim that names none. A live class that
-// is not the default was named by an earlier design, so it is not copied. When
-// the class cannot be read, as with namespace-scoped credentials, it is.
-func keepStorageClass(spec, live map[string]any, get lookup) bool {
-	name, _ := live["storageClassName"].(string)
+// keepStorageClass uses the claim's field ownership because the cluster's default
+// can change after creation. Kubernetes records field ownership before the
+// DefaultStorageClass admission plugin sets the class.
+func keepStorageClass(spec, liveSpec map[string]any, live *unstructured.Unstructured) bool {
+	name, _ := liveSpec["storageClassName"].(string)
 	if spec["storageClassName"] != nil || name == "" {
 		return false
 	}
-	if class, err := get("/apis/storage.k8s.io/v1/storageclasses/" + name); err == nil {
-		annotations, _, _ := unstructured.NestedStringMap(class, "metadata", "annotations")
-		if annotations[defaultClassKey] != "true" && annotations[betaDefaultClassKey] != "true" {
+	hasSpecHistory := false
+	for _, entry := range live.GetManagedFields() {
+		if entry.Subresource != "" {
+			continue
+		}
+		if entry.APIVersion != "v1" || entry.FieldsType != "FieldsV1" || entry.FieldsV1 == nil {
 			return false
 		}
+		var fields struct {
+			Spec map[string]json.RawMessage `json:"f:spec"`
+		}
+		if err := json.Unmarshal(entry.FieldsV1.Raw, &fields); err != nil {
+			return false
+		}
+		if _, owned := fields.Spec["f:storageClassName"]; owned {
+			return false
+		}
+		// accessModes is required on create. Ownership of only metadata or
+		// controller fields cannot tell us what was originally requested.
+		if _, owned := fields.Spec["f:accessModes"]; owned {
+			hasSpecHistory = true
+		}
 	}
-	return keepMissing(spec, live, "storageClassName")
+	return hasSpecHistory && keepMissing(spec, liveSpec, "storageClassName")
 }
 
 // keepPullSecrets keeps the pull secrets the Pod took from its service account.
