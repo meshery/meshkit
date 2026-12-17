@@ -12,8 +12,10 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
-	"gopkg.in/yaml.v3"
+	// gopkg.in/yaml.v3 drops a line break at the start of a text.
+	"go.yaml.in/yaml/v3"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
@@ -254,7 +256,7 @@ func writeToFile(w io.Writer, path string) error {
 	if err != nil {
 		return utils.ErrWriteFile(err, path)
 	}
-	byt, err := yaml.Marshal(manifest)
+	byt, err := yamlwrite.Marshal(manifest, 2)
 
 	if err != nil {
 		return utils.ErrWriteFile(err, path)

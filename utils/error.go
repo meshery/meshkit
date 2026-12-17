@@ -66,7 +66,7 @@ func ErrInvalidConstructSchemaVersion(contruct string, version string, supported
 		[]string{"Invalid schema version " + version},
 		[]string{"The `schemaVersion` key is either empty or has an incorrect value."},
 		[]string{fmt.Sprintf("The schema is not of type '%s'", contruct)},
-		[]string{"Verify that `schemaVersion` key should be '%s'", supportedVersion},
+		[]string{fmt.Sprintf("Verify that `schemaVersion` key should be '%s'", supportedVersion)},
 	)
 }
 
@@ -130,7 +130,7 @@ func ErrUnmarshalSyntax(err error, offset int64) error {
 }
 
 func ErrUnmarshalType(err error, value string) error {
-	return errors.New(ErrUnmarshalTypeCode, errors.Alert, []string{"Unmarshal type error at key: %s. Error: %s", value}, []string{err.Error()}, []string{"Invalid object format"}, []string{"Make sure to input a valid JSON object"})
+	return errors.New(ErrUnmarshalTypeCode, errors.Alert, []string{"Unmarshal type error at key: " + value}, []string{err.Error()}, []string{"Invalid object format"}, []string{"Make sure to input a valid JSON object"})
 }
 
 func ErrUnmarshalUnsupportedType(err error, typ reflect.Type) error {
@@ -142,11 +142,11 @@ func ErrUnmarshalUnsupportedValue(err error, value reflect.Value) error {
 }
 
 func ErrMarshal(err error) error {
-	return errors.New(ErrMarshalCode, errors.Alert, []string{"Marshal error, Description: %s"}, []string{err.Error()}, []string{"Invalid object format"}, []string{"Make sure to input a valid JSON object"})
+	return errors.New(ErrMarshalCode, errors.Alert, []string{"Marshal error"}, []string{err.Error()}, []string{"Invalid object format"}, []string{"Make sure to input a valid JSON object"})
 }
 
 func ErrGetBool(key string, err error) error {
-	return errors.New(ErrGetBoolCode, errors.Alert, []string{"Error while getting Boolean value for key: %s, error: %s", key}, []string{err.Error()}, []string{"Not a valid boolean"}, []string{"Make sure it is a boolean"})
+	return errors.New(ErrGetBoolCode, errors.Alert, []string{"Error while getting Boolean value for key: " + key}, []string{err.Error()}, []string{"Not a valid boolean"}, []string{"Make sure it is a boolean"})
 }
 
 func ErrRemoteFileNotFound(url string) error {

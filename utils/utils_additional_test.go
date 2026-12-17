@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	yamlnew "go.yaml.in/yaml/v3"
+	"gopkg.in/yaml.v3"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -496,6 +498,59 @@ func TestWriteYamlToFile(t *testing.T) {
 	}
 }
 
+// A text that starts with a line break keeps it in the file
+// (meshery/meshkit issue 1320).
+func TestWriteYamlToFile_KeepsLeadingNewline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "configmap.yaml")
+	script := "\n#!/bin/sh\necho ready\n"
+	data := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"data":       map[string]string{"start.sh": script, "empty-first-line": "\n"},
+	}
+	if err := WriteYamlToFile(path, data); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	var check struct {
+		Data map[string]string `yaml:"data"`
+	}
+	if err := yamlnew.Unmarshal(content, &check); err != nil {
+		t.Fatalf("file is not valid YAML: %v\n%s", err, content)
+	}
+	if got := check.Data["start.sh"]; got != script {
+		t.Errorf("start.sh = %q, want %q; file:\n%s", got, script, content)
+	}
+	if got := check.Data["empty-first-line"]; got != "\n" {
+		t.Errorf("empty-first-line = %q, want %q; file:\n%s", got, "\n", content)
+	}
+}
+
+// legacyYAMLText writes itself as a node of gopkg.in/yaml.v3, as types in the
+// projects that import MeshKit can.
+type legacyYAMLText struct{ text string }
+
+func (l legacyYAMLText) MarshalYAML() (interface{}, error) {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: l.text}, nil
+}
+
+func TestWriteYamlToFile_LegacyYAMLType(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.yaml")
+	if err := WriteYamlToFile(path, map[string]legacyYAMLText{"name": {text: "meshery"}}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if got, want := string(content), "name: meshery\n"; got != want {
+		t.Errorf("file = %q, want %q", got, want)
+	}
+}
+
 func TestWriteJSONToFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "output.json")
@@ -850,5 +905,21 @@ func TestTarWriter_CompressMultiple(t *testing.T) {
 	tw.Close()
 	if tw.Buffer.Len() == 0 {
 		t.Error("expected non-empty buffer")
+	}
+}
+
+func TestRandomAlphabetCharset(t *testing.T) {
+	if len(randomAlphabetCharset) != 26 {
+		t.Fatalf("expected 26 characters, got %d", len(randomAlphabetCharset))
+	}
+	seen := make(map[rune]bool)
+	for _, r := range randomAlphabetCharset {
+		if r < 'a' || r > 'z' {
+			t.Errorf("unexpected character %q", r)
+		}
+		if seen[r] {
+			t.Errorf("duplicate character %q", r)
+		}
+		seen[r] = true
 	}
 }

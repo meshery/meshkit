@@ -596,6 +596,52 @@ func TestGetLatestReleaseTagsSortedCoverage(t *testing.T) {
 	})
 }
 
+func TestGetReleaseTagsSortedContext(t *testing.T) {
+	t.Run("returns sorted tags from a local releases page", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`<a href="/o/r/releases/tag/v1.1.0">x</a><a href="/o/r/releases/tag/v1.0.0">y</a>`))
+		}))
+		defer server.Close()
+
+		tags, err := getReleaseTagsSorted(context.Background(), server.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if expected := []string{"v1.0.0", "v1.1.0"}; !reflect.DeepEqual(tags, expected) {
+			t.Fatalf("expected %v, got %v", expected, tags)
+		}
+	})
+
+	t.Run("stops at the context deadline", func(t *testing.T) {
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+		defer server.Close()
+		defer close(release)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := getReleaseTagsSorted(ctx, server.URL)
+		if err == nil {
+			t.Fatal("expected an error when the deadline passes")
+		}
+		if got := meshkiterrors.GetCode(err); got != ErrGettingLatestReleaseTagCode {
+			t.Fatalf("expected error code %q, got %q", ErrGettingLatestReleaseTagCode, got)
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("lookup ignored the context deadline")
+		}
+	})
+
+	t.Run("stops when the context is already canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := getReleaseTagsSorted(ctx, "http://127.0.0.1:1"); err == nil {
+			t.Fatal("expected an error for a canceled context")
+		}
+	})
+}
+
 func TestFileAndDirectoryWriterCoverage(t *testing.T) {
 	parentFile := filepath.Join(t.TempDir(), "parent")
 	if err := os.WriteFile(parentFile, []byte("parent"), 0o644); err != nil {

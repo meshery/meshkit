@@ -180,7 +180,7 @@ func ErrFailedToIdentifyFile(fileName string, fileExt string, identificationTrac
 	validTypes := slices.Collect(maps.Keys(identificationTrace))
 
 	sdescription := []string{
-		"The  file '%s' could not be identified as a supported type",
+		fmt.Sprintf("The file '%s' could not be identified as a supported type", fileName),
 	}
 
 	// Build a detailed trace of identification attempts
