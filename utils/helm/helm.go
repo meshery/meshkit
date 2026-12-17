@@ -81,7 +81,7 @@ func selectKubeVersion(constraint, requested string) (*chartutil.KubeVersion, er
 	best := bestKubeVersion(constraint, limit, kubeVersionCandidates(named, limit))
 	if best == nil || best.Prerelease() != "" {
 		// A range such as ">1.24.3 <1.25.0" allows releases but names none of them.
-		if next := bestKubeVersion(constraint, limit, nextPatches(named)); next != nil {
+		if next := bestKubeVersion(constraint, limit, nextReleases(named)); next != nil {
 			best = next
 		}
 	}
@@ -124,11 +124,14 @@ func namedKubeVersions(constraint string) []*semver.Version {
 	return versions
 }
 
-// nextPatches returns the release one patch after each given version.
-func nextPatches(versions []*semver.Version) []*semver.Version {
+// nextReleases returns the releases one patch and one minor after each given
+// version.
+func nextReleases(versions []*semver.Version) []*semver.Version {
 	var next []*semver.Version
 	for _, v := range versions {
-		next = append(next, semver.New(v.Major(), v.Minor(), v.Patch()+1, "", ""))
+		next = append(next,
+			semver.New(v.Major(), v.Minor(), v.Patch()+1, "", ""),
+			semver.New(v.Major(), v.Minor()+1, 0, "", ""))
 	}
 	return next
 }
