@@ -51,7 +51,7 @@ func keepAdmissionFields(desired, live *unstructured.Unstructured) bool {
 	}
 	kept = keepMissing(spec, liveSpec, "overhead") || kept
 	if spec["automountServiceAccountToken"] == liveSpec["automountServiceAccountToken"] {
-		kept = keepTokenVolume(spec, liveSpec) || kept
+		kept = keepTokenVolume(spec, liveSpec, live) || kept
 	}
 	if added := live.GetAnnotations()[limitRangeAnnotation]; keepLimitRangeResources(spec, liveSpec, added) {
 		annotations := desired.GetAnnotations()
@@ -84,6 +84,12 @@ func keepUnowned(spec, liveSpec map[string]any, live *unstructured.Unstructured,
 	if spec[field] != nil || liveSpec[field] == nil || liveSpec[field] == "" {
 		return false
 	}
+	return clusterSet(live, required, field, "") && keepMissing(spec, liveSpec, field)
+}
+
+// clusterSet reports whether field ownership shows the cluster set a spec field,
+// or the entry of that name in a list field when name is given.
+func clusterSet(live *unstructured.Unstructured, required, field, name string) bool {
 	hasSpecHistory := false
 	for _, entry := range live.GetManagedFields() {
 		if entry.Subresource != "" {
@@ -98,7 +104,14 @@ func keepUnowned(spec, liveSpec map[string]any, live *unstructured.Unstructured,
 		if err := json.Unmarshal(entry.FieldsV1.Raw, &fields); err != nil {
 			return false
 		}
-		_, owned := fields.Spec["f:"+field]
+		value, owned := fields.Spec["f:"+field]
+		if owned && name != "" {
+			var items map[string]json.RawMessage
+			if err := json.Unmarshal(value, &items); err != nil {
+				return false
+			}
+			_, owned = items[`k:{"name":"`+name+`"}`]
+		}
 		_, atCreate := fields.Spec["f:"+required]
 		if owned && (atCreate || field != "storageClassName") {
 			return false
@@ -107,7 +120,7 @@ func keepUnowned(spec, liveSpec map[string]any, live *unstructured.Unstructured,
 		// was originally requested.
 		hasSpecHistory = hasSpecHistory || atCreate
 	}
-	return hasSpecHistory && keepMissing(spec, liveSpec, field)
+	return hasSpecHistory
 }
 
 // objects returns the entries of a list field that are objects.
@@ -136,19 +149,21 @@ func appendTo(parent map[string]any, field string, item map[string]any) {
 	parent[field] = append(list, item)
 }
 
-// keepTokenVolume copies the service account token volume and its mounts.
-func keepTokenVolume(spec, live map[string]any) bool {
+// keepTokenVolume copies the service account token volume and its mounts. A
+// volume the design declared under the same prefix is owned, so it is not copied.
+func keepTokenVolume(spec, liveSpec map[string]any, live *unstructured.Unstructured) bool {
 	kept := false
-	for _, volume := range objects(live, "volumes") {
+	for _, volume := range objects(liveSpec, "volumes") {
 		name, _ := volume["name"].(string)
-		if !strings.HasPrefix(name, tokenVolumePrefix) || find(objects(spec, "volumes"), "name", name) != nil {
+		if !strings.HasPrefix(name, tokenVolumePrefix) || find(objects(spec, "volumes"), "name", name) != nil ||
+			!clusterSet(live, "containers", "volumes", name) {
 			continue
 		}
 		appendTo(spec, "volumes", volume)
 		kept = true
 		for _, field := range []string{"containers", "initContainers"} {
 			for _, container := range objects(spec, field) {
-				liveContainer := find(objects(live, field), "name", container["name"])
+				liveContainer := find(objects(liveSpec, field), "name", container["name"])
 				mount := find(objects(liveContainer, "volumeMounts"), "name", name)
 				if mount == nil || find(objects(container, "volumeMounts"), "mountPath", mount["mountPath"]) != nil {
 					continue

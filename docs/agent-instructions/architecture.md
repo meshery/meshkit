@@ -90,9 +90,9 @@ Intentionally reusable across Meshery services and tools:
   retains the volume controller's binding annotations that the manifest omits.
   The same replacement keeps fields the API server filled in on create, such
   as the default service account and token volume. For a claim's storage class,
-  and a Pod's pull secrets and priority class name, MeshKit carries the live
-  value forward when the manifest omits it, managed fields record the object's
-  spec and no manager owns the field. A storage class counts as explicit only
+  and a Pod's token volume, pull secrets and priority class name, MeshKit carries
+  the live value forward when the manifest omits it, managed fields record the
+  object's spec and no manager owns the field (for the token volume, that volume). A storage class counts as explicit only
   when the managed fields entry that owns it also owns `accessModes`, meaning it
   was set at create; otherwise, as with a retroactively assigned class, it is
   carried too.
