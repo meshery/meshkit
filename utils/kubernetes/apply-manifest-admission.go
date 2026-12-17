@@ -77,8 +77,9 @@ func keepMissing(desired, live map[string]any, field string) bool {
 
 // keepUnowned copies a field the manifest leaves out when field ownership shows
 // the cluster set it. Kubernetes records ownership before admission sets
-// defaults, and the volume controller owns a class it assigns retroactively.
-// required is a field every create sends, which shows the history is complete.
+// defaults. required is a field every create sends, which shows the history is
+// complete. A storage class can also be assigned after create, so it counts as
+// requested only when its owner set it at create.
 func keepUnowned(spec, liveSpec map[string]any, live *unstructured.Unstructured, required, field string) bool {
 	if spec[field] != nil || liveSpec[field] == nil || liveSpec[field] == "" {
 		return false
@@ -97,15 +98,14 @@ func keepUnowned(spec, liveSpec map[string]any, live *unstructured.Unstructured,
 		if err := json.Unmarshal(entry.FieldsV1.Raw, &fields); err != nil {
 			return false
 		}
-		assigned := field == "storageClassName" && entry.Manager == "kube-controller-manager"
-		if _, owned := fields.Spec["f:"+field]; owned && !assigned {
+		_, owned := fields.Spec["f:"+field]
+		_, atCreate := fields.Spec["f:"+required]
+		if owned && (atCreate || field != "storageClassName") {
 			return false
 		}
 		// Ownership of only metadata or controller fields cannot tell us what
 		// was originally requested.
-		if _, owned := fields.Spec["f:"+required]; owned {
-			hasSpecHistory = true
-		}
+		hasSpecHistory = hasSpecHistory || atCreate
 	}
 	return hasSpecHistory && keepMissing(spec, liveSpec, field)
 }

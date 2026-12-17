@@ -156,6 +156,20 @@ func TestKeepAdmissionFields(t *testing.T) {
 			want: claim(`{"storageClassName":"standard"}`),
 		},
 		{
+			name:    "claim whose class the k3s controller manager assigned retroactively",
+			desired: claim(`{}`),
+			live: managed("PersistentVolumeClaim", `{"storageClassName":"standard"}`,
+				"meshkit", `{"f:spec":{"f:accessModes":{}}}`,
+				"k3s", `{"f:spec":{"f:storageClassName":{}}}`),
+			want: claim(`{"storageClassName":"standard"}`),
+		},
+		{
+			name:    "claim whose class was set at create by a controller manager",
+			desired: claim(`{}`),
+			live:    managed("PersistentVolumeClaim", `{"storageClassName":"standard"}`, "k3s", `{"f:spec":{"f:accessModes":{},"f:storageClassName":{}}}`),
+			want:    claim(`{}`),
+		},
+		{
 			name:    "claim with an empty class",
 			desired: claim(`{"storageClassName":""}`),
 			live:    admissionClaim,
