@@ -1,9 +1,8 @@
 package kubernetes
 
 import (
-	"encoding/json"
-	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -27,32 +26,28 @@ func TestKeepAdmissionFields(t *testing.T) {
 	bare := `{"containers":[{"name":"c","image":"i"}]}`
 	token := `{"name":"kube-api-access-x","projected":{}}`
 	mount := `{"name":"kube-api-access-x","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount"}`
+	managed := func(kind, spec string, ownership ...string) string {
+		entries := make([]string, 0, len(ownership)/2)
+		for i := 0; i < len(ownership); i += 2 {
+			entries = append(entries, `{"apiVersion":"v1","manager":"`+ownership[i]+`","operation":"Update","fieldsType":"FieldsV1","fieldsV1":`+ownership[i+1]+`}`)
+		}
+		return `{"apiVersion":"v1","kind":"` + kind + `","metadata":{"name":"p","managedFields":[` + strings.Join(entries, ",") + `]},"spec":` + spec + `}`
+	}
 	managedClaim := func(spec, fields string) string {
-		return `{"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"name":"p","managedFields":[{"apiVersion":"v1","manager":"meshkit","operation":"Update","fieldsType":"FieldsV1","fieldsV1":` + fields + `}]}, "spec":` + spec + `}`
+		return managed("PersistentVolumeClaim", spec, "meshkit", fields)
+	}
+	createdPod := func(spec string) string {
+		return managed("Pod", spec, "meshkit", `{"f:spec":{"f:containers":{}}}`)
 	}
 	admissionClaim := managedClaim(`{"storageClassName":"standard"}`, `{"f:spec":{"f:accessModes":{}}}`)
-	// The Pod lookups see a service account with a pull secret and a default priority class.
-	cluster := map[string]string{
-		"/api/v1/namespaces/default/serviceaccounts/default":      `{"imagePullSecrets":[{"name":"registry"}]}`,
-		"/apis/scheduling.k8s.io/v1/priorityclasses/everyone":     `{"globalDefault":true}`,
-		"/apis/scheduling.k8s.io/v1/priorityclasses/asked-for-it": `{}`,
-	}
-	get := func(path string) (map[string]any, error) {
-		raw, ok := cluster[path]
-		if !ok {
-			return nil, errors.New("forbidden")
-		}
-		var object map[string]any
-		return object, json.Unmarshal([]byte(raw), &object)
-	}
-
+	admitted := `{"imagePullSecrets":[{"name":"registry"}],"priorityClassName":"everyone","containers":[{"name":"c","image":"i"}]}`
 	for _, test := range []struct {
 		name, desired, live, want string
 	}{
 		{
 			name:    "pod defaults",
 			desired: pod(bare),
-			live: pod(`{"serviceAccountName":"default","imagePullSecrets":[{"name":"registry"}],"priorityClassName":"everyone","volumes":[` + token + `],
+			live: createdPod(`{"serviceAccountName":"default","imagePullSecrets":[{"name":"registry"}],"priorityClassName":"everyone","volumes":[` + token + `],
 				"containers":[{"name":"c","image":"i","volumeMounts":[` + mount + `]}]}`),
 			want: pod(`{"serviceAccountName":"default","imagePullSecrets":[{"name":"registry"}],"priorityClassName":"everyone","volumes":[` + token + `],
 				"containers":[{"name":"c","image":"i","volumeMounts":[` + mount + `]}]}`),
@@ -60,15 +55,28 @@ func TestKeepAdmissionFields(t *testing.T) {
 		{
 			name:    "what the design used to set is not copied back",
 			desired: pod(bare),
-			live: pod(`{"serviceAccountName":"builder","nodeSelector":{"a":"b"},"priorityClassName":"asked-for-it","imagePullSecrets":[{"name":"mine"}],
+			live: managed("Pod", `{"serviceAccountName":"builder","nodeSelector":{"a":"b"},"priorityClassName":"asked-for-it","imagePullSecrets":[{"name":"mine"}],
 				"volumes":[{"name":"data","emptyDir":{}}],
-				"containers":[{"name":"c","image":"i","env":[{"name":"A","value":"1"}],"resources":{"limits":{"cpu":"1"}},"volumeMounts":[{"name":"data","mountPath":"/data"}]}]}`),
+				"containers":[{"name":"c","image":"i","env":[{"name":"A","value":"1"}],"resources":{"limits":{"cpu":"1"}},"volumeMounts":[{"name":"data","mountPath":"/data"}]}]}`,
+				"meshkit", `{"f:spec":{"f:containers":{},"f:imagePullSecrets":{},"f:priorityClassName":{}}}`),
 			want: pod(bare),
 		},
 		{
-			name:    "sources that cannot be read are not copied",
+			name:    "pod without field history goes to Kubernetes for validation",
 			desired: pod(bare),
-			live:    pod(`{"serviceAccountName":"other","imagePullSecrets":[{"name":"registry"}],"priorityClassName":"hidden","containers":[{"name":"c","image":"i"}]}`),
+			live:    pod(admitted),
+			want:    pod(bare),
+		},
+		{
+			name:    "pod with only metadata history goes to Kubernetes for validation",
+			desired: pod(bare),
+			live:    managed("Pod", admitted, "meshkit", `{"f:metadata":{"f:labels":{}}}`),
+			want:    pod(bare),
+		},
+		{
+			name:    "pod fields owned by the controller manager were requested",
+			desired: pod(bare),
+			live:    managed("Pod", admitted, "kube-controller-manager", `{"f:spec":{"f:containers":{},"f:imagePullSecrets":{},"f:priorityClassName":{}}}`),
 			want:    pod(bare),
 		},
 		{
@@ -112,13 +120,13 @@ func TestKeepAdmissionFields(t *testing.T) {
 		{
 			name:    "empty priority class name",
 			desired: pod(`{"priorityClassName":"","containers":[{"name":"c","image":"i"}]}`),
-			live:    pod(`{"priorityClassName":"everyone","containers":[{"name":"c","image":"i"}]}`),
+			live:    createdPod(`{"priorityClassName":"everyone","containers":[{"name":"c","image":"i"}]}`),
 			want:    pod(`{"priorityClassName":"everyone","containers":[{"name":"c","image":"i"}]}`),
 		},
 		{
 			name:    "empty pull secrets",
 			desired: pod(`{"imagePullSecrets":[],"containers":[{"name":"c","image":"i"}]}`),
-			live:    pod(`{"serviceAccountName":"default","imagePullSecrets":[{"name":"registry"}],"containers":[{"name":"c","image":"i"}]}`),
+			live:    createdPod(`{"serviceAccountName":"default","imagePullSecrets":[{"name":"registry"}],"containers":[{"name":"c","image":"i"}]}`),
 			want:    pod(`{"serviceAccountName":"default","imagePullSecrets":[{"name":"registry"}],"containers":[{"name":"c","image":"i"}]}`),
 		},
 		{
@@ -140,6 +148,14 @@ func TestKeepAdmissionFields(t *testing.T) {
 			want:    claim(`{}`),
 		},
 		{
+			name:    "claim whose class the volume controller assigned retroactively",
+			desired: claim(`{}`),
+			live: managed("PersistentVolumeClaim", `{"storageClassName":"standard"}`,
+				"meshkit", `{"f:spec":{"f:accessModes":{}}}`,
+				"kube-controller-manager", `{"f:spec":{"f:storageClassName":{}}}`),
+			want: claim(`{"storageClassName":"standard"}`),
+		},
+		{
 			name:    "claim with an empty class",
 			desired: claim(`{"storageClassName":""}`),
 			live:    admissionClaim,
@@ -148,8 +164,7 @@ func TestKeepAdmissionFields(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			desired, live := decode(t, test.desired), decode(t, test.live)
-			live.SetNamespace("default")
-			kept := keepAdmissionFields(desired, live, get)
+			kept := keepAdmissionFields(desired, live)
 			if want := decode(t, test.want); !reflect.DeepEqual(desired.Object, want.Object) {
 				t.Errorf("got %v, want %v", desired.Object, want.Object)
 			}
@@ -163,7 +178,7 @@ func TestKeepAdmissionFields(t *testing.T) {
 		live := decode(t, pod(`{"initContainers":[{"name":"s","resources":{"limits":{"cpu":"1","memory":"1Gi"}}}],"containers":[{"name":"c"}]}`))
 		live.SetAnnotations(map[string]string{limitRangeAnnotation: "LimitRanger plugin set: cpu, memory limit for init container s"})
 		desired := decode(t, pod(`{"initContainers":[{"name":"s"}],"containers":[{"name":"c"}]}`))
-		if !keepAdmissionFields(desired, live, get) {
+		if !keepAdmissionFields(desired, live) {
 			t.Fatal("nothing kept")
 		}
 		want := decode(t, pod(`{"initContainers":[{"name":"s","resources":{"limits":{"cpu":"1","memory":"1Gi"}}}],"containers":[{"name":"c"}]}`))
@@ -181,7 +196,7 @@ func TestKeepAdmissionFields(t *testing.T) {
 			live := decode(t, pod(`{"containers":[{"name":"c","resources":{"requests":{"cpu":"1"}}}]}`))
 			live.SetAnnotations(map[string]string{limitRangeAnnotation: "LimitRanger plugin set: cpu request for container c"})
 			desired := decode(t, pod(`{"containers":[`+container+`]}`))
-			if !keepAdmissionFields(desired, live, get) {
+			if !keepAdmissionFields(desired, live) {
 				t.Fatal("nothing kept")
 			}
 			if !reflect.DeepEqual(desired.Object["spec"], live.Object["spec"]) {
@@ -196,7 +211,7 @@ func TestKeepAdmissionFields(t *testing.T) {
 		live.SetAnnotations(map[string]string{limitRangeAnnotation: added})
 		// c set its own cpu request, which the design now drops, as does d with its limit.
 		desired := decode(t, pod(`{"containers":[{"name":"c"},{"name":"d"}]}`))
-		if !keepAdmissionFields(desired, live, get) {
+		if !keepAdmissionFields(desired, live) {
 			t.Fatal("nothing kept")
 		}
 		want := decode(t, pod(`{"containers":[{"name":"c","resources":{"requests":{"memory":"1Gi"}}},{"name":"d"}]}`))

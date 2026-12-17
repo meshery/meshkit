@@ -49,7 +49,7 @@ func keepResourceBinding(helper *resource.Helper, namespace, name string, obj ru
 	if !ok {
 		return nil
 	}
-	keptDefaults := keepAdmissionFields(desired, live, restLookup(helper))
+	keptDefaults := keepAdmissionFields(desired, live)
 	binding, _, err := unstructured.NestedString(live.Object, "spec", field)
 	if err != nil {
 		return err
