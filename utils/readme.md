@@ -23,7 +23,7 @@
   Kompose Package provides functionality for working with Docker Compose files and converting them to Kubernetes manifests.
   It provides the following features:
   - Validation: The package can validate a Docker Compose file against a provided JSON schema. It ensures that the file adheres to the specified structure and format.
-  - Conversion: The package can convert a validated Docker Compose file into Kubernetes manifests. It transforms the services, volumes, and other components defined in the Compose file into their equivalent representations in the Kubernetes ecosystem. Conversion needs a writable home directory: it creates <code>~/.meshery</code> if the folder is missing and removes its working files when it finishes.
+  - Conversion: The package can convert a validated Docker Compose file into Kubernetes manifests. It transforms the services, volumes, and other components defined in the Compose file into their equivalent representations in the Kubernetes ecosystem. Conversion needs a writable home directory: it creates <code>~/.meshery</code>, readable only by its owner, if the folder is missing and removes its working files when it finishes.
   - Compatibility Check: The package checks the compatibility of the Docker Compose file version with the "kompose" tool. It verifies if the version exceeds a certain limit and throws an error if it does.
   - Formatting: The package performs formatting operations on the Docker Compose and converted Kubernetes manifest files to ensure compatibility and consistency.
   Overall, the kompose package aims to simplify the process of migrating from Docker Compose to Kubernetes by providing validation, conversion, and compatibility checking capabilities.

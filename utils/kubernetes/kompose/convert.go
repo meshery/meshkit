@@ -91,8 +91,9 @@ func Convert(dockerCompose DockerComposeFile) (result string, err error) {
 	resultFilePath := filepath.Join(mesheryDir, "result.yaml")
 
 	// Nothing else is sure to have made ~/.meshery: a service on a fresh host
-	// can convert a Compose file before it writes anything there.
-	if err := os.MkdirAll(mesheryDir, 0755); err != nil {
+	// can convert a Compose file before it writes anything there. The working
+	// files can hold secrets, so a folder made here is for its owner only.
+	if err := os.MkdirAll(mesheryDir, 0700); err != nil {
 		return "", ErrCvrtKompose(err)
 	}
 
@@ -101,15 +102,19 @@ func Convert(dockerCompose DockerComposeFile) (result string, err error) {
 		return "", ErrCvrtKompose(err)
 	}
 
-	if err := utils.CreateFile(dockerCompose, "temp.data", mesheryDir); err != nil {
-		return "", ErrCvrtKompose(err)
-	}
-
+	// Registered before the input is written, so a write that fails partway
+	// leaves nothing behind.
 	defer func() {
 		_ = os.Remove(envFilePath)
 		_ = os.Remove(tempFilePath)
 		_ = os.Remove(resultFilePath)
 	}()
+
+	// Not utils.CreateFile, which appends: a process killed during an earlier
+	// conversion leaves its input here, and Kompose would read both.
+	if err := os.WriteFile(tempFilePath, dockerCompose, 0600); err != nil {
+		return "", ErrCvrtKompose(err)
+	}
 
 	formatComposeFile(&dockerCompose)
 	err = versionCheck(dockerCompose)
