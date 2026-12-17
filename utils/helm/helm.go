@@ -177,11 +177,12 @@ func isBetterKubeVersion(a, b, limit *semver.Version) bool {
 //
 // If the chart's kubeVersion constraint rejects that version, DryRunHelmChart
 // looks at earlier minors of the same major at patch zero, starting no higher
-// than minor 255, and at the full versions written in the constraint. Of those
-// the chart allows, it uses the newest one up to the preferred version, or else
-// the closest later one. If none of those releases fits, it tries the next patch
-// after each version written in the constraint, so ">1.24.3 <1.25.0" renders for
-// 1.24.4. A prerelease is used only when no release fits. If no version fits,
+// than minor 255, and at the versions written in the constraint, reading a
+// missing patch number as zero. Of those the chart allows, it uses the newest
+// one up to the preferred version, or else the closest later one. If none of
+// those releases fits, it tries the next patch and the next minor after each
+// written version, so ">1.24.3 <1.25.0" renders for 1.24.4 and ">1.34" for
+// 1.35.0. A prerelease is used only when no release fits. If no version fits,
 // Helm reports the incompatibility.
 //
 // It appends only hooks whose events include pre-install or post-install,
