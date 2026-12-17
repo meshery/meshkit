@@ -960,7 +960,8 @@ func IsDirectoryNonEmpty(dirPath string) bool {
 	return len(entries) > 0
 }
 
-// AsKubeStatusErr returns the kubeerror.StatusError that err is or wraps, if any.
+// AsKubeStatusErr returns the first *kubeerror.StatusError matched by [errors.As].
+// It returns (nil, false) if there is no match or the matched pointer is nil.
 func AsKubeStatusErr(err error) (*kubeerror.StatusError, bool) {
 	var statusErr *kubeerror.StatusError
 	if errors.As(err, &statusErr) && statusErr != nil {
@@ -969,7 +970,8 @@ func AsKubeStatusErr(err error) (*kubeerror.StatusError, bool) {
 	return nil, false
 }
 
-// checks if the error is, or wraps, a kubeerror.StatusError
+// IsErrKubeStatusErr reports whether [AsKubeStatusErr] succeeds.
+// Use [AsKubeStatusErr] to retrieve the status error when err may wrap it.
 func IsErrKubeStatusErr(err error) bool {
 	_, ok := AsKubeStatusErr(err)
 	return ok
