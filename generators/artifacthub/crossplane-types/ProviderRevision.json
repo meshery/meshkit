@@ -1,0 +1,85 @@
+{
+"id": "00000000-0000-0000-0000-000000000000",
+"schemaVersion": "components.meshery.io/v1beta3",
+"version": "",
+"displayName": "Provider Revision",
+"description": "",
+"format": "JSON",
+"model": {
+"id": "00000000-0000-0000-0000-000000000000",
+"schemaVersion": "",
+"version": "",
+"name": "crossplane-types",
+"displayName": "crossplane-types",
+"status": "",
+"registrant": {
+"id": "00000000-0000-0000-0000-000000000000",
+"name": "",
+"credentialId": null,
+"type": "",
+"subType": "",
+"kind": "",
+"modelReference": null,
+"status": "",
+"owner": null,
+"createdAt": "0001-01-01T00:00:00Z",
+"updatedAt": "0001-01-01T00:00:00Z",
+"deletedAt": null,
+"schemaVersion": "",
+"styles": null,
+"organizationId": "00000000-0000-0000-0000-000000000000"
+},
+"registrantId": "00000000-0000-0000-0000-000000000000",
+"category": {
+"id": "00000000-0000-0000-0000-000000000000",
+"name": ""
+},
+"subCategory": "",
+"metadata": {
+"source_uri": "https://charts.crossplane.io/master/crossplane-types-0.13.0-rc.191.g3a18fb7.tgz",
+"svgColor": "",
+"svgWhite": ""
+},
+"model": {
+"version": ""
+},
+"componentsCount": 0,
+"relationshipsCount": 0,
+"createdAt": "0001-01-01T00:00:00Z",
+"updatedAt": "0001-01-01T00:00:00Z",
+"components": null,
+"relationships": null
+},
+"modelReference": {
+"displayName": "",
+"id": "00000000-0000-0000-0000-000000000000",
+"model": {
+"version": ""
+},
+"name": "",
+"registrant": {
+"kind": ""
+},
+"version": ""
+},
+"styles": null,
+"capabilities": null,
+"status": null,
+"metadata": {
+"configurationUISchema": "",
+"genealogy": "",
+"instanceDetails": null,
+"isAnnotation": false,
+"isNamespaced": false,
+"published": false
+},
+"configuration": null,
+"component": {
+"version": "pkg.crossplane.io/v1alpha1",
+"kind": "ProviderRevision",
+"schema": "{\n \"description\": \"A ProviderRevision that has been added to Crossplane.\",\n \"properties\": {\n  \"spec\": {\n   \"description\": \"PackageRevisionSpec specifies the desired state of a PackageRevision.\",\n   \"properties\": {\n    \"desiredState\": {\n     \"description\": \"DesiredState of the PackageRevision. Can be either Active or Inactive.\",\n     \"type\": \"string\"\n    },\n    \"image\": {\n     \"description\": \"Image used for install Pod to extract package contents.\",\n     \"type\": \"string\"\n    },\n    \"installPodRef\": {\n     \"description\": \"Reference to install Pod. PackageRevision reads logs of this Pod to create resources owned by the PackageRevision.\",\n     \"properties\": {\n      \"name\": {\n       \"description\": \"Name of the referenced object.\",\n       \"type\": \"string\"\n      }\n     },\n     \"required\": [\n      \"name\"\n     ],\n     \"type\": \"object\"\n    },\n    \"revision\": {\n     \"description\": \"Revision number. Indicates when the revision will be garbage collected based on the parent's RevisionHistoryLimit.\",\n     \"format\": \"int64\",\n     \"type\": \"integer\"\n    }\n   },\n   \"required\": [\n    \"desiredState\",\n    \"image\",\n    \"installPodRef\",\n    \"revision\"\n   ],\n   \"type\": \"object\"\n  }\n },\n \"title\": \"Provider Revision\",\n \"type\": \"object\"\n}"
+},
+"createdAt": "0001-01-01T00:00:00Z",
+"updatedAt": "0001-01-01T00:00:00Z",
+"deletedAt": null
+}
