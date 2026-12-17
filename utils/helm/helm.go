@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/Masterminds/semver/v3"
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
 	// gopkg.in/yaml.v3 drops a line break at the start of a text.
 	"go.yaml.in/yaml/v3"
