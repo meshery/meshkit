@@ -155,6 +155,12 @@ func VerifyandUpdateSpreadsheet(cred string, wg *sync.WaitGroup, srv *sheets.Ser
 }
 
 func verifyAndUpdateSpreadsheet(cred string, srv *sheets.Service, spreadsheetUpdateChan chan SpreadsheetData, sheetId, modelCSVFilePath, componentCSVFilePath string) error {
+	defer func() {
+		if spreadsheetUpdateChan != nil {
+			for range spreadsheetUpdateChan {
+			}
+		}
+	}()
 	if err := seedModelsFromCSV(modelCSVFilePath); err != nil {
 		if Log != nil {
 			Log.Error(err)
