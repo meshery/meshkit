@@ -31,6 +31,7 @@ func TestKeepAdmissionFields(t *testing.T) {
 	// account with a pull secret, and a global default priority class.
 	cluster := map[string]string{
 		"/apis/storage.k8s.io/v1/storageclasses/standard":         `{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}`,
+		"/apis/storage.k8s.io/v1/storageclasses/legacy":           `{"metadata":{"annotations":{"storageclass.beta.kubernetes.io/is-default-class":"true"}}}`,
 		"/apis/storage.k8s.io/v1/storageclasses/fast":             `{"metadata":{}}`,
 		"/api/v1/namespaces/default/serviceaccounts/default":      `{"imagePullSecrets":[{"name":"registry"}]}`,
 		"/apis/scheduling.k8s.io/v1/priorityclasses/everyone":     `{"globalDefault":true}`,
@@ -103,6 +104,30 @@ func TestKeepAdmissionFields(t *testing.T) {
 			want:    claim(`{"storageClassName":"standard"}`),
 		},
 		{
+			name:    "claim whose default class has only the beta annotation",
+			desired: claim(`{}`),
+			live:    claim(`{"storageClassName":"legacy"}`),
+			want:    claim(`{"storageClassName":"legacy"}`),
+		},
+		{
+			name:    "empty service account name",
+			desired: pod(`{"serviceAccountName":"","containers":[{"name":"c","image":"i"}]}`),
+			live:    pod(`{"serviceAccountName":"default","containers":[{"name":"c","image":"i"}]}`),
+			want:    pod(`{"serviceAccountName":"default","containers":[{"name":"c","image":"i"}]}`),
+		},
+		{
+			name:    "empty priority class name",
+			desired: pod(`{"priorityClassName":"","containers":[{"name":"c","image":"i"}]}`),
+			live:    pod(`{"priorityClassName":"everyone","containers":[{"name":"c","image":"i"}]}`),
+			want:    pod(`{"priorityClassName":"everyone","containers":[{"name":"c","image":"i"}]}`),
+		},
+		{
+			name:    "empty pull secrets",
+			desired: pod(`{"imagePullSecrets":[],"containers":[{"name":"c","image":"i"}]}`),
+			live:    pod(`{"serviceAccountName":"default","imagePullSecrets":[{"name":"registry"}],"containers":[{"name":"c","image":"i"}]}`),
+			want:    pod(`{"serviceAccountName":"default","imagePullSecrets":[{"name":"registry"}],"containers":[{"name":"c","image":"i"}]}`),
+		},
+		{
 			name:    "claim whose class cannot be read",
 			desired: claim(`{}`),
 			live:    claim(`{"storageClassName":"hidden"}`),
@@ -146,6 +171,24 @@ func TestKeepAdmissionFields(t *testing.T) {
 			t.Errorf("got %v, want %v", desired.Object["spec"], want.Object["spec"])
 		}
 	})
+
+	for name, container := range map[string]string{
+		"null resources": `{"name":"c","resources":null}`,
+		"null requests":  `{"name":"c","resources":{"requests":null}}`,
+		"null value":     `{"name":"c","resources":{"requests":{"cpu":null}}}`,
+	} {
+		t.Run("limit range with "+name, func(t *testing.T) {
+			live := decode(t, pod(`{"containers":[{"name":"c","resources":{"requests":{"cpu":"1"}}}]}`))
+			live.SetAnnotations(map[string]string{limitRangeAnnotation: "LimitRanger plugin set: cpu request for container c"})
+			desired := decode(t, pod(`{"containers":[`+container+`]}`))
+			if !keepAdmissionFields(desired, live, get) {
+				t.Fatal("nothing kept")
+			}
+			if !reflect.DeepEqual(desired.Object["spec"], live.Object["spec"]) {
+				t.Errorf("got %v, want %v", desired.Object["spec"], live.Object["spec"])
+			}
+		})
+	}
 
 	t.Run("limit range", func(t *testing.T) {
 		live := decode(t, pod(`{"containers":[{"name":"c","resources":{"requests":{"cpu":"1","memory":"1Gi"}}},{"name":"d","resources":{"limits":{"cpu":"2"}}}]}`))

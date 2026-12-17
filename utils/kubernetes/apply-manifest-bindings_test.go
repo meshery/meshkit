@@ -28,11 +28,14 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 			designMarker              string
 			group                     string
 			forbidLookup              bool
+			null, empty               bool
 		}{
 			{name: "preserve live binding", live: "existing", sent: "existing", keepsMarkers: true},
 			{name: "keep explicit matching binding", desired: "existing", live: "existing", sent: "existing", keepsMarkers: true},
 			{name: "keep design annotation value", live: "existing", sent: "existing", keepsMarkers: true, designMarker: "from-design"},
 			{name: "keep design annotation value with matching binding", desired: "existing", live: "existing", sent: "existing", keepsMarkers: true, designMarker: "from-design"},
+			{name: "preserve live binding over null", null: true, live: "existing", sent: "existing", keepsMarkers: true},
+			{name: "keep explicit empty binding", empty: true, live: "existing"},
 			{name: "keep explicit binding", desired: "different", live: "existing", sent: "different"},
 			{name: "leave unbound resource unbound"},
 			{name: "leave custom resource binding alone", group: "example.com", live: "existing"},
@@ -55,6 +58,12 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 					if err := unstructured.SetNestedField(obj.Object, test.desired, "spec", kind.field); err != nil {
 						t.Fatal(err)
 					}
+				}
+				if test.null {
+					obj.Object["spec"].(map[string]any)[kind.field] = nil
+				}
+				if test.empty {
+					obj.Object["spec"].(map[string]any)[kind.field] = ""
 				}
 				obj.SetAnnotations(map[string]string{"example.com/from-design": "keep"})
 				if test.designMarker != "" {

@@ -35,7 +35,7 @@ func keepResourceBinding(helper *resource.Helper, namespace, name string, obj ru
 	default:
 		return nil
 	}
-	requested, specified, err := unstructured.NestedFieldNoCopy(desired.Object, "spec", field)
+	requested, _, err := unstructured.NestedFieldNoCopy(desired.Object, "spec", field)
 	if err != nil {
 		return err
 	}
@@ -55,7 +55,7 @@ func keepResourceBinding(helper *resource.Helper, namespace, name string, obj ru
 		return err
 	}
 	// A different binding, or one the cluster has not made, goes through as written.
-	if specified && (binding == "" || requested != binding) {
+	if requested != nil && (binding == "" || requested != binding) {
 		binding = ""
 		if !keptDefaults {
 			return nil

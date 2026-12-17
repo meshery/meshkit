@@ -15,6 +15,7 @@ const (
 	limitRangeAnnotation = "kubernetes.io/limit-ranger"
 	limitRangePrefix     = "LimitRanger plugin set: "
 	defaultClassKey      = "storageclass.kubernetes.io/is-default-class"
+	betaDefaultClassKey  = "storageclass.beta.kubernetes.io/is-default-class"
 )
 
 // lookup reads another object in the cluster by its API path. When a service
@@ -55,6 +56,14 @@ func keepAdmissionFields(desired, live *unstructured.Unstructured, get lookup) b
 		return keepStorageClass(spec, liveSpec, get)
 	}
 
+	for _, field := range []string{"serviceAccountName", "priorityClassName"} {
+		if spec[field] == "" {
+			delete(spec, field)
+		}
+	}
+	if secrets, ok := spec["imagePullSecrets"].([]any); ok && len(secrets) == 0 {
+		delete(spec, "imagePullSecrets")
+	}
 	kept := false
 	if spec["serviceAccount"] == nil && liveSpec["serviceAccountName"] == "default" {
 		kept = keepMissing(spec, liveSpec, "serviceAccountName")
@@ -96,7 +105,8 @@ func keepStorageClass(spec, live map[string]any, get lookup) bool {
 		return false
 	}
 	if class, err := get("/apis/storage.k8s.io/v1/storageclasses/" + name); err == nil {
-		if value, _, _ := unstructured.NestedString(class, "metadata", "annotations", defaultClassKey); value != "true" {
+		annotations, _, _ := unstructured.NestedStringMap(class, "metadata", "annotations")
+		if annotations[defaultClassKey] != "true" && annotations[betaDefaultClassKey] != "true" {
 			return false
 		}
 	}
@@ -208,8 +218,14 @@ func keepLimitRangeResources(spec, live map[string]any, added string) bool {
 		}
 		for _, resourceName := range words[:at-1] {
 			value, found, _ := unstructured.NestedString(find(objects(live, field), "name", name), "resources", list, resourceName)
-			if _, set, _ := unstructured.NestedFieldNoCopy(container, "resources", list, resourceName); set || !found {
+			if set, _, _ := unstructured.NestedFieldNoCopy(container, "resources", list, resourceName); set != nil || !found {
 				continue
+			}
+			if resources, ok := container["resources"].(map[string]any); ok && resources[list] == nil {
+				delete(resources, list)
+			}
+			if container["resources"] == nil {
+				delete(container, "resources")
 			}
 			if err := unstructured.SetNestedField(container, value, "resources", list, resourceName); err == nil {
 				kept = true
