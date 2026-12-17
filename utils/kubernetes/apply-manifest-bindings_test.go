@@ -26,6 +26,8 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 			name, desired, live, sent string
 			keepsMarkers              bool
 			designMarker              string
+			group                     string
+			forbidLookup              bool
 		}{
 			{name: "preserve live binding", live: "existing", sent: "existing", keepsMarkers: true},
 			{name: "keep explicit matching binding", desired: "existing", live: "existing", sent: "existing", keepsMarkers: true},
@@ -33,12 +35,18 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 			{name: "keep design annotation value with matching binding", desired: "existing", live: "existing", sent: "existing", keepsMarkers: true, designMarker: "from-design"},
 			{name: "keep explicit binding", desired: "different", live: "existing", sent: "different"},
 			{name: "leave unbound resource unbound"},
+			{name: "leave custom resource binding alone", group: "example.com", live: "existing"},
+			{name: "replace when binding lookup is forbidden", live: "existing", forbidLookup: true},
 		} {
 			t.Run(kind.kind+"/"+test.name, func(t *testing.T) {
-				gv := schema.GroupVersion{Version: "v1"}
+				gv := schema.GroupVersion{Group: test.group, Version: "v1"}
 				gvr := gv.WithResource(kind.resource)
+				apiPath := "/api/" + gv.String()
+				if test.group != "" {
+					apiPath = "/apis/" + gv.String()
+				}
 				obj := &unstructured.Unstructured{Object: map[string]any{
-					"apiVersion": "v1",
+					"apiVersion": gv.String(),
 					"kind":       kind.kind,
 					"metadata":   map[string]any{"name": "binding-test"},
 					"spec":       map[string]any{},
@@ -61,6 +69,10 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 					}
 				}
 				wantAnnotations := obj.GetAnnotations()
+				wantVersion := "12"
+				if test.forbidLookup {
+					wantVersion = ""
+				}
 				if kind.kind == "PersistentVolumeClaim" && test.live != "" {
 					live.SetAnnotations(map[string]string{
 						"pv.kubernetes.io/bind-completed":      "yes",
@@ -76,7 +88,7 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
-					collection := "/api/v1/namespaces/default/" + kind.resource
+					collection := apiPath + "/namespaces/default/" + kind.resource
 					switch {
 					case r.Method == http.MethodPost && r.URL.Path == collection:
 						w.WriteHeader(http.StatusConflict)
@@ -85,6 +97,14 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 							t.Error(err)
 						}
 					case r.Method == http.MethodGet && r.URL.Path == collection+"/binding-test":
+						if test.forbidLookup {
+							w.WriteHeader(http.StatusForbidden)
+							status := kubeerror.NewForbidden(gvr.GroupResource(), "binding-test", nil)
+							if err := json.NewEncoder(w).Encode(status.Status()); err != nil {
+								t.Error(err)
+							}
+							return
+						}
 						if err := json.NewEncoder(w).Encode(live); err != nil {
 							t.Error(err)
 						}
@@ -96,9 +116,9 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 							return
 						}
 						value, _, err := unstructured.NestedString(update.Object, "spec", kind.field)
-						if err != nil || value != test.sent || update.GetResourceVersion() != "12" {
-							t.Errorf("replace sent %s=%q, resourceVersion=%q, err=%v; want %q and resourceVersion 12",
-								kind.field, value, update.GetResourceVersion(), err, test.sent)
+						if err != nil || value != test.sent || update.GetResourceVersion() != wantVersion {
+							t.Errorf("replace sent %s=%q, resourceVersion=%q, err=%v; want %q and resourceVersion %q",
+								kind.field, value, update.GetResourceVersion(), err, test.sent, wantVersion)
 						}
 						if got := update.GetAnnotations(); !maps.Equal(got, wantAnnotations) {
 							t.Errorf("replace sent annotations %v; want %v", got, wantAnnotations)
@@ -122,8 +142,8 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 					t.Fatal(err)
 				}
 				result, ok := replaced.(*unstructured.Unstructured)
-				if !ok || result.GetResourceVersion() != "12" {
-					t.Fatalf("createObject returned %v; want the replaced resource at version 12", replaced)
+				if !ok || result.GetResourceVersion() != wantVersion {
+					t.Fatalf("createObject returned %v; want the replaced resource at version %q", replaced, wantVersion)
 				}
 			})
 		}
