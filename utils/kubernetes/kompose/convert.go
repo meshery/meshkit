@@ -88,9 +88,13 @@ func Convert(dockerCompose DockerComposeFile) (result string, err error) {
 	tempFilePath := filepath.Join(mesheryDir, "temp.data")
 	envFilePath := filepath.Join(mesheryDir, ".env")
 
-	// create a empty .env file to avoid fatal error from kompose while reading env file
-	_ = utils.CreateFile([]byte{}, ".env", mesheryDir)
 	resultFilePath := filepath.Join(mesheryDir, "result.yaml")
+
+	// Nothing else is sure to have made ~/.meshery: a service on a fresh host
+	// can convert a Compose file before it writes anything there.
+	if err := os.MkdirAll(mesheryDir, 0755); err != nil {
+		return "", ErrCvrtKompose(err)
+	}
 
 	// create a empty .env file to avoid fatal error from kompose while reading env file
 	if err := utils.CreateFile([]byte(""), ".env", mesheryDir); err != nil {
