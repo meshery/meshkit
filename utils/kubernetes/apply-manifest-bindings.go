@@ -6,7 +6,7 @@ import (
 	"k8s.io/cli-runtime/pkg/resource"
 )
 
-// replaceObject carries forward live binding state before replacing an existing resource.
+// replaceObject carries forward what the cluster filled in before replacing an existing resource.
 func replaceObject(helper *resource.Helper, namespace, name string, obj runtime.Object) (runtime.Object, error) {
 	if err := keepResourceBinding(helper, namespace, name, obj); err != nil {
 		return nil, err
@@ -14,8 +14,9 @@ func replaceObject(helper *resource.Helper, namespace, name string, obj runtime.
 	return helper.Replace(namespace, name, true, obj)
 }
 
-// keepResourceBinding carries a Kubernetes-assigned binding into a replacement
-// when the manifest leaves it out. Explicit bindings still go to Kubernetes as supplied.
+// keepResourceBinding carries a Kubernetes-assigned binding, and the fields
+// the API server filled in on create, into a replacement when the manifest leaves them
+// out. Explicit values still go to Kubernetes as supplied.
 func keepResourceBinding(helper *resource.Helper, namespace, name string, obj runtime.Object) error {
 	desired, ok := obj.(*unstructured.Unstructured)
 	if !ok {
@@ -35,7 +36,7 @@ func keepResourceBinding(helper *resource.Helper, namespace, name string, obj ru
 		return nil
 	}
 	requested, specified, err := unstructured.NestedFieldNoCopy(desired.Object, "spec", field)
-	if err != nil || (specified && field != "volumeName") {
+	if err != nil {
 		return err
 	}
 
@@ -48,12 +49,17 @@ func keepResourceBinding(helper *resource.Helper, namespace, name string, obj ru
 	if !ok {
 		return nil
 	}
+	keptDefaults := keepAdmissionFields(desired, live, restLookup(helper))
 	binding, _, err := unstructured.NestedString(live.Object, "spec", field)
 	if err != nil {
 		return err
 	}
+	// A different binding, or one the cluster has not made, goes through as written.
 	if specified && (binding == "" || requested != binding) {
-		return nil
+		binding = ""
+		if !keptDefaults {
+			return nil
+		}
 	}
 	if binding != "" {
 		if err := unstructured.SetNestedField(desired.Object, binding, "spec", field); err != nil {
