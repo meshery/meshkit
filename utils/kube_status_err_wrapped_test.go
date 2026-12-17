@@ -39,3 +39,25 @@ func TestIsErrKubeStatusErrDetectsWrappedErrors(t *testing.T) {
 		t.Fatal("expected IsErrKubeStatusErr to detect a wrapped StatusError")
 	}
 }
+
+func TestIsErrKubeStatusErrDirectNilAndNonStatus(t *testing.T) {
+	if !IsErrKubeStatusErr(newBadRequestStatusError()) {
+		t.Fatal("expected IsErrKubeStatusErr to detect a direct StatusError")
+	}
+	if IsErrKubeStatusErr(nil) {
+		t.Fatal("expected IsErrKubeStatusErr(nil) to return false")
+	}
+	if IsErrKubeStatusErr(fmt.Errorf("plain error")) {
+		t.Fatal("expected IsErrKubeStatusErr to return false for a non-StatusError")
+	}
+}
+
+func TestAsKubeStatusErrIgnoresTypedNil(t *testing.T) {
+	var typedNil error = (*kubeerror.StatusError)(nil)
+	if got, ok := AsKubeStatusErr(typedNil); ok || got != nil {
+		t.Fatalf("expected (nil, false) for typed-nil StatusError, got (%v, %v)", got, ok)
+	}
+	if IsErrKubeStatusErr(typedNil) {
+		t.Fatal("expected IsErrKubeStatusErr to return false for a typed-nil StatusError")
+	}
+}
