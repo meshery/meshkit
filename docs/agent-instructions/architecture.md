@@ -47,9 +47,9 @@ Intentionally reusable across Meshery services and tools:
   transport helpers (see `tracing/README.md`).
 - `logger/`, `utils/`, `encoding/`, and `converter/` provide shared support code used by
   Meshery services and tools.
-- Compose imports serialize conversion, including working-file cleanup and restoration
-  of the shared Logrus exit handler. Kompose resolves relative paths from the
-  existing `~/.meshery` working directory.
+- Within a process, [`kompose.Convert`](../../utils/kubernetes/kompose/convert.go)
+  serializes calls through working-file cleanup and restoration of the shared Logrus
+  exit handler. Kompose resolves relative paths from `~/.meshery`.
 - YAML is written with `go.yaml.in/yaml/v3`, the maintained continuation of the archived
   `gopkg.in/yaml.v3`, whose emitter drops the line breaks at the start of a string. Writers
   that encode Go values (`encoding.Marshal`'s YAML fallback, `utils.WriteYamlToFile`, the
