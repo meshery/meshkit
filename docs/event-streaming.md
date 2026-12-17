@@ -596,9 +596,9 @@ A correctly behaved subscriber/producer pair satisfies:
 4. **Persist before publishing.** Live streams are not durable.
 5. **Never close a channel you handed to `EventStreamer`** until the
    `Publish`-hardening change lands; today an in-flight send will
-   panic. `Broadcast.Subscribe`'s `unsubscribe()` closure does close
-   the channel internally, but only because `Broadcast.Publish` checks
-   `IsClosed` first — that pattern is local to that broadcaster.
+   panic. For `Broadcast`, follow step 3. An
+   [`IsClosed`](../utils/utils.go) check cannot prevent a channel
+   from closing between the check and a send.
 6. **Treat `Publish` as fire-and-forget.** Both broadcasters deliver
    asynchronously through goroutines; do not assume the message has
    been consumed by the time `Publish` returns.
