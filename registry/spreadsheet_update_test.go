@@ -103,6 +103,24 @@ func TestAddEntriesInModelUpdateList(t *testing.T) {
 	assert.Equal(t, 100, modelBatchSize)
 }
 
+func TestProcessModelToModelsMap(t *testing.T) {
+	resetSpreadsheetGlobals(t, 100, 100)
+
+	ProcessModelToModelsMap([]ModelCSV{
+		{Registrant: "meshery", Model: "kubernetes"},
+		{Registrant: "", Model: ""},
+	})
+
+	assert.True(t, RegistrantToModelsMap["meshery"]["kubernetes"])
+	assert.False(t, RegistrantToModelsMap[""][""], "empty registrant and model must be ignored")
+
+	var list []*ModelCSV
+	list = addEntriesInModelUpdateList(&ModelCSV{Registrant: "meshery", Model: "kubernetes"}, list)
+	list = addEntriesInModelUpdateList(&ModelCSV{Registrant: "meshery", Model: "istio"}, list)
+	require.Len(t, list, 1)
+	assert.Equal(t, "istio", list[0].Model)
+}
+
 func TestAddEntriesInCompUpdateList(t *testing.T) {
 	resetSpreadsheetGlobals(t, 100, 100)
 
@@ -405,6 +423,39 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 		mu.Unlock()
 		assert.True(t, RegistrantToModelsMap["meshery"]["helm"])
 		assert.True(t, RegistrantToModelsToComponentsMap["meshery"]["helm"]["Release"])
+	})
+
+	t.Run("failed local CSV write preserves existing content and keeps entries unpersisted", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 1)
+		Log = nil
+
+		dir := t.TempDir()
+		modelCSVPath := filepath.Join(dir, "Models.csv")
+		compCSVPath := filepath.Join(dir, "Components.csv")
+
+		origModelContent := ",,,,\nregistrant,modelDisplayName,model,sourceURL,publishToRegistry\nmeshery,Kubernetes,kubernetes,https://k8s.io,true\n"
+		origCompContent := ",,,,\nregistrant,model,component,schema,capabilities\nmeshery,kubernetes,Pod,{},[]\n"
+		require.NoError(t, os.WriteFile(modelCSVPath, []byte(origModelContent), 0o600))
+		require.NoError(t, os.WriteFile(compCSVPath, []byte(origCompContent), 0o600))
+
+		require.NoError(t, os.Chmod(modelCSVPath, 0o444))
+		t.Cleanup(func() { _ = os.Chmod(modelCSVPath, 0o600) })
+
+		ch := make(chan SpreadsheetData, 1)
+		ch <- SpreadsheetData{
+			Model:      &ModelCSV{Registrant: "meshery", Model: "istio", ModelDisplayName: "Istio"},
+			Components: []component.ComponentDefinition{makeComponentDef("VirtualService")},
+		}
+		close(ch)
+
+		err := verifyAndUpdateSpreadsheet("", nil, ch, "", modelCSVPath, compCSVPath)
+		require.Error(t, err)
+		assert.False(t, RegistrantToModelsMap["meshery"]["istio"], "failed CSV write must not mark model persisted")
+		assert.True(t, RegistrantToModelsMap["meshery"]["kubernetes"], "existing seeded model must remain marked persisted")
+
+		gotModelBytes, readErr := os.ReadFile(modelCSVPath)
+		require.NoError(t, readErr)
+		assert.Equal(t, origModelContent, string(gotModelBytes), "failed write must leave existing CSV content intact")
 	})
 }
 
