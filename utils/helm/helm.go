@@ -23,8 +23,9 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 )
 
-// namedVersions matches the full versions written in a kubeVersion constraint.
-var namedVersions = regexp.MustCompile(`v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?`)
+// namedVersions matches the versions written in a kubeVersion constraint, with
+// or without a patch number.
+var namedVersions = regexp.MustCompile(`v?[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?`)
 
 // fallbackKubeVersion is used when the build carries no client-go version.
 const fallbackKubeVersion = "v1.34.0"
@@ -112,7 +113,8 @@ func bestKubeVersion(constraint string, limit *semver.Version, candidates []*sem
 	return best
 }
 
-// namedKubeVersions returns the full versions written in the constraint.
+// namedKubeVersions returns the versions written in the constraint, reading a
+// missing patch number as zero.
 func namedKubeVersions(constraint string) []*semver.Version {
 	var versions []*semver.Version
 	for _, name := range namedVersions.FindAllString(constraint, -1) {
