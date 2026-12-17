@@ -53,9 +53,9 @@ Meshery Cloud, adapters, operators, CLIs) depends on it, so changes fan out down
     architecture, workflows, or contracts change.
 - **Schema-aware changes**: run `cd ../schemas && make validate-schemas && make consumer-audit` before pushing.
 - **Sign off every commit** (`git commit -s`).
-- **No AI attribution** in commits, PR descriptions, comments, or code. It is enforced for Claude Code
+- **No AI attribution** in commits, PR and issue descriptions, or comments. It is enforced for Claude Code
   sessions, local and cloud, by `.claude/hooks/no-ai-attribution.sh` and the `attribution` keys in
-  `.claude/settings.json`.
+  `.claude/settings.json`. The hook checks only that text: files may mention or link to any vendor.
 
 ## AXI Agent Tooling
 
@@ -96,10 +96,8 @@ Meshery Cloud, adapters, operators, CLIs) depends on it, so changes fan out down
     `meshery/schemas` into the **parent** directory. Decide whether you want both before it runs.
 - The tracked `.claude/hookify.*.local.md` rule files are a **second, independent** guard mechanism,
   read directly by the hookify plugin and not wired through `settings.json` at all.
-  `hookify.no-ai-attribution-bash.local.md` and `hookify.no-ai-attribution-file.local.md` carry no
-  path filter and do fire here; `hookify.meshkit-errors.local.md` requires `file_path` matching
-  `/server/.*\.go$` and is inert in MeshKit, the same dead-guard pattern as above. So three guards
-  are live in this repo, not one.
+  The only one, `hookify.meshkit-errors.local.md`, requires `file_path` matching `/server/.*\.go$`
+  and is inert in MeshKit, the same dead-guard pattern as above.
 
 **Already have this repo cloned?** `.claude/settings.local.json` used to be tracked and carried the
 hook registrations that now live in `.claude/settings.json`. Migrate in exactly this order:
