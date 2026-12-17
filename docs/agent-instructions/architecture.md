@@ -92,8 +92,10 @@ Intentionally reusable across Meshery services and tools:
   as the default service account and token volume. For a claim's storage class,
   and a Pod's pull secrets and priority class name, MeshKit carries the live
   value forward when the manifest omits it, managed fields record the object's
-  spec and no manager owns the field. A storage class owned by
-  `kube-controller-manager` was assigned retroactively, so it is carried too.
+  spec and no manager owns the field. A storage class counts as explicit only
+  when the managed fields entry that owns it also owns `accessModes`, meaning it
+  was set at create; otherwise, as with a retroactively assigned class, it is
+  carried too.
   Kubernetes validates the replacement if the field was managed explicitly or
   the object lacks that field history. Fields from third-party webhooks,
   RuntimeClass scheduling and `matchLabelKeys` affinity are outside this handling.
