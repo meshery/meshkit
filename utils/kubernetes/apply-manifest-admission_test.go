@@ -27,12 +27,12 @@ func TestKeepAdmissionFields(t *testing.T) {
 	bare := `{"containers":[{"name":"c","image":"i"}]}`
 	token := `{"name":"kube-api-access-x","projected":{}}`
 	mount := `{"name":"kube-api-access-x","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount"}`
-	// What the lookups see: a default and a named storage class, a service
-	// account with a pull secret, and a global default priority class.
+	managedClaim := func(spec, fields string) string {
+		return `{"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"name":"p","managedFields":[{"apiVersion":"v1","manager":"meshkit","operation":"Update","fieldsType":"FieldsV1","fieldsV1":` + fields + `}]}, "spec":` + spec + `}`
+	}
+	admissionClaim := managedClaim(`{"storageClassName":"standard"}`, `{"f:spec":{"f:accessModes":{}}}`)
+	// The Pod lookups see a service account with a pull secret and a default priority class.
 	cluster := map[string]string{
-		"/apis/storage.k8s.io/v1/storageclasses/standard":         `{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}`,
-		"/apis/storage.k8s.io/v1/storageclasses/legacy":           `{"metadata":{"annotations":{"storageclass.beta.kubernetes.io/is-default-class":"true"}}}`,
-		"/apis/storage.k8s.io/v1/storageclasses/fast":             `{"metadata":{}}`,
 		"/api/v1/namespaces/default/serviceaccounts/default":      `{"imagePullSecrets":[{"name":"registry"}]}`,
 		"/apis/scheduling.k8s.io/v1/priorityclasses/everyone":     `{"globalDefault":true}`,
 		"/apis/scheduling.k8s.io/v1/priorityclasses/asked-for-it": `{}`,
@@ -92,22 +92,16 @@ func TestKeepAdmissionFields(t *testing.T) {
 			want:    pod(`{"automountServiceAccountToken":false,"containers":[{"name":"c","image":"i"}]}`),
 		},
 		{
-			name:    "claim without a class",
+			name:    "claim without a class keeps the admission default without a class lookup",
 			desired: claim(`{}`),
-			live:    claim(`{"storageClassName":"standard"}`),
+			live:    admissionClaim,
 			want:    claim(`{"storageClassName":"standard"}`),
 		},
 		{
 			name:    "claim with a null class",
 			desired: claim(`{"storageClassName":null}`),
-			live:    claim(`{"storageClassName":"standard"}`),
+			live:    admissionClaim,
 			want:    claim(`{"storageClassName":"standard"}`),
-		},
-		{
-			name:    "claim whose default class has only the beta annotation",
-			desired: claim(`{}`),
-			live:    claim(`{"storageClassName":"legacy"}`),
-			want:    claim(`{"storageClassName":"legacy"}`),
 		},
 		{
 			name:    "empty service account name",
@@ -128,21 +122,27 @@ func TestKeepAdmissionFields(t *testing.T) {
 			want:    pod(`{"serviceAccountName":"default","imagePullSecrets":[{"name":"registry"}],"containers":[{"name":"c","image":"i"}]}`),
 		},
 		{
-			name:    "claim whose class cannot be read",
+			name:    "claim without field history goes to Kubernetes for validation",
 			desired: claim(`{}`),
-			live:    claim(`{"storageClassName":"hidden"}`),
-			want:    claim(`{"storageClassName":"hidden"}`),
+			live:    claim(`{"storageClassName":"standard"}`),
+			want:    claim(`{}`),
 		},
 		{
-			name:    "claim whose own class was removed",
+			name:    "claim with only metadata history goes to Kubernetes for validation",
 			desired: claim(`{}`),
-			live:    claim(`{"storageClassName":"fast"}`),
+			live:    managedClaim(`{"storageClassName":"standard"}`, `{"f:metadata":{"f:labels":{}}}`),
+			want:    claim(`{}`),
+		},
+		{
+			name:    "claim whose explicitly set default class was removed",
+			desired: claim(`{}`),
+			live:    managedClaim(`{"storageClassName":"standard"}`, `{"f:spec":{"f:accessModes":{},"f:storageClassName":{}}}`),
 			want:    claim(`{}`),
 		},
 		{
 			name:    "claim with an empty class",
 			desired: claim(`{"storageClassName":""}`),
-			live:    claim(`{"storageClassName":"standard"}`),
+			live:    admissionClaim,
 			want:    claim(`{"storageClassName":""}`),
 		},
 	} {
