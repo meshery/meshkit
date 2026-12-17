@@ -42,7 +42,10 @@ func IsManifestADockerCompose(manifest []byte, schemaURL string) (err error) {
 	return err
 }
 
-// conversionMu protects the Compose working files and Logrus exit handler.
+// conversionMu serializes Convert calls within this process, protecting the
+// shared Compose working files under ~/.meshery and the Logrus exit handler.
+// It does not protect against concurrent conversions in other processes
+// sharing the same home directory; per-call temp directories would.
 var conversionMu sync.Mutex
 
 // Convert converts a validated Docker Compose file into Kubernetes manifests.

@@ -1,8 +1,10 @@
 package kompose
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
@@ -21,6 +24,12 @@ func TestConvertConcurrent(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(home, ".meshery"), 0700); err != nil {
 		t.Fatal(err)
 	}
+
+	logger := logrus.StandardLogger()
+	originalExit := logger.ExitFunc
+	t.Cleanup(func() { logger.ExitFunc = originalExit })
+	sentinelCalled := false
+	logger.ExitFunc = func(int) { sentinelCalled = true }
 
 	start := make(chan struct{})
 	var conversions sync.WaitGroup
@@ -69,4 +78,14 @@ func TestConvertConcurrent(t *testing.T) {
 	}
 	close(start)
 	conversions.Wait()
+
+	for _, file := range []string{"temp.data", ".env", "result.yaml"} {
+		if _, err := os.Stat(filepath.Join(home, ".meshery", file)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s was not removed: %v", file, err)
+		}
+	}
+	logger.ExitFunc(0)
+	if !sentinelCalled {
+		t.Error("Logrus exit handler was not restored")
+	}
 }
