@@ -80,9 +80,16 @@ func TestKeepAdmissionFields(t *testing.T) {
 			want:    pod(bare),
 		},
 		{
+			name:    "unmounted volume the design declared under the token prefix is not copied back",
+			desired: pod(bare),
+			live: managed("Pod", `{"volumes":[{"name":"kube-api-access-x","emptyDir":{}}],"containers":[{"name":"c","image":"i"}]}`,
+				"meshkit", `{"f:spec":{"f:containers":{},"f:volumes":{".":{},"k:{\"name\":\"kube-api-access-x\"}":{".":{},"f:name":{},"f:emptyDir":{}}}}}`),
+			want: pod(bare),
+		},
+		{
 			name:    "runtime class overhead and init container token mount",
 			desired: pod(`{"initContainers":[{"name":"s","image":"i"}],"containers":[{"name":"c","image":"i"}]}`),
-			live: pod(`{"overhead":{"cpu":"1"},"volumes":[` + token + `],"initContainers":[{"name":"s","image":"i","volumeMounts":[` + mount + `]}],
+			live: createdPod(`{"overhead":{"cpu":"1"},"volumes":[` + token + `],"initContainers":[{"name":"s","image":"i","volumeMounts":[` + mount + `]}],
 				"containers":[{"name":"c","image":"i"}]}`),
 			want: pod(`{"overhead":{"cpu":"1"},"volumes":[` + token + `],"initContainers":[{"name":"s","image":"i","volumeMounts":[` + mount + `]}],
 				"containers":[{"name":"c","image":"i"}]}`),
@@ -96,7 +103,7 @@ func TestKeepAdmissionFields(t *testing.T) {
 		{
 			name:    "turning the token off still reaches the API server",
 			desired: pod(`{"automountServiceAccountToken":false,"containers":[{"name":"c","image":"i"}]}`),
-			live:    pod(`{"volumes":[` + token + `],"containers":[{"name":"c","image":"i","volumeMounts":[` + mount + `]}]}`),
+			live:    createdPod(`{"volumes":[` + token + `],"containers":[{"name":"c","image":"i","volumeMounts":[` + mount + `]}]}`),
 			want:    pod(`{"automountServiceAccountToken":false,"containers":[{"name":"c","image":"i"}]}`),
 		},
 		{
