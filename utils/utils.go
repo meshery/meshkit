@@ -375,8 +375,11 @@ func FormatName(input string) string {
 	return formatedName
 }
 
+// Each lowercase ASCII letter must appear exactly once so sampling by index gives every letter equal probability.
+const randomAlphabetCharset = "abcdefghijklmnopqrstuvwxyz"
+
 func GetRandomAlphabetsOfDigit(length int) (s string) {
-	charSet := "abcdedfghijklmnopqrstuvwxyz"
+	charSet := randomAlphabetCharset
 	for i := 0; i < length; i++ {
 		random := mathrand.Intn(len(charSet))
 		randomChar := charSet[random]

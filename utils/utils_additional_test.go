@@ -907,3 +907,19 @@ func TestTarWriter_CompressMultiple(t *testing.T) {
 		t.Error("expected non-empty buffer")
 	}
 }
+
+func TestRandomAlphabetCharset(t *testing.T) {
+	if len(randomAlphabetCharset) != 26 {
+		t.Fatalf("expected 26 characters, got %d", len(randomAlphabetCharset))
+	}
+	seen := make(map[rune]bool)
+	for _, r := range randomAlphabetCharset {
+		if r < 'a' || r > 'z' {
+			t.Errorf("unexpected character %q", r)
+		}
+		if seen[r] {
+			t.Errorf("duplicate character %q", r)
+		}
+		seen[r] = true
+	}
+}
