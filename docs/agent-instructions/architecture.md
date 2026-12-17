@@ -85,9 +85,9 @@ Intentionally reusable across Meshery services and tools:
   When replacing an existing Pod or PersistentVolumeClaim, `ApplyManifest` carries
   forward the live node or volume binding if the manifest omits it. The live
   resource version ties the replacement to the same read. Kubernetes validates
-  any explicitly supplied binding. When carrying a volume binding forward,
-  `ApplyManifest` also retains the volume controller's binding annotations
-  that the manifest omits.
+  any explicitly supplied binding. When carrying a volume binding forward, or
+  when the manifest names the same volume as the live claim, `ApplyManifest` also
+  retains the volume controller's binding annotations that the manifest omits.
   Known cloud plugins (`aws eks get-token`, `aws-iam-authenticator`,
   `gke-gcloud-auth-plugin --use_application_default_credentials`) are instead replaced
   by in-process token minting in `utils/kubernetes/cloudauth`, the only package that
