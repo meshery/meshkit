@@ -375,8 +375,11 @@ func FormatName(input string) string {
 	return formatedName
 }
 
+// randomAlphabetCharset is the set of characters used by GetRandomAlphabetsOfDigit.
+const randomAlphabetCharset = "abcdefghijklmnopqrstuvwxyz"
+
 func GetRandomAlphabetsOfDigit(length int) (s string) {
-	charSet := "abcdefghijklmnopqrstuvwxyz"
+	charSet := randomAlphabetCharset
 	for i := 0; i < length; i++ {
 		random := mathrand.Intn(len(charSet))
 		randomChar := charSet[random]
