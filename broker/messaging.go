@@ -9,6 +9,7 @@ var (
 	ExecInputObject  ObjectType = "exec-input"
 	ExecOutputObject ObjectType = "exec-output"
 	ActiveExecObject ObjectType = "active-exec"
+	InfraDetected    ObjectType = "infra-detected"
 
 	Add        EventType = "ADDED"
 	Update     EventType = "MODIFIED"
@@ -18,8 +19,9 @@ var (
 
 	LogRequestEntity      RequestEntity = "log-stream"
 	ReSyncDiscoveryEntity RequestEntity = "resync-discovery"
-	ExecRequestEntity     RequestEntity = "exec-request"
-	ActiveExecEntity      RequestEntity = "active-exec"
+	ExecRequestEntity           RequestEntity = "exec-request"
+	ActiveExecEntity            RequestEntity = "active-exec"
+	InfraDiscoveryRequestEntity RequestEntity = "infra-discovery"
 )
 
 type ObjectType string
@@ -36,4 +38,13 @@ type Message struct {
 type RequestObject struct {
 	Entity  RequestEntity
 	Payload interface{}
+}
+
+// DetectedInfraPayload carries adapter-delegated Tier-3 infrastructure detection
+// details published on InfraDetected broker messages.
+type DetectedInfraPayload struct {
+	Name          string   `json:"name"`
+	MatchedCRDs   []string `json:"matchedCRDs,omitempty"`
+	MatchedLabels []string `json:"matchedLabels,omitempty"`
+	ClusterID     string   `json:"clusterId,omitempty"`
 }
