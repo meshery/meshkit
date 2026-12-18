@@ -82,6 +82,25 @@ Intentionally reusable across Meshery services and tools:
   `RESTClientGetter` that keeps exec credential plugins working (client-go runs them),
   and provides canonical cluster identity resolution (`GetClusterID` and cached
   `(*Client).ClusterID` via the `kube-system` namespace UID).
+  When replacing an existing core-group Pod or PersistentVolumeClaim, `ApplyManifest` carries
+  forward the live node or volume binding if the manifest omits it. The live
+  resource version ties the replacement to the same read. Kubernetes validates
+  any explicitly supplied binding. When carrying a volume binding forward, or
+  when the manifest names the same volume as the live claim, `ApplyManifest` also
+  retains the volume controller's binding annotations that the manifest omits.
+  The same replacement keeps fields the API server filled in on create, such
+  as the default service account and token volume. For a claim's storage class,
+  and a Pod's token volume, pull secrets and priority class name, MeshKit carries
+  the live value forward when the manifest omits it, managed fields record the
+  object's spec and no manager owns the field (for the token volume, that volume).
+  A storage class counts as explicit only
+  when the managed fields entry that owns it also owns `accessModes`, meaning it
+  was set at create; otherwise, as with a retroactively assigned class, it is
+  carried too.
+  Kubernetes validates the replacement if the field was managed explicitly or
+  the object lacks that field history. Fields from third-party webhooks,
+  RuntimeClass scheduling, the default `not-ready`/`unreachable` tolerations added
+  by DefaultTolerationSeconds, and `matchLabelKeys` affinity are outside this handling.
   Known cloud plugins (`aws eks get-token`, `aws-iam-authenticator`,
   `gke-gcloud-auth-plugin --use_application_default_credentials`) are instead replaced
   by in-process token minting in `utils/kubernetes/cloudauth`, the only package that
