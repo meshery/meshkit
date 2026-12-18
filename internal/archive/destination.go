@@ -24,23 +24,43 @@ func Open(path string) (*Destination, error) {
 
 func (d *Destination) Close() error { return d.root.Close() }
 
+func entryPath(name string) (string, error) {
+	path := filepath.FromSlash(name)
+	if !filepath.IsLocal(path) {
+		return "", fmt.Errorf("invalid archive entry path %q", name)
+	}
+	return filepath.Clean(path), nil
+}
+
 func (d *Destination) Directory(name string, mode os.FileMode) error {
-	if name == "." || name == "./" {
+	path, err := entryPath(name)
+	if err != nil {
+		return err
+	}
+	if path == "." {
 		return nil
 	}
-	return d.root.MkdirAll(filepath.FromSlash(name), mode.Perm())
+	perm := mode.Perm()
+	if perm == 0 {
+		perm = 0755
+	}
+	return d.root.MkdirAll(path, perm)
 }
 
 // File creates or truncates one regular file and closes it before returning.
 func (d *Destination) File(name string, mode os.FileMode, write func(io.Writer) error) error {
-	path := filepath.FromSlash(name)
-	if !filepath.IsLocal(path) {
-		return fmt.Errorf("invalid archive entry path %q", name)
+	path, err := entryPath(name)
+	if err != nil {
+		return err
 	}
 	if err := d.root.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	f, err := d.root.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode.Perm())
+	perm := mode.Perm()
+	if perm == 0 {
+		perm = 0644
+	}
+	f, err := d.root.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
 	if err != nil {
 		return err
 	}

@@ -24,7 +24,7 @@ func TestExtractFileTarMetadata(t *testing.T) {
 	for _, h := range []*tar.Header{
 		{Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "commit"}},
 		{Name: "./", Typeflag: tar.TypeDir, Mode: 0755},
-		{Name: name, Format: tar.FormatPAX, Typeflag: tar.TypeReg, Mode: 0644, Size: 2},
+		{Name: "unused/../" + name, Format: tar.FormatPAX, Typeflag: tar.TypeReg, Mode: 0644, Size: 2},
 	} {
 		if err := tw.WriteHeader(h); err != nil {
 			t.Fatal(err)
@@ -63,7 +63,7 @@ func TestExtractZipWritesSymlinkEntryAsRegularFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	zw := zip.NewWriter(f)
-	h := &zip.FileHeader{Name: "repo/link", Method: zip.Store}
+	h := &zip.FileHeader{Name: "unused/../repo/link", Method: zip.Store}
 	h.SetMode(os.ModeSymlink | 0777)
 	w, err := zw.CreateHeader(h)
 	if err != nil {
