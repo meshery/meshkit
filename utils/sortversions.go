@@ -13,6 +13,11 @@ func (d dottedStrings) Less(i, j int) bool {
 	sj := cleanup(d[j])
 	siarr := strings.Split(si, ".")
 	sjarr := strings.Split(sj, ".")
+	// A pre-release label with no number leaves an empty last segment ("rc"
+	// becomes "1.0.0.2."). It ranks after every number, so a bare label sorts
+	// after all its numbered forms, as "alpha" already sorts after "alpha.1".
+	bareI := bareSegment(siarr)
+	bareJ := bareSegment(sjarr)
 	diff := len(siarr) - len(sjarr)
 
 	//Making boths strings the same length
@@ -29,6 +34,12 @@ func (d dottedStrings) Less(i, j int) bool {
 	}
 	// The string will both be the same length
 	for i := range siarr {
+		if i == bareI || i == bareJ {
+			if bareI == bareJ {
+				continue
+			}
+			return i == bareJ
+		}
 		//We can be sure that siarr and sjarr are numeric string array, hence Atoi can be safely used
 		p, _ := strconv.Atoi(siarr[i])
 		q, _ := strconv.Atoi(sjarr[i])
@@ -42,6 +53,15 @@ func (d dottedStrings) Less(i, j int) bool {
 	return false
 }
 
+// bareSegment returns the index of an empty last segment, or -1 if there is none.
+func bareSegment(segments []string) int {
+	last := len(segments) - 1
+	if segments[last] == "" {
+		return last
+	}
+	return -1
+}
+
 func (d dottedStrings) Len() int {
 	return len(d)
 }
@@ -53,9 +73,13 @@ func cleanup(s string) string {
 		s = strings.TrimPrefix(s, "stable")
 		s += "stable"
 	}
-	s = strings.ReplaceAll(s, "alpha", ".0")
-	s = strings.ReplaceAll(s, "beta", ".1")
-	s = strings.ReplaceAll(s, "rc", ".2")
+	// Keep the number after a pre-release label in its own segment, so that
+	// "rc1" becomes ".2.1" and not ".21", which would rank above the release.
+	s = strings.ReplaceAll(s, "alpha", ".0.")
+	s = strings.ReplaceAll(s, "beta", ".1.")
+	s = strings.ReplaceAll(s, "rc", ".2.")
+	// "rc.2" became ".2..2"; collapse the dots so it matches "rc2".
+	s = strings.ReplaceAll(s, "..", ".")
 	s = strings.ReplaceAll(s, "stable", ".4")
 	s1 := ""
 	for _, s := range s {
