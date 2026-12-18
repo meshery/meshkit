@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/meshery/meshkit/internal/archive"
 )
 
 var (
@@ -69,9 +71,17 @@ func ExtractZip(path, artifactPath string) error {
 	defer func() {
 		_ = zipReader.Close()
 	}()
-	buffer := make([]byte, 1<<4)
+	if len(zipReader.File) == 0 {
+		return nil
+	}
+	dest, err := archive.Open(path)
+	if err != nil {
+		return ErrExtractZip(err, path)
+	}
+	defer dest.Close()
+	buffer := make([]byte, 32*1024)
 	for _, file := range zipReader.File {
-		if err := extractZipEntry(path, file, buffer); err != nil {
+		if err := extractZipEntry(dest, file, buffer); err != nil {
 			return ErrExtractZip(err, path)
 		}
 	}
@@ -81,32 +91,17 @@ func ExtractZip(path, artifactPath string) error {
 // extractZipEntry writes one zip entry under path. It closes the entry and the
 // output file before returning, so ExtractZip holds at most one of each open
 // no matter how many entries the archive has.
-func extractZipEntry(path string, file *zip.File, buffer []byte) error {
+func extractZipEntry(dest *archive.Destination, file *zip.File, buffer []byte) error {
+	mode := file.Mode()
+	if mode.IsDir() {
+		return dest.Directory(file.Name, mode)
+	}
 	fd, err := openZipEntry(file)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = fd.Close()
-	}()
-
-	filePath := filepath.Join(path, file.Name)
-
-	if file.FileInfo().IsDir() {
-		return os.MkdirAll(filePath, file.Mode())
-	}
-	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
-		return err
-	}
-	openedFile, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode())
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = openedFile.Close()
-	}()
-	_, err = copyZipBuffer(openedFile, fd, buffer)
-	return err
+	defer fd.Close()
+	return dest.File(file.Name, mode, func(w io.Writer) error { _, err := copyZipBuffer(w, fd, buffer); return err })
 }
 
 func ExtractTarGz(path, downloadfilePath string) error {
@@ -114,16 +109,17 @@ func ExtractTarGz(path, downloadfilePath string) error {
 	if err != nil {
 		return ErrReadFile(err, downloadfilePath)
 	}
+	defer gzipStream.Close()
 	uncompressedStream, err := gzip.NewReader(gzipStream)
 	if err != nil {
 		return ErrExtractTarXZ(err, path)
 	}
 	defer func() {
 		_ = uncompressedStream.Close()
-		_ = gzipStream.Close()
 	}()
 
 	tarReader := tar.NewReader(uncompressedStream)
+	var dest *archive.Destination
 
 	for {
 		header, err := nextTarHeader(tarReader)
@@ -135,28 +131,29 @@ func ExtractTarGz(path, downloadfilePath string) error {
 		if err != nil {
 			return ErrExtractTarXZ(err, path)
 		}
-		switch header.Typeflag {
-		case tar.TypeDir:
-			if err = os.MkdirAll(filepath.Join(path, header.Name), 0755); err != nil {
-				return ErrExtractTarXZ(err, path)
-			}
-		case tar.TypeReg:
-			_ = os.MkdirAll(filepath.Join(path, filepath.Dir(header.Name)), 0755)
-			var outFile *os.File
-			outFile, err = os.Create(filepath.Join(path, header.Name))
+		// tar.Reader folds per-file PAX metadata into the following header.
+		if header.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
+		if dest == nil {
+			dest, err = archive.Open(path)
 			if err != nil {
 				return ErrExtractTarXZ(err, path)
 			}
-			if _, err = copyTarContent(outFile, tarReader); err != nil {
-				_ = outFile.Close()
-				return ErrExtractTarXZ(err, path)
-			}
-			_ = outFile.Close()
+			defer dest.Close()
+		}
+		switch header.Typeflag {
+		case tar.TypeDir:
+			err = dest.Directory(header.Name, 0755)
+		case tar.TypeReg:
+			err = dest.File(header.Name, 0666, func(w io.Writer) error { _, err := copyTarContent(w, tarReader); return err })
 
 		default:
 			return ErrExtractTarXZ(fmt.Errorf("unsupported tar entry type %d", header.Typeflag), path)
 		}
-
+		if err != nil {
+			return ErrExtractTarXZ(err, path)
+		}
 	}
 	return nil
 }
