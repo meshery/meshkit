@@ -2,6 +2,7 @@ package helm
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -106,31 +107,47 @@ func ConvertToK8sManifest(path, kubeVersion string, w io.Writer) error {
 }
 
 // writes in form of yaml files
+//
+// A file can hold several documents separated by "---". Each of them is
+// written, followed by a separator; an empty document is left out. The whole
+// file is read before anything is written: if one of its documents cannot be
+// parsed as a mapping, nothing is written and the error is returned, so a
+// caller that logs the error and carries on never passes on part of a file.
 func writeToFile(w io.Writer, path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return utils.ErrReadFile(err, path)
 	}
 
-	var manifest map[string]any
-	err = yaml.Unmarshal(data, &manifest)
-	if err != nil {
-		return utils.ErrWriteFile(err, path)
-	}
-	byt, err := yamlwrite.Marshal(manifest, 2)
+	var out bytes.Buffer
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var manifest map[string]any
+		err = decoder.Decode(&manifest)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return utils.ErrWriteFile(err, path)
+		}
+		if manifest == nil {
+			continue
+		}
 
-	if err != nil {
-		return utils.ErrWriteFile(err, path)
-	}
-	_, err = w.Write(byt)
-	if err != nil {
-		return utils.ErrWriteFile(err, path)
-	}
-	_, err = w.Write([]byte("\n---\n"))
-	if err != nil {
-		return utils.ErrWriteFile(err, path)
+		byt, err := yamlwrite.Marshal(manifest, 2)
+		if err != nil {
+			return utils.ErrWriteFile(err, path)
+		}
+		out.Write(byt)
+		out.WriteString("\n---\n")
 	}
 
+	if out.Len() == 0 {
+		return nil
+	}
+	if _, err := w.Write(out.Bytes()); err != nil {
+		return utils.ErrWriteFile(err, path)
+	}
 	return nil
 }
 
