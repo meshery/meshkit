@@ -116,22 +116,67 @@ func TestConvertToK8sManifestKeepsEveryDocumentOfAFile(t *testing.T) {
 	}
 }
 
-// A document that cannot be parsed is still reported, and the resources read
-// before it are kept.
-func TestConvertToK8sManifestReportsACorruptLaterDocument(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "crds.yaml")
-	content := widgetManifest + "---\n" + gadgetManifest + "---\nkind: [unclosed\n"
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("failed to write manifest: %v", err)
+// A document that cannot be parsed as a mapping is reported, and nothing of its
+// file is written: a directory walk that logs the error and goes on must not
+// pass on the resources read before it as if the file were complete.
+func TestConvertToK8sManifestWritesNothingOfAFileItCannotRead(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "corrupt later document",
+			content: widgetManifest + "---\n" + gadgetManifest + "---\nkind: [unclosed\n",
+		},
+		{
+			name:    "top-level list",
+			content: widgetManifest + "---\n- name: a\n- name: b\n",
+		},
+		{
+			name:    "top-level scalar",
+			content: "just some text\n",
+		},
 	}
 
-	var manifest bytes.Buffer
-	if err := ConvertToK8sManifest(path, "", &manifest); err == nil {
-		t.Fatal("ConvertToK8sManifest returned no error for a corrupt document")
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "crds.yaml")
+			if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+				t.Fatalf("failed to write manifest: %v", err)
+			}
 
-	want := []string{"widgets.example.com", "gadgets.example.com"}
-	if got := manifestNames(t, manifest.Bytes()); !reflect.DeepEqual(got, want) {
-		t.Errorf("converted resources = %v, want %v", got, want)
+			var manifest bytes.Buffer
+			if err := ConvertToK8sManifest(path, "", &manifest); err == nil {
+				t.Fatal("ConvertToK8sManifest returned no error")
+			}
+			if manifest.Len() != 0 {
+				t.Errorf("wrote %q, want nothing", manifest.String())
+			}
+		})
+	}
+}
+
+// A file without resources, only comments or empty documents, writes nothing
+// and is no error (a single Unmarshal used to write a "null" document).
+func TestConvertToK8sManifestWritesNothingForAFileWithoutResources(t *testing.T) {
+	for name, content := range map[string]string{
+		"empty file":      "",
+		"only a comment":  "# nothing here yet\n",
+		"empty documents": "---\n---\n# end\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "crds.yaml")
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatalf("failed to write manifest: %v", err)
+			}
+
+			var manifest bytes.Buffer
+			if err := ConvertToK8sManifest(path, "", &manifest); err != nil {
+				t.Fatalf("ConvertToK8sManifest returned an error: %v", err)
+			}
+			if manifest.Len() != 0 {
+				t.Errorf("wrote %q, want nothing", manifest.String())
+			}
+		})
 	}
 }
