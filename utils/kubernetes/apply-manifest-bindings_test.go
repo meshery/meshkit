@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	kubeerror "k8s.io/apimachinery/pkg/api/errors"
@@ -95,6 +96,7 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 						wantAnnotations["pv.kubernetes.io/bound-by-controller"] = "yes"
 					}
 				}
+				var lookups atomic.Int32
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					collection := apiPath + "/namespaces/default/" + kind.resource
@@ -106,6 +108,7 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 							t.Error(err)
 						}
 					case r.Method == http.MethodGet && r.URL.Path == collection+"/binding-test":
+						lookups.Add(1)
 						if test.forbidLookup {
 							w.WriteHeader(http.StatusForbidden)
 							status := kubeerror.NewForbidden(gvr.GroupResource(), "binding-test", nil)
@@ -149,6 +152,9 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 				replaced, err := createObject(helper, "default", obj, true)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if got := lookups.Load(); !test.forbidLookup && got != 1 {
+					t.Errorf("read the resource %d times; want once, so the replace is tied to the version that was read", got)
 				}
 				result, ok := replaced.(*unstructured.Unstructured)
 				if !ok || result.GetResourceVersion() != wantVersion {

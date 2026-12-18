@@ -34,7 +34,7 @@ func keepAdmissionFields(desired, live *unstructured.Unstructured) bool {
 		return keepUnowned(spec, liveSpec, live, "accessModes", "storageClassName")
 	}
 
-	for _, field := range []string{"serviceAccountName", "priorityClassName"} {
+	for _, field := range []string{"serviceAccount", "serviceAccountName", "priorityClassName"} {
 		if spec[field] == "" {
 			delete(spec, field)
 		}
@@ -46,10 +46,9 @@ func keepAdmissionFields(desired, live *unstructured.Unstructured) bool {
 	if spec["serviceAccount"] == nil && liveSpec["serviceAccountName"] == "default" {
 		kept = keepMissing(spec, liveSpec, "serviceAccountName")
 	}
-	for _, field := range []string{"imagePullSecrets", "priorityClassName"} {
+	for _, field := range []string{"imagePullSecrets", "priorityClassName", "overhead"} {
 		kept = keepUnowned(spec, liveSpec, live, "containers", field) || kept
 	}
-	kept = keepMissing(spec, liveSpec, "overhead") || kept
 	if spec["automountServiceAccountToken"] == liveSpec["automountServiceAccountToken"] {
 		kept = keepTokenVolume(spec, liveSpec, live) || kept
 	}

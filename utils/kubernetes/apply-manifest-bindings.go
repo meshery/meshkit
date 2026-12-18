@@ -58,6 +58,10 @@ func keepResourceBinding(helper *resource.Helper, namespace, name string, obj ru
 	if requested != nil && (binding == "" || requested != binding) {
 		binding = ""
 		if !keptDefaults {
+			// Nothing is copied, so only tie the replace to the version read here.
+			if desired.GetResourceVersion() == "" {
+				desired.SetResourceVersion(live.GetResourceVersion())
+			}
 			return nil
 		}
 	}
