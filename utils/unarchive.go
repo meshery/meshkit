@@ -96,9 +96,6 @@ func extractZipEntry(dest *archive.Destination, file *zip.File, buffer []byte) e
 	if mode.IsDir() {
 		return dest.Directory(file.Name, mode)
 	}
-	if !mode.IsRegular() {
-		return fmt.Errorf("unsupported zip entry mode %v", mode)
-	}
 	fd, err := openZipEntry(file)
 	if err != nil {
 		return err

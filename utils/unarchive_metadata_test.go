@@ -2,6 +2,7 @@ package utils
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"io"
 	"os"
@@ -50,6 +51,46 @@ func TestExtractFileTarMetadata(t *testing.T) {
 	}
 	data, err := os.ReadFile(filepath.Join(out, name))
 	if err != nil || string(data) != "ok" {
+		t.Fatalf("read %q, %v", data, err)
+	}
+}
+
+func TestExtractZipWritesSymlinkEntryAsRegularFile(t *testing.T) {
+	base := t.TempDir()
+	src := filepath.Join(base, "repo.zip")
+	f, err := os.Create(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	h := &zip.FileHeader{Name: "repo/link", Method: zip.Store}
+	h.SetMode(os.ModeSymlink | 0777)
+	w, err := zw.CreateHeader(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "../outside"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []io.Closer{zw, f} {
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(base, "output")
+	if err := ExtractZip(out, src); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(out, "repo", "link")
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("mode = %v, want regular file", info.Mode())
+	}
+	data, err := os.ReadFile(link)
+	if err != nil || string(data) != "../outside" {
 		t.Fatalf("read %q, %v", data, err)
 	}
 }
