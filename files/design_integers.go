@@ -13,33 +13,35 @@ import (
 // unmarshalDesignContent decodes a JSON or YAML design file and keeps every
 // integer in a component's configuration exact.
 func unmarshalDesignContent(content []byte, design *pattern.PatternFile) error {
-	if err := encoding.Unmarshal(content, design); err != nil {
-		return err
-	}
 	if !json.Valid(content) {
 		// yaml.v3 decodes integers as integers.
-		return nil
+		return encoding.Unmarshal(content, design)
 	}
-	return restoreConfigurationIntegers(content, design)
-}
 
-// restoreConfigurationIntegers replaces the component configurations decoded by
-// encoding/json, which stores untyped numbers as float64 and rounds integers
-// above 2^53, with configurations decoded using json.Number. A whole number
-// written with a fraction or an exponent is restored too when it fits 64 bits.
-func restoreConfigurationIntegers(content []byte, design *pattern.PatternFile) error {
-	var exact struct {
-		Components []*struct {
-			Configuration map[string]interface{} `json:"configuration"`
-		} `json:"components"`
-	}
+	var decoded pattern.PatternFile
 	dec := json.NewDecoder(bytes.NewReader(content))
 	dec.UseNumber()
-	if err := dec.Decode(&exact); err != nil {
-		return err
+	if err := dec.Decode(&decoded); err == nil {
+		if err := restoreConfigurationIntegers(&decoded); err != nil {
+			return err
+		}
+		*design = decoded
+		return nil
 	}
-	for i, component := range exact.Components {
-		if component == nil || i >= len(design.Components) || design.Components[i] == nil {
+
+	// Preserve the existing fallback for JSON-shaped YAML documents that
+	// encoding/json rejects but encoding.Unmarshal can decode as YAML.
+	return encoding.Unmarshal(content, design)
+}
+
+// restoreConfigurationIntegers replaces the json.Number values produced by the
+// UseNumber decode of design with exact integers, so component configurations
+// keep the identity assigned by that same decode instead of being matched back
+// to components from a separate decode. A whole number written with a fraction
+// or an exponent is restored too when it fits 64 bits.
+func restoreConfigurationIntegers(design *pattern.PatternFile) error {
+	for _, component := range design.Components {
+		if component == nil {
 			continue
 		}
 		for key, value := range component.Configuration {
@@ -49,7 +51,6 @@ func restoreConfigurationIntegers(content []byte, design *pattern.PatternFile) e
 			}
 			component.Configuration[key] = typed
 		}
-		design.Components[i].Configuration = component.Configuration
 	}
 	return nil
 }
