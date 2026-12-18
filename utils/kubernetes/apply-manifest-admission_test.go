@@ -95,6 +95,13 @@ func TestKeepAdmissionFields(t *testing.T) {
 				"containers":[{"name":"c","image":"i"}]}`),
 		},
 		{
+			name:    "overhead the design set is not copied back",
+			desired: pod(bare),
+			live: managed("Pod", `{"overhead":{"cpu":"1"},"containers":[{"name":"c","image":"i"}]}`,
+				"meshkit", `{"f:spec":{"f:containers":{},"f:overhead":{}}}`),
+			want: pod(bare),
+		},
+		{
 			name:    "deprecated service account field is left to the design",
 			desired: pod(`{"serviceAccount":"default","containers":[{"name":"c","image":"i"}]}`),
 			live:    pod(`{"serviceAccountName":"default","containers":[{"name":"c","image":"i"}]}`),
@@ -117,6 +124,12 @@ func TestKeepAdmissionFields(t *testing.T) {
 			desired: claim(`{"storageClassName":null}`),
 			live:    admissionClaim,
 			want:    claim(`{"storageClassName":"standard"}`),
+		},
+		{
+			name:    "empty deprecated service account",
+			desired: pod(`{"serviceAccount":"","containers":[{"name":"c","image":"i"}]}`),
+			live:    pod(`{"serviceAccountName":"default","containers":[{"name":"c","image":"i"}]}`),
+			want:    pod(`{"serviceAccountName":"default","containers":[{"name":"c","image":"i"}]}`),
 		},
 		{
 			name:    "empty service account name",
