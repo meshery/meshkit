@@ -30,14 +30,19 @@
         ]
       },
       {
-        "matcher": "Bash|Edit|Write|MultiEdit",
+        "matcher": "Bash|mcp__.*[Gg]it.*",
         "hooks": [
           {
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/no-ai-attribution.sh"
+            "command": "\"$CLAUDE_PROJECT_DIR/.claude/hooks/no-ai-attribution.sh\""
           }
         ]
       }
     ]
-  }
+  },
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  },
+  "includeCoAuthoredBy": false
 }
