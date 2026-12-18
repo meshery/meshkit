@@ -862,11 +862,14 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 		}
 	}
 	var wgForSpreadsheetUpdate sync.WaitGroup
+	var spreadsheetErr error
+	ProcessModelToModelsMap(modelCSVHelper.Models)
+	ProcessModelToComponentsMap(componentCSVHelper.Components)
 	wgForSpreadsheetUpdate.Add(1)
 
 	go func() {
-		ProcessModelToComponentsMap(componentCSVHelper.Components)
-		VerifyandUpdateSpreadsheet(spreadsheeetCred, &wgForSpreadsheetUpdate, srv, spreadsheeetChan, spreadsheeetID, modelCSVFilePath, componentCSVFilePath)
+		defer wgForSpreadsheetUpdate.Done()
+		spreadsheetErr = verifyAndUpdateSpreadsheet(spreadsheeetCred, srv, spreadsheeetChan, spreadsheeetID, modelCSVFilePath, componentCSVFilePath)
 	}()
 
 	// Pre-count models to be processed for progress tracking
@@ -1106,6 +1109,9 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 		}
 	}
 	wgForSpreadsheetUpdate.Wait()
+	if spreadsheetErr != nil {
+		return spreadsheetErr
+	}
 	return nil
 }
 
