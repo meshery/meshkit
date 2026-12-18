@@ -239,6 +239,6 @@ terminated. Nothing in MeshKit reads the DLQ yet.
 
 For adapter-delegated Tier-3 infrastructure detection (see `meshery/meshsync#577`), `broker` exports:
 
-- `InfraDetected` (`ObjectType = "infra-detected"`) for publishing detected or removed delegated infrastructure in `Message.ObjectType`.
+- `InfraDetected` (`ObjectType = "infra-detected"`) for publishing delegated infrastructure lifecycle events in `Message.ObjectType`, using `Message.EventType` (`Add` for detected, `Delete` for removed) to distinguish state transitions.
 - `InfraDiscoveryRequestEntity` (`RequestEntity = "infra-discovery"`) for targeted discovery requests in `RequestObject.Entity`.
-- `DetectedInfraPayload` (`name`, `matchedCRDs`, `matchedLabels`, `clusterId`) as the typed JSON payload carried in `Message.Object` or `RequestObject.Payload`.
+- `DetectedInfraPayload` (`name`, `matchedCRDs`, `matchedLabels`, `clusterId`) as the typed JSON payload carried in `Message.Object` or `RequestObject.Payload`. Producers format `matchedLabels` entries as `key=value` and sort/deduplicate both `matchedCRDs` and `matchedLabels`.

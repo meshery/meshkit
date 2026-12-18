@@ -21,34 +21,38 @@ func TestDetectedInfraPayloadJSONRoundTrip(t *testing.T) {
 		ClusterID:     "cluster-123",
 	}
 
-	msg := Message{
-		ObjectType: InfraDetected,
-		EventType:  Add,
-		Object:     payload,
+	for _, eventType := range []EventType{Add, Delete} {
+		t.Run(string(eventType), func(t *testing.T) {
+			msg := Message{
+				ObjectType: InfraDetected,
+				EventType:  eventType,
+				Object:     payload,
+			}
+
+			data, err := json.Marshal(msg)
+			require.NoError(t, err)
+
+			var raw map[string]any
+			require.NoError(t, json.Unmarshal(data, &raw))
+			assert.Equal(t, string(InfraDetected), raw["ObjectType"])
+			assert.Equal(t, string(eventType), raw["EventType"])
+
+			rawObj, ok := raw["Object"].(map[string]any)
+			require.True(t, ok, "Object should serialize as a JSON object")
+			assert.Equal(t, "istio", rawObj["name"])
+			assert.Equal(t, "cluster-123", rawObj["clusterId"])
+			assert.Contains(t, rawObj, "matchedCRDs")
+			assert.Contains(t, rawObj, "matchedLabels")
+			_, hasUpperID := rawObj["clusterID"]
+			assert.False(t, hasUpperID, "wire JSON key must be camelCase clusterId, not clusterID")
+
+			var decodedPayload DetectedInfraPayload
+			objBytes, err := json.Marshal(raw["Object"])
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(objBytes, &decodedPayload))
+			assert.Equal(t, payload, decodedPayload)
+		})
 	}
-
-	data, err := json.Marshal(msg)
-	require.NoError(t, err)
-
-	var raw map[string]any
-	require.NoError(t, json.Unmarshal(data, &raw))
-	assert.Equal(t, string(InfraDetected), raw["ObjectType"])
-	assert.Equal(t, string(Add), raw["EventType"])
-
-	rawObj, ok := raw["Object"].(map[string]any)
-	require.True(t, ok, "Object should serialize as a JSON object")
-	assert.Equal(t, "istio", rawObj["name"])
-	assert.Equal(t, "cluster-123", rawObj["clusterId"])
-	assert.Contains(t, rawObj, "matchedCRDs")
-	assert.Contains(t, rawObj, "matchedLabels")
-	_, hasUpperID := rawObj["clusterID"]
-	assert.False(t, hasUpperID, "wire JSON key must be camelCase clusterId, not clusterID")
-
-	var decodedPayload DetectedInfraPayload
-	objBytes, err := json.Marshal(raw["Object"])
-	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(objBytes, &decodedPayload))
-	assert.Equal(t, payload, decodedPayload)
 }
 
 func TestDetectedInfraPayloadOmitEmptyAndRequestEnvelope(t *testing.T) {
