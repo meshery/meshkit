@@ -82,8 +82,12 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 
 }
 
-// ExtractTar extracts a .tar, .tar.gz, or .tgz file into a temporary directory and returns the directory.
+// ExtractTar extracts a .tar, .tar.gz, or .tgz file into outputDir.
 // It returns an error naming the entry if the archive holds a symlink or hard link.
+//
+// Entries are written as they are read, so when ExtractTar returns an error, outputDir may
+// hold the entries that came before the failing one. The caller owns outputDir and should
+// discard it on error.
 func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 	// Open the archive file
 	// Determine if the file is compressed (gzip)
@@ -180,6 +184,10 @@ func errLinkEntry(name string) error {
 
 // ExtractZipFromBytes takes a []byte representing a ZIP file and extracts it to the specified output directory.
 // It returns an error naming the entry if the archive holds a symlink.
+//
+// Entries are written as they are read, so when ExtractZipFromBytes returns an error, outputDir
+// may hold the entries that came before the failing one. The caller owns outputDir and should
+// discard it on error.
 func ExtractZipFromBytes(data []byte, outputDir string) error {
 	// Create a bytes.Reader from the input byte slice
 	reader := bytes.NewReader(data)
@@ -274,13 +282,21 @@ func GetFirstTopLevelDir(extractedPath string) (string, error) {
 	return extractedPath, nil
 }
 
-func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (SanitizedFile, error) {
+// SanitizeBundle extracts an archive into a new directory under tempDir. On success the caller
+// owns that directory (ExtractedContentPath is inside it). On error it removes the directory
+// itself, because the caller is not given its path.
+func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (_ SanitizedFile, err error) {
 
 	outputDir, err := os.MkdirTemp(tempDir, fileName)
 
 	if err != nil {
 		return SanitizedFile{}, ErrFailedToExtractArchive(fileName, fmt.Errorf("Failed to create extraction directory %w", err))
 	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(outputDir)
+		}
+	}()
 
 	switch ext {
 
