@@ -83,7 +83,9 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 }
 
 // ExtractTar extracts a .tar, .tar.gz, or .tgz file into outputDir.
-// It returns an error naming the entry if the archive holds a symlink or hard link.
+// It returns an error naming the entry if the archive holds anything but regular files and
+// directories: a symlink, a hard link, a device, a pipe or any other special entry. A pax
+// global header, which describes the archive (git archive writes one), is skipped.
 //
 // Entries are written as they are read, so when ExtractTar returns an error, outputDir may
 // hold the entries that came before the failing one. The caller owns outputDir and should
@@ -120,6 +122,11 @@ func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 			return err
 		}
 
+		// A pax global header holds metadata about the archive, not a file.
+		if header.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
+
 		// Construct the full path for the file/directory
 		targetPath := filepath.Join(outputDir, header.Name)
 
@@ -135,8 +142,8 @@ func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 		// Use the resolved absolute path safely
 		targetPath = absTargetPath
 
-		if header.Typeflag == tar.TypeSymlink || header.Typeflag == tar.TypeLink {
-			return errLinkEntry(header.Name)
+		if err := checkTarEntryType(header); err != nil {
+			return err
 		}
 
 		// Use an anonymous function to ensure file descriptors are closed immediately
@@ -182,8 +189,30 @@ func errLinkEntry(name string) error {
 	return fmt.Errorf("archive entry %q is a link, which is not supported: add the file itself to the archive instead", name)
 }
 
+// checkTarEntryType refuses every entry that is not a regular file or a directory. Written
+// as a regular file, a device or pipe would pass for a real file with no content.
+// archive/tar already turns the old NUL type flag into a regular file or a directory.
+func checkTarEntryType(header *tar.Header) error {
+	switch header.Typeflag {
+	case tar.TypeReg, tar.TypeDir, tar.TypeCont, tar.TypeGNUSparse:
+		// TypeCont and TypeGNUSparse are regular files: archive/tar reads the sparse holes as zeros.
+		return nil
+	case tar.TypeSymlink, tar.TypeLink:
+		return errLinkEntry(header.Name)
+	default:
+		return errSpecialEntry(header.Name)
+	}
+}
+
+// errSpecialEntry refuses an entry that is neither a regular file, a directory nor a link,
+// such as a device or a pipe.
+func errSpecialEntry(name string) error {
+	return fmt.Errorf("archive entry %q is not a regular file or directory, which is not supported: leave it out of the archive", name)
+}
+
 // ExtractZipFromBytes takes a []byte representing a ZIP file and extracts it to the specified output directory.
-// It returns an error naming the entry if the archive holds a symlink.
+// It returns an error naming the entry if the archive holds anything but regular files and
+// directories: a symlink, a device, a pipe or a socket.
 //
 // Entries are written as they are read, so when ExtractZipFromBytes returns an error, outputDir
 // may hold the entries that came before the failing one. The caller owns outputDir and should
@@ -223,6 +252,9 @@ func ExtractZipFromBytes(data []byte, outputDir string) error {
 
 		if file.Mode()&os.ModeSymlink != 0 {
 			return errLinkEntry(file.Name)
+		}
+		if mode := file.Mode(); !mode.IsRegular() && !mode.IsDir() {
+			return errSpecialEntry(file.Name)
 		}
 
 		// Use an anonymous function to ensure file descriptors are closed immediately
