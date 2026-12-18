@@ -79,7 +79,9 @@ func newLogrusLogger(appname string, opts Options, output io.Writer) *logrus.Ent
 		// Use provided skipped paths or default ones
 		skippedPaths := opts.CallerSkippedPaths
 		if skippedPaths == nil {
+			defaultCallerSkippedPathsMu.RLock()
 			skippedPaths = defaultCallerSkippedPaths
+			defaultCallerSkippedPathsMu.RUnlock()
 		}
 		log.AddHook(&CallerHook{skippedPaths: skippedPaths})
 	}
