@@ -77,3 +77,34 @@ func TestParseCompressedOCIArtifactIntoDesignKeepsExactJSONIntegers(t *testing.T
 		t.Fatalf("JSON design integer was rounded: %s", out)
 	}
 }
+
+func TestParseCompressedOCIArtifactIntoDesignKeepsOutOfRangeLiteralString(t *testing.T) {
+	content := `{
+  "name": "out-of-range-number",
+  "schemaVersion": "designs.meshery.io/v1beta3",
+  "version": "0.0.1",
+  "components": [{
+    "id": "22222222-2222-4222-8222-222222222222",
+    "schemaVersion": "components.meshery.io/v1beta1",
+    "version": "v1.0.0",
+    "displayName": "web",
+    "component": {"kind": "Deployment", "version": "apps/v1", "schema": "{}"},
+    "configuration": {"spec": {"large": 1e400, "negative": -9007199254740993}}
+  }]
+}`
+
+	design, err := ParseCompressedOCIArtifactIntoDesign(ociDesignArchive(t, content))
+	if err != nil {
+		t.Fatalf("parse OCI design artifact with out-of-range literal: %v", err)
+	}
+	out, err := json.Marshal(design)
+	if err != nil {
+		t.Fatalf("marshal parsed design: %v", err)
+	}
+	if !strings.Contains(string(out), `"large":"1e400"`) {
+		t.Fatalf("out-of-range exponent literal was not preserved as a string: %s", out)
+	}
+	if !strings.Contains(string(out), `"negative":-9007199254740993`) {
+		t.Fatalf("negative large integer was not preserved: %s", out)
+	}
+}

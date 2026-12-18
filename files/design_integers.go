@@ -66,7 +66,10 @@ func typedJSONNumbers(value interface{}) (interface{}, error) {
 		if whole, ok := wholeJSONNumber(v.String()); ok {
 			return whole, nil
 		}
-		return v.Float64()
+		if f, err := v.Float64(); err == nil {
+			return f, nil
+		}
+		return v.String(), nil
 	case map[string]interface{}:
 		for key, nested := range v {
 			typed, err := typedJSONNumbers(nested)
