@@ -82,7 +82,14 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 
 }
 
-// ExtractTar extracts a .tar, .tar.gz, or .tgz file into a temporary directory and returns the directory.
+// ExtractTar extracts a .tar, .tar.gz, or .tgz file into outputDir.
+// It returns an error naming the entry if the archive holds anything but regular files and
+// directories: a symlink, a hard link, a device, a pipe or any other special entry. A pax
+// global header, which describes the archive (git archive writes one), is skipped.
+//
+// Entries are written as they are read, so when ExtractTar returns an error, outputDir may
+// hold the entries that came before the failing one. The caller owns outputDir and should
+// discard it on error.
 func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 	// Open the archive file
 	// Determine if the file is compressed (gzip)
@@ -115,6 +122,11 @@ func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 			return err
 		}
 
+		// A pax global header holds metadata about the archive, not a file.
+		if header.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
+
 		// Construct the full path for the file/directory
 		targetPath := filepath.Join(outputDir, header.Name)
 
@@ -129,6 +141,10 @@ func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 		}
 		// Use the resolved absolute path safely
 		targetPath = absTargetPath
+
+		if err := checkTarEntryType(header); err != nil {
+			return err
+		}
 
 		// Use an anonymous function to ensure file descriptors are closed immediately
 		if err := func() error {
@@ -166,7 +182,41 @@ func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 	return nil
 }
 
+// errLinkEntry refuses a symlink or hard link in an archive. Written as a regular
+// file it would silently lose its content, and created as a link it could lead
+// later entries out of the output directory.
+func errLinkEntry(name string) error {
+	return fmt.Errorf("archive entry %q is a link, which is not supported: add the file itself to the archive instead", name)
+}
+
+// checkTarEntryType refuses every entry that is not a regular file or a directory. Written
+// as a regular file, a device or pipe would pass for a real file with no content.
+// archive/tar already turns the old NUL type flag into a regular file or a directory.
+func checkTarEntryType(header *tar.Header) error {
+	switch header.Typeflag {
+	case tar.TypeReg, tar.TypeDir, tar.TypeCont, tar.TypeGNUSparse:
+		// TypeCont and TypeGNUSparse are regular files: archive/tar reads the sparse holes as zeros.
+		return nil
+	case tar.TypeSymlink, tar.TypeLink:
+		return errLinkEntry(header.Name)
+	default:
+		return errSpecialEntry(header.Name)
+	}
+}
+
+// errSpecialEntry refuses an entry that is neither a regular file, a directory nor a link,
+// such as a device or a pipe.
+func errSpecialEntry(name string) error {
+	return fmt.Errorf("archive entry %q is not a regular file or directory, which is not supported: leave it out of the archive", name)
+}
+
 // ExtractZipFromBytes takes a []byte representing a ZIP file and extracts it to the specified output directory.
+// It returns an error naming the entry if the archive holds anything but regular files and
+// directories: a symlink, a device, a pipe or a socket.
+//
+// Entries are written as they are read, so when ExtractZipFromBytes returns an error, outputDir
+// may hold the entries that came before the failing one. The caller owns outputDir and should
+// discard it on error.
 func ExtractZipFromBytes(data []byte, outputDir string) error {
 	// Create a bytes.Reader from the input byte slice
 	reader := bytes.NewReader(data)
@@ -199,6 +249,13 @@ func ExtractZipFromBytes(data []byte, outputDir string) error {
 		}
 		// Use the resolved absolute path safely
 		filePath = absFilePath
+
+		if file.Mode()&os.ModeSymlink != 0 {
+			return errLinkEntry(file.Name)
+		}
+		if mode := file.Mode(); !mode.IsRegular() && !mode.IsDir() {
+			return errSpecialEntry(file.Name)
+		}
 
 		// Use an anonymous function to ensure file descriptors are closed immediately
 		if err := func() error {
@@ -257,13 +314,21 @@ func GetFirstTopLevelDir(extractedPath string) (string, error) {
 	return extractedPath, nil
 }
 
-func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (SanitizedFile, error) {
+// SanitizeBundle extracts an archive into a new directory under tempDir. On success the caller
+// owns that directory (ExtractedContentPath is inside it). On error it removes the directory
+// itself, because the caller is not given its path.
+func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (_ SanitizedFile, err error) {
 
 	outputDir, err := os.MkdirTemp(tempDir, fileName)
 
 	if err != nil {
 		return SanitizedFile{}, ErrFailedToExtractArchive(fileName, fmt.Errorf("Failed to create extraction directory %w", err))
 	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(outputDir)
+		}
+	}()
 
 	switch ext {
 
