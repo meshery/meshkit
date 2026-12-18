@@ -13,11 +13,25 @@ import (
 type ChannelBrokerHandler struct {
 	Options
 	name string
-	// this structure represents [subject] => [queue] => channel
+	// this structure represents [subject] => [queue] => subscription
 	// so there is a channel per queue per subject
-	storage map[string]map[string]chan *broker.Message
+	storage map[string]map[string]*subscription
 	mu      sync.RWMutex // protects storage map from concurrent access
 	log     logger.Handler
+}
+
+type subscription struct {
+	ch   chan *broker.Message
+	done chan struct{}
+	wg   sync.WaitGroup
+}
+
+// stop waits for the delivery goroutines, so none sends after it returns.
+// Callers must hold h.mu and delete the subscription from storage right after:
+// a second call panics on close(s.done).
+func (s *subscription) stop() {
+	close(s.done)
+	s.wg.Wait()
 }
 
 func NewChannelBrokerHandler(optsSetters ...OptionsSetter) *ChannelBrokerHandler {
@@ -48,7 +62,7 @@ func NewChannelBrokerHandler(optsSetters ...OptionsSetter) *ChannelBrokerHandler
 			uuid.Must(uuid.NewV4()).String(),
 		),
 		Options: options,
-		storage: make(map[string]map[string]chan *broker.Message),
+		storage: make(map[string]map[string]*subscription),
 		log:     log,
 	}
 }
@@ -88,12 +102,10 @@ func (h *ChannelBrokerHandler) CloseConnection() {
 	defer h.mu.Unlock()
 
 	for subject, qstorage := range h.storage {
-		for queue, ch := range qstorage {
-			// Closing directly is safe: CloseConnection and Unsubscribe both hold
-			// h.mu and delete the key after closing, so a channel is never closed
-			// twice. A non-blocking IsClosed check would instead consume a buffered
-			// message and skip the close, leaking the delivery goroutine.
-			close(ch)
+		for queue, sub := range qstorage {
+			// Waits under h.mu: other calls block until this returns, and an
+			// in-flight Publish to a full queue can delay it (see Unsubscribe).
+			sub.stop()
 			delete(qstorage, queue)
 		}
 		delete(h.storage, subject)
@@ -113,9 +125,9 @@ func (h *ChannelBrokerHandler) Publish(subject string, message *broker.Message) 
 	var successList []string
 	var failedList []string
 
-	for queue, ch := range h.storage[subject] {
+	for queue, sub := range h.storage[subject] {
 		select {
-		case ch <- message:
+		case sub.ch <- message:
 			successList = append(successList, queue)
 		case <-time.After(h.PublishToChannelDelay):
 			failedList = append(failedList, queue)
@@ -168,30 +180,48 @@ func (h *ChannelBrokerHandler) SubscribeWithChannel(subject, queue string, msgch
 	h.mu.Lock()
 
 	if h.storage[subject] == nil {
-		h.storage[subject] = make(map[string]chan *broker.Message)
+		h.storage[subject] = make(map[string]*subscription)
 	}
 
 	if h.storage[subject][queue] == nil {
-		h.storage[subject][queue] = make(chan *broker.Message, h.SingleChannelBufferSize)
+		h.storage[subject][queue] = &subscription{
+			ch:   make(chan *broker.Message, h.SingleChannelBufferSize),
+			done: make(chan struct{}),
+		}
 	}
-	// a local copy of the channel before starting the goroutine. That way the goroutine never touches the shared map directly
-	ch := h.storage[subject][queue]
+	// a local copy of the subscription before starting the goroutine. That way the goroutine never touches the shared map directly
+	sub := h.storage[subject][queue]
+	// under h.mu so it cannot race the Wait in stop
+	sub.wg.Add(1)
 	h.mu.Unlock()
 
-	go func(c chan *broker.Message) {
-		for message := range c {
+	go func() {
+		defer sub.wg.Done()
+		for {
 			// this flow is correct as if we have more than one consumer for one queue
 			// only one will receive the message
-			msgch <- message
+			select {
+			case message := <-sub.ch:
+				select {
+				case msgch <- message:
+				case <-sub.done:
+					return
+				}
+			case <-sub.done:
+				return
+			}
 		}
-	}(ch)
+	}()
 
 	return nil
 }
 
-// Unsubscribe closes and removes every queue channel registered for the subject,
-// which ends the delivery goroutines started by SubscribeWithChannel. It is a
-// no-op for a subject with no subscriptions and is safe to call more than once.
+// Unsubscribe removes every queue registered for the subject and waits for the
+// delivery goroutines started by SubscribeWithChannel to exit. Messages still
+// buffered for the subject are dropped. It holds h.mu while it waits, so other
+// handler calls block until it returns, and it can itself wait for an in-flight
+// Publish (up to PublishToChannelDelay per full queue). It is a no-op for a
+// subject with no subscriptions and is safe to call more than once.
 func (h *ChannelBrokerHandler) Unsubscribe(subject string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -200,10 +230,8 @@ func (h *ChannelBrokerHandler) Unsubscribe(subject string) error {
 	if !ok {
 		return nil
 	}
-	for queue, ch := range qstorage {
-		// Safe to close directly (see CloseConnection): held under h.mu and the
-		// key is deleted after closing, so a channel is never closed twice.
-		close(ch)
+	for queue, sub := range qstorage {
+		sub.stop()
 		delete(qstorage, queue)
 	}
 	delete(h.storage, subject)
