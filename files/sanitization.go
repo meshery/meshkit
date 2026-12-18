@@ -83,6 +83,7 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 }
 
 // ExtractTar extracts a .tar, .tar.gz, or .tgz file into a temporary directory and returns the directory.
+// It returns an error naming the entry if the archive holds a symlink or hard link.
 func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 	// Open the archive file
 	// Determine if the file is compressed (gzip)
@@ -178,6 +179,7 @@ func errLinkEntry(name string) error {
 }
 
 // ExtractZipFromBytes takes a []byte representing a ZIP file and extracts it to the specified output directory.
+// It returns an error naming the entry if the archive holds a symlink.
 func ExtractZipFromBytes(data []byte, outputDir string) error {
 	// Create a bytes.Reader from the input byte slice
 	reader := bytes.NewReader(data)
