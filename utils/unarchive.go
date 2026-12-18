@@ -153,6 +153,13 @@ func ExtractTarGz(path, downloadfilePath string) error {
 			}
 			_ = outFile.Close()
 
+		case tar.TypeXGlobalHeader:
+			// git archive (and so every GitHub source tarball) starts with a
+			// pax global header holding the commit id. It is metadata only.
+			// tar.Reader.Next merges per-file TypeXHeader records into the next
+			// entry before returning it, so only global headers reach this case.
+			continue
+
 		default:
 			return ErrExtractTarXZ(fmt.Errorf("unsupported tar entry type %d", header.Typeflag), path)
 		}
