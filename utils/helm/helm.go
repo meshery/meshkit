@@ -7,8 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
+	"strconv"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
 	// gopkg.in/yaml.v3 drops a line break at the start of a text.
@@ -19,16 +22,167 @@ import (
 	"helm.sh/helm/v3/pkg/chartutil"
 )
 
-func extractSemVer(versionConstraint string) string {
-	reg := regexp.MustCompile(`v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+)?$`)
-	match := reg.Find([]byte(versionConstraint))
-	if match != nil {
-		return string(match)
+// namedVersions matches the versions written in a kubeVersion constraint, with
+// or without a patch number.
+var namedVersions = regexp.MustCompile(`v?[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?`)
+
+// fallbackKubeVersion is used when the build carries no client-go version.
+const fallbackKubeVersion = "v1.34.0"
+
+// currentKubeVersion returns the Kubernetes release of the client-go version
+// this binary is built with. Helm's own library default is v1.20.0, for which
+// charts render APIs that current clusters have removed.
+func currentKubeVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return fallbackKubeVersion
 	}
-	return ""
+	for _, dep := range info.Deps {
+		if dep.Path != "k8s.io/client-go" {
+			continue
+		}
+		if dep.Replace != nil {
+			dep = dep.Replace
+		}
+		return kubeVersionOfClientGo(dep.Version)
+	}
+	return fallbackKubeVersion
 }
 
-// DryRun a given helm chart to convert into k8s manifest
+// kubeVersionOfClientGo maps a client-go version to its Kubernetes release:
+// client-go v0.34.x is Kubernetes v1.34. A version that names no release, such
+// as a v0.0.0 pseudo-version or a local replacement, gives the fallback.
+func kubeVersionOfClientGo(version string) string {
+	parts := strings.Split(version, ".")
+	if len(parts) < 3 || parts[0] != "v0" || parts[1] == "0" {
+		return fallbackKubeVersion
+	}
+	return "v1." + parts[1] + ".0"
+}
+
+// selectKubeVersion implements the version preference described by DryRunHelmChart.
+func selectKubeVersion(constraint, requested string) (*chartutil.KubeVersion, error) {
+	if requested == "" {
+		requested = currentKubeVersion()
+	}
+	preferred, err := chartutil.ParseKubeVersion(requested)
+	if err != nil {
+		return nil, err
+	}
+	if constraint == "" || chartutil.IsCompatibleRange(constraint, preferred.Version) {
+		return preferred, nil
+	}
+
+	limit, err := semver.NewVersion(preferred.Version)
+	if err != nil {
+		return nil, err
+	}
+	named := namedKubeVersions(constraint)
+	best := bestKubeVersion(constraint, limit, kubeVersionCandidates(named, limit))
+	if best == nil || best.Prerelease() != "" {
+		// A range such as ">1.24.3 <1.25.0" allows releases but names none of them.
+		if next := bestKubeVersion(constraint, limit, nextReleases(named)); next != nil {
+			best = next
+		}
+	}
+	if best == nil {
+		// Nothing fits: let Helm report the incompatibility.
+		return preferred, nil
+	}
+	// ParseKubeVersion would drop the suffix of a chart pinned to a prerelease.
+	return &chartutil.KubeVersion{
+		Version: "v" + best.String(),
+		Major:   strconv.FormatUint(best.Major(), 10),
+		Minor:   strconv.FormatUint(best.Minor(), 10),
+	}, nil
+}
+
+// bestKubeVersion returns the candidate to render the chart for, or nil when the
+// constraint allows none of them.
+func bestKubeVersion(constraint string, limit *semver.Version, candidates []*semver.Version) *semver.Version {
+	var best *semver.Version
+	for _, candidate := range candidates {
+		if !chartutil.IsCompatibleRange(constraint, candidate.String()) {
+			continue
+		}
+		if best == nil || isBetterKubeVersion(candidate, best, limit) {
+			best = candidate
+		}
+	}
+	return best
+}
+
+// namedKubeVersions returns the versions written in the constraint, reading a
+// missing patch number as zero.
+func namedKubeVersions(constraint string) []*semver.Version {
+	var versions []*semver.Version
+	for _, name := range namedVersions.FindAllString(constraint, -1) {
+		if named, err := semver.NewVersion(name); err == nil {
+			versions = append(versions, named)
+		}
+	}
+	return versions
+}
+
+// nextReleases returns the releases one patch and one minor after each given
+// version.
+func nextReleases(versions []*semver.Version) []*semver.Version {
+	var next []*semver.Version
+	for _, v := range versions {
+		next = append(next,
+			semver.New(v.Major(), v.Minor(), v.Patch()+1, "", ""),
+			semver.New(v.Major(), v.Minor()+1, 0, "", ""))
+	}
+	return next
+}
+
+// kubeVersionCandidates returns the minors before limit at patch zero, and the
+// named versions both as written and without their suffix.
+func kubeVersionCandidates(named []*semver.Version, limit *semver.Version) []*semver.Version {
+	// Bound the search even when a caller supplies an unusually large minor.
+	const maxFallbackMinor = 255
+	var candidates []*semver.Version
+	for minor := min(limit.Minor(), maxFallbackMinor+1); minor > 0; minor-- {
+		candidates = append(candidates, semver.New(limit.Major(), minor-1, 0, "", ""))
+	}
+	for _, v := range named {
+		candidates = append(candidates, semver.New(v.Major(), v.Minor(), v.Patch(), "", ""), v)
+	}
+	return candidates
+}
+
+// isBetterKubeVersion reports whether a chart should be rendered for a over b.
+// A release beats a prerelease, because template checks such as ">=1.21" are
+// false for every prerelease. Then a version up to limit beats a later one, and
+// the version closest to limit wins.
+func isBetterKubeVersion(a, b, limit *semver.Version) bool {
+	if aPre, bPre := a.Prerelease() != "", b.Prerelease() != ""; aPre != bPre {
+		return bPre
+	}
+	aLater, bLater := a.GreaterThan(limit), b.GreaterThan(limit)
+	if aLater != bLater {
+		return bLater
+	}
+	if aLater {
+		return a.LessThan(b)
+	}
+	return a.GreaterThan(b)
+}
+
+// DryRunHelmChart renders a chart into Kubernetes manifests without a cluster.
+// It prefers kubernetesVersion as normalized by Helm. An empty value selects
+// the Kubernetes minor release matching the build's client-go dependency,
+// or a fallback when the build provides no usable client-go version.
+//
+// If the chart's kubeVersion constraint rejects that version, DryRunHelmChart
+// looks at earlier minors of the same major at patch zero, starting no higher
+// than minor 255, and at the versions written in the constraint, reading a
+// missing patch number as zero. Of those the chart allows, it uses the newest
+// one up to the preferred version, or else the closest later one. If none of
+// those releases fits, it tries the next patch and the next minor after each
+// written version, so ">1.24.3 <1.25.0" renders for 1.24.4 and ">1.34" for
+// 1.35.0. A prerelease is used only when no release fits. If no version fits,
+// Helm reports the incompatibility.
 func DryRunHelmChart(chart *chart.Chart, kubernetesVersion string) ([]byte, error) {
 	actconfig := new(action.Configuration)
 	act := action.NewInstall(actconfig)
@@ -38,20 +192,11 @@ func DryRunHelmChart(chart *chart.Chart, kubernetesVersion string) ([]byte, erro
 	act.IncludeCRDs = true
 	act.ClientOnly = true
 
-	kubeVersion := kubernetesVersion
-	if chart.Metadata.KubeVersion != "" {
-		extractedVersion := extractSemVer(chart.Metadata.KubeVersion)
-
-		if extractedVersion != "" {
-			kubeVersion = extractedVersion
-		}
+	kubeVersion, err := selectKubeVersion(chart.Metadata.KubeVersion, kubernetesVersion)
+	if err != nil {
+		return nil, ErrDryRunHelmChart(err, chart.Name())
 	}
-
-	if kubeVersion != "" {
-		act.KubeVersion = &chartutil.KubeVersion{
-			Version: kubeVersion,
-		}
-	}
+	act.KubeVersion = kubeVersion
 
 	rel, err := act.Run(chart, nil)
 	if err != nil {
