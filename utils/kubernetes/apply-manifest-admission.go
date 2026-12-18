@@ -22,7 +22,8 @@ const (
 // It reports whether anything was copied.
 //
 // Not covered, so those redeploys still fail with the API server's error: fields
-// added by third-party mutating webhooks, the node selector and tolerations a
+// added by third-party mutating webhooks, the default not-ready and unreachable
+// tolerations DefaultTolerationSeconds adds, the node selector and tolerations a
 // RuntimeClass adds, and affinity merged from matchLabelKeys.
 func keepAdmissionFields(desired, live *unstructured.Unstructured) bool {
 	spec, ok := desired.Object["spec"].(map[string]any)
