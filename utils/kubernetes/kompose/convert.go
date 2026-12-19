@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 
 	"github.com/kubernetes/kompose/client"
 	"github.com/meshery/meshkit/internal/yamlwrite"
@@ -41,9 +42,16 @@ func IsManifestADockerCompose(manifest []byte, schemaURL string) (err error) {
 	return err
 }
 
-// converts a given docker-compose file into kubernetes manifests
-// expects a validated docker-compose file
+// conversionMu serializes Convert calls within this process, protecting the
+// shared Compose working files under ~/.meshery and the Logrus exit handler.
+// It does not protect against concurrent conversions in other processes
+// sharing the same home directory; per-call temp directories would.
+var conversionMu sync.Mutex
+
+// Convert converts a validated Docker Compose file into Kubernetes manifests.
 func Convert(dockerCompose DockerComposeFile) (result string, err error) {
+	conversionMu.Lock()
+	defer conversionMu.Unlock()
 
 	exitFunc := logrus.StandardLogger().ExitFunc
 	// revert back to original exit func for logrus
@@ -80,24 +88,33 @@ func Convert(dockerCompose DockerComposeFile) (result string, err error) {
 	tempFilePath := filepath.Join(mesheryDir, "temp.data")
 	envFilePath := filepath.Join(mesheryDir, ".env")
 
-	// create a empty .env file to avoid fatal error from kompose while reading env file
-	_ = utils.CreateFile([]byte{}, ".env", mesheryDir)
 	resultFilePath := filepath.Join(mesheryDir, "result.yaml")
+
+	// Nothing else is sure to have made ~/.meshery: a service on a fresh host
+	// can convert a Compose file before it writes anything there. The working
+	// files can hold secrets, so a folder made here is for its owner only.
+	if err := os.MkdirAll(mesheryDir, 0700); err != nil {
+		return "", ErrCvrtKompose(err)
+	}
 
 	// create a empty .env file to avoid fatal error from kompose while reading env file
 	if err := utils.CreateFile([]byte(""), ".env", mesheryDir); err != nil {
 		return "", ErrCvrtKompose(err)
 	}
 
-	if err := utils.CreateFile(dockerCompose, "temp.data", mesheryDir); err != nil {
-		return "", ErrCvrtKompose(err)
-	}
-
+	// Registered before the input is written, so a write that fails partway
+	// leaves nothing behind.
 	defer func() {
 		_ = os.Remove(envFilePath)
 		_ = os.Remove(tempFilePath)
 		_ = os.Remove(resultFilePath)
 	}()
+
+	// Not utils.CreateFile, which appends: a process killed during an earlier
+	// conversion leaves its input here, and Kompose would read both.
+	if err := os.WriteFile(tempFilePath, dockerCompose, 0600); err != nil {
+		return "", ErrCvrtKompose(err)
+	}
 
 	formatComposeFile(&dockerCompose)
 	err = versionCheck(dockerCompose)
