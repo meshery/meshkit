@@ -2,6 +2,7 @@ package converter_test
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -115,6 +116,40 @@ func TestHelmConverter_KeepsTemplateLikeTextInEveryDocument(t *testing.T) {
 	for name, text := range want {
 		if got[name] != text {
 			t.Errorf("%s = %q, want %q", name, got[name], text)
+		}
+	}
+}
+
+func TestHelmConverter_SplitsManifestAfterEscapingTemplateText(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+
+	// Both documents fit in one file before escaping. There are enough Helm
+	// expressions to put the written template over the limit if left unsplit.
+	limit := int(loader.MaxDecompressedFileSize)
+	sizeEach := limit/2 - 4096
+	expressions := strings.Repeat("{{ .Release.Name }}", 1024)
+	payload := strings.Repeat("x", sizeEach-len(expressions)) + expressions
+	design := strings.ReplaceAll(largeDesign(2, sizeEach), strings.Repeat("x", sizeEach), strconv.Quote(payload))
+	manifest, err := (&converter.K8sConverter{}).Convert(design)
+	if err != nil {
+		t.Fatalf("failed to export the unescaped manifest: %v", err)
+	}
+	if len(manifest) >= limit {
+		t.Fatalf("the unescaped manifest must be under the limit, got %d bytes (limit %d)", len(manifest), limit)
+	}
+
+	rendered := renderExportedChart(t, design)
+	if len(rendered) != 2 {
+		t.Fatalf("got %d documents, want 2", len(rendered))
+	}
+	got := make(map[string]string, len(rendered))
+	for _, configMap := range rendered {
+		got[configMap.Metadata.Name] = configMap.Data["blob"]
+	}
+	for _, name := range []string{"cm-0", "cm-1"} {
+		if got[name] != payload {
+			t.Errorf("%s rendered with changed data (got %d bytes, want %d)", name, len(got[name]), len(payload))
 		}
 	}
 }

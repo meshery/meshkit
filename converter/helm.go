@@ -110,7 +110,9 @@ func createHelmChartContent(manifestContent, chartName, chartVersion string) (st
 		return "", ErrCreateHelmChart(err, "writing Chart.yaml")
 	}
 
-	files := splitManifest(escapeHelmTemplate(manifestContent), int(loader.MaxDecompressedFileSize))
+	// Escape before splitting so the size limit applies to the files Helm reads.
+	escapedManifest := escapeHelmTemplate(manifestContent)
+	files := splitManifest(escapedManifest, int(loader.MaxDecompressedFileSize))
 	for i, content := range files {
 		name := "manifest.yaml"
 		if len(files) > 1 {
