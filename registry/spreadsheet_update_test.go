@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -33,6 +34,10 @@ func resetSpreadsheetGlobals(t *testing.T, modelBatch, compBatch int) {
 	prevModelBatch := modelBatchSize
 	prevCompBatch := compBatchSize
 	prevLog := Log
+	prevWriteFn := writeCSVFileFn
+	prevTruncateFn := truncateCSVFileFn
+	prevAppendFn := appendSheetFn
+	prevBackoff := appendRetryBackoff
 
 	RegistrantToModelsMap = make(map[string]map[string]bool)
 	RegistrantToModelsToComponentsMap = make(map[string]map[string]map[string]bool)
@@ -45,6 +50,10 @@ func resetSpreadsheetGlobals(t *testing.T, modelBatch, compBatch int) {
 		modelBatchSize = prevModelBatch
 		compBatchSize = prevCompBatch
 		Log = prevLog
+		writeCSVFileFn = prevWriteFn
+		truncateCSVFileFn = prevTruncateFn
+		appendSheetFn = prevAppendFn
+		appendRetryBackoff = prevBackoff
 	})
 }
 
@@ -218,17 +227,25 @@ func TestVerifyandUpdateSpreadsheetLocalCSVs(t *testing.T) {
 	wg.Wait()
 
 	modelRows := readAllCSVRows(t, modelCSVPath)
-	require.Len(t, modelRows, 3)
-	assert.Contains(t, modelRows[0], "kubernetes")
-	assert.Contains(t, modelRows[1], "istio")
-	assert.Contains(t, modelRows[2], "linkerd")
+	require.Len(t, modelRows, 5) // spacer + header + 3 model rows
+	assert.Contains(t, modelRows[1], "registrant")
+	assert.Contains(t, modelRows[1], "model")
+	assert.Contains(t, modelRows[2], "kubernetes")
+	assert.Contains(t, modelRows[3], "istio")
+	assert.Contains(t, modelRows[4], "linkerd")
 
 	compRows := readAllCSVRows(t, compCSVPath)
-	require.Len(t, compRows, 4)
-	assert.Equal(t, "Pod", compRows[0][2])
-	assert.Equal(t, "Service", compRows[1][2])
-	assert.Equal(t, "VirtualService", compRows[2][2])
-	assert.Equal(t, "ServiceProfile", compRows[3][2])
+	require.Len(t, compRows, 6) // spacer + header + 4 component rows
+	assert.Contains(t, compRows[1], "component")
+	assert.Equal(t, "Pod", compRows[2][2])
+	assert.Equal(t, "Service", compRows[3][2])
+	assert.Equal(t, "VirtualService", compRows[4][2])
+	assert.Equal(t, "ServiceProfile", compRows[5][2])
+
+	gotModelPath, gotCompPath, _, err := GetCsv(dir)
+	require.NoError(t, err)
+	assert.Equal(t, modelCSVPath, gotModelPath)
+	assert.Equal(t, compCSVPath, gotCompPath)
 
 	assert.Equal(t, 2, modelBatchSize)
 	assert.Equal(t, 1, compBatchSize)
@@ -328,7 +345,7 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 				return
 			}
 			if strings.Contains(r.URL.Path, ModelsSheetAppendRange) && attempts.Add(1) == 1 {
-				http.Error(w, "temporary outage", http.StatusInternalServerError)
+				http.Error(w, "temporary outage", http.StatusServiceUnavailable)
 				return
 			}
 			if strings.Contains(r.URL.Path, ModelsSheetAppendRange) {
@@ -425,7 +442,7 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 		assert.True(t, RegistrantToModelsToComponentsMap["meshery"]["helm"]["Release"])
 	})
 
-	t.Run("failed local CSV write preserves existing content and keeps entries unpersisted", func(t *testing.T) {
+	t.Run("failed local CSV write rolls back partial write and keeps entries unpersisted", func(t *testing.T) {
 		resetSpreadsheetGlobals(t, 1, 1)
 		Log = nil
 
@@ -438,8 +455,22 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 		require.NoError(t, os.WriteFile(modelCSVPath, []byte(origModelContent), 0o600))
 		require.NoError(t, os.WriteFile(compCSVPath, []byte(origCompContent), 0o600))
 
-		require.NoError(t, os.Chmod(modelCSVPath, 0o444))
-		t.Cleanup(func() { _ = os.Chmod(modelCSVPath, 0o600) })
+		injectedErr := errors.New("injected partial write error")
+		var partialWritten atomic.Bool
+		writeCSVFileFn = func(file *os.File, payload []byte) (int, error) {
+			if file.Name() == modelCSVPath && len(payload) > 0 {
+				half := len(payload) / 2
+				if half == 0 {
+					half = 1
+				}
+				n, err := file.Write(payload[:half])
+				require.NoError(t, err)
+				require.Greater(t, n, 0)
+				partialWritten.Store(true)
+				return n, injectedErr
+			}
+			return file.Write(payload)
+		}
 
 		ch := make(chan SpreadsheetData, 1)
 		ch <- SpreadsheetData{
@@ -450,12 +481,124 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 
 		err := verifyAndUpdateSpreadsheet("", nil, ch, "", modelCSVPath, compCSVPath)
 		require.Error(t, err)
+		assert.ErrorIs(t, err, injectedErr)
+		assert.False(t, isNonRetryableAppendError(err), "clean rollback must remain retryable")
+		assert.True(t, partialWritten.Load(), "test must write partial bytes before failing")
 		assert.False(t, RegistrantToModelsMap["meshery"]["istio"], "failed CSV write must not mark model persisted")
-		assert.True(t, RegistrantToModelsMap["meshery"]["kubernetes"], "existing seeded model must remain marked persisted")
 
 		gotModelBytes, readErr := os.ReadFile(modelCSVPath)
 		require.NoError(t, readErr)
-		assert.Equal(t, origModelContent, string(gotModelBytes), "failed write must leave existing CSV content intact")
+		assert.Equal(t, origModelContent, string(gotModelBytes), "confirmed rollback must restore original CSV content")
+	})
+
+	t.Run("incomplete rollback returns rollback error and stops automatic replay", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 1)
+		appendRetryBackoff = 0
+		Log = nil
+
+		dir := t.TempDir()
+		modelCSVPath := filepath.Join(dir, "Models.csv")
+		compCSVPath := filepath.Join(dir, "Components.csv")
+
+		origModelContent := ",,,,\nregistrant,modelDisplayName,model,sourceURL,publishToRegistry\n"
+		origCompContent := ",,,,\nregistrant,model,component,schema,capabilities\n"
+		require.NoError(t, os.WriteFile(modelCSVPath, []byte(origModelContent), 0o600))
+		require.NoError(t, os.WriteFile(compCSVPath, []byte(origCompContent), 0o600))
+
+		writeErr := errors.New("write failed after partial bytes")
+		rollbackErr := errors.New("truncate denied")
+		var writeAttempts atomic.Int32
+		writeCSVFileFn = func(file *os.File, payload []byte) (int, error) {
+			if file.Name() == modelCSVPath {
+				writeAttempts.Add(1)
+				n, err := file.Write(payload[:1])
+				require.NoError(t, err)
+				return n, writeErr
+			}
+			return file.Write(payload)
+		}
+		truncateCSVFileFn = func(file *os.File, size int64) error {
+			return rollbackErr
+		}
+
+		ch := make(chan SpreadsheetData, 2)
+		ch <- SpreadsheetData{Model: &ModelCSV{Registrant: "meshery", Model: "istio"}}
+		ch <- SpreadsheetData{Model: &ModelCSV{Registrant: "meshery", Model: "linkerd"}}
+		close(ch)
+
+		err := verifyAndUpdateSpreadsheet("", nil, ch, "", modelCSVPath, compCSVPath)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, writeErr)
+		assert.ErrorIs(t, err, rollbackErr)
+		assert.True(t, isNonRetryableAppendError(err), "incomplete rollback must stop automatic replay")
+		assert.Equal(t, int32(1), writeAttempts.Load(), "incomplete rollback must not replay batch")
+	})
+
+	t.Run("uncertain sheets append is not retried and identifies batch", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 1)
+		appendRetryBackoff = 0
+		Log = nil
+
+		var attempts atomic.Int32
+		srv := newTestSheetsService(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, ModelsSheetAppendRange) {
+				attempts.Add(1)
+				// Send truncated JSON body so the client sees an unexpected EOF.
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Length", "100")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"spreadsheetId":`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheet-1"}`))
+		})
+
+		ch := make(chan SpreadsheetData, 2)
+		ch <- SpreadsheetData{Model: &ModelCSV{Registrant: "meshery", Model: "kubernetes"}}
+		ch <- SpreadsheetData{Model: &ModelCSV{Registrant: "meshery", Model: "istio"}}
+		close(ch)
+
+		err := verifyAndUpdateSpreadsheet("", srv, ch, "sheet-1", "", "")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "uncertain append outcome")
+		assert.Contains(t, err.Error(), ModelsSheetAppendRange)
+		assert.Equal(t, int32(1), attempts.Load(), "uncertain INSERT_ROWS append must not be retried automatically")
+	})
+
+	t.Run("bounded batch size limits retries during write failure", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 2, 10)
+		Log = nil
+
+		var batchSizes []int
+		var mu sync.Mutex
+		srv := newTestSheetsService(t, func(w http.ResponseWriter, r *http.Request) {
+			var body sheets.ValueRange
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if strings.Contains(r.URL.Path, ModelsSheetAppendRange) {
+				mu.Lock()
+				batchSizes = append(batchSizes, len(body.Values))
+				mu.Unlock()
+			}
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		})
+
+		ch := make(chan SpreadsheetData, 5)
+		for _, m := range []string{"m1", "m2", "m3", "m4", "m5"} {
+			ch <- SpreadsheetData{Model: &ModelCSV{Registrant: "meshery", Model: m}}
+		}
+		close(ch)
+
+		err := verifyAndUpdateSpreadsheet("", srv, ch, "sheet-1", "", "")
+		require.Error(t, err)
+
+		mu.Lock()
+		defer mu.Unlock()
+		require.Len(t, batchSizes, 2, "must attempt once at threshold and once on close, not per message")
+		assert.Equal(t, []int{2, 2}, batchSizes, "retry batch size must stay capped at modelBatchSize")
 	})
 }
 
@@ -477,10 +620,14 @@ func TestInvokeGenerationFromSheetPropagatesSpreadsheetFailure(t *testing.T) {
 	require.NoError(t, os.WriteFile(modelCSV, []byte(",,,,\nregistrant,modelDisplayName,model,sourceURL,publishToRegistry\ngithub,Fake,fake,https://example.invalid/fake,true\n"), 0o600))
 	require.NoError(t, os.WriteFile(compCSV, []byte(",,,,\nregistrant,model,component,schema,capabilities\ngithub,fake,Widget,{},[]\n"), 0o600))
 
-	// Corrupt Components.csv after parsing so verifyAndUpdateSpreadsheet fails
-	// deterministically across platforms when appending the newly generated component.
+	sentinelErr := errors.New("injected append boundary error")
+	var reachedAppend atomic.Bool
+	appendSheetFn = func(srv *sheets.Service, cred, sheetId, appendRange string, values [][]interface{}, csvPaths ...string) error {
+		reachedAppend.Store(true)
+		return sentinelErr
+	}
+
 	newGenerator = func(string, string, string) (models.PackageManager, error) {
-		require.NoError(t, os.WriteFile(compCSV, []byte(",,,,\n\"unclosed"), 0o600))
 		return fakePackageManager{pkg: fakePackage{kinds: []string{"Widget", "Gadget"}}}, nil
 	}
 
@@ -489,6 +636,8 @@ func TestInvokeGenerationFromSheetPropagatesSpreadsheetFailure(t *testing.T) {
 		&wg, outputDir, 0, 0, "", "fake", modelCSV, compCSV, "", "", 0, nil, DefaultGenerationOptions(),
 	)
 	require.Error(t, err)
+	assert.True(t, reachedAppend.Load(), "generation test must reach append boundary after seeding succeeds")
+	assert.ErrorIs(t, err, sentinelErr)
 }
 
 func TestVerifyandUpdateSpreadsheetDrainsChannelOnSeedError(t *testing.T) {
@@ -496,16 +645,19 @@ func TestVerifyandUpdateSpreadsheetDrainsChannelOnSeedError(t *testing.T) {
 		name         string
 		modelContent string
 		compContent  string
+		checkComp    bool
 	}{
 		{
 			name:         "models CSV seed error",
 			modelContent: ",,,,\n\"unclosed",
 			compContent:  ",,,,\nregistrant,model,component,schema,capabilities\n",
+			checkComp:    true,
 		},
 		{
 			name:         "components CSV seed error",
 			modelContent: ",,,,\nregistrant,modelDisplayName,model,sourceURL,publishToRegistry\n",
 			compContent:  ",,,,\n\"unclosed",
+			checkComp:    false,
 		},
 	}
 
@@ -542,8 +694,90 @@ func TestVerifyandUpdateSpreadsheetDrainsChannelOnSeedError(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("timed out waiting for verifyAndUpdateSpreadsheet to return")
 			}
+
+			if tc.checkComp {
+				got, readErr := os.ReadFile(compCSVPath)
+				require.NoError(t, readErr)
+				assert.Equal(t, tc.compContent, string(got), "seed error in Models.csv must prevent writes to Components.csv")
+			} else {
+				got, readErr := os.ReadFile(modelCSVPath)
+				require.NoError(t, readErr)
+				assert.Equal(t, tc.modelContent, string(got), "seed error in Components.csv must prevent writes to Models.csv")
+			}
 		})
 	}
+}
+
+func TestVerifyandUpdateSpreadsheetHeaderNewlineAndIsolation(t *testing.T) {
+	t.Run("bare CR at EOF prepends LF before append", func(t *testing.T) {
+		dir := t.TempDir()
+		csvPath := filepath.Join(dir, "Models.csv")
+		require.NoError(t, os.WriteFile(csvPath, []byte("a,b\nc,d\r"), 0o600))
+
+		require.NoError(t, appendSheet(nil, "", "", ModelsSheetAppendRange, [][]interface{}{{"e", "f"}}, csvPath))
+
+		rows := readAllCSVRows(t, csvPath)
+		require.Len(t, rows, 3)
+		assert.Equal(t, []string{"a", "b"}, rows[0])
+		assert.Equal(t, []string{"c", "d"}, rows[1])
+		assert.Equal(t, []string{"e", "f"}, rows[2])
+	})
+
+	t.Run("findCSVHeaderRow prefers valid first row and requires identity columns", func(t *testing.T) {
+		records := [][]string{
+			{"registrant", "model", "modelDisplayName", "custom1", "custom2"},
+			{"github", "shape", "docs", "website", "category"},
+		}
+		idx, header := findCSVHeaderRow(records, []string{"registrant", "model", "shape", "docs", "website", "category"})
+		assert.Equal(t, 0, idx)
+		assert.Equal(t, records[0], header)
+
+		withSpacer := [][]string{
+			{"", "", ""},
+			{"registrant", "model", "component"},
+		}
+		idx, header = findCSVHeaderRow(withSpacer, []string{"registrant", "model", "component"})
+		assert.Equal(t, 1, idx)
+		assert.Equal(t, withSpacer[1], header)
+	})
+
+	t.Run("seeding CSV A does not suppress rows in CSV B", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 10, 10)
+		Log = nil
+
+		dirA := t.TempDir()
+		modelA := filepath.Join(dirA, "Models.csv")
+		compA := filepath.Join(dirA, "Components.csv")
+		require.NoError(t, os.WriteFile(modelA, []byte(",,,,\nregistrant,modelDisplayName,model,sourceURL,publishToRegistry\nmeshery,Kubernetes,kubernetes,https://k8s.io,true\n"), 0o600))
+		require.NoError(t, os.WriteFile(compA, []byte(",,,,\nregistrant,model,component,schema,capabilities\nmeshery,kubernetes,Pod,{},[]\n"), 0o600))
+
+		chA := make(chan SpreadsheetData, 1)
+		chA <- SpreadsheetData{
+			Model:      &ModelCSV{Registrant: "meshery", Model: "kubernetes", ModelDisplayName: "Kubernetes"},
+			Components: []component.ComponentDefinition{makeComponentDef("Pod")},
+		}
+		close(chA)
+		require.NoError(t, verifyAndUpdateSpreadsheet("", nil, chA, "", modelA, compA))
+
+		dirB := t.TempDir()
+		modelB := filepath.Join(dirB, "Models.csv")
+		compB := filepath.Join(dirB, "Components.csv")
+		chB := make(chan SpreadsheetData, 1)
+		chB <- SpreadsheetData{
+			Model:      &ModelCSV{Registrant: "meshery", Model: "kubernetes", ModelDisplayName: "Kubernetes"},
+			Components: []component.ComponentDefinition{makeComponentDef("Pod")},
+		}
+		close(chB)
+		require.NoError(t, verifyAndUpdateSpreadsheet("", nil, chB, "", modelB, compB))
+
+		modelRowsB := readAllCSVRows(t, modelB)
+		require.Len(t, modelRowsB, 3) // spacer + header + kubernetes
+		assert.Contains(t, modelRowsB[2], "kubernetes")
+
+		compRowsB := readAllCSVRows(t, compB)
+		require.Len(t, compRowsB, 3) // spacer + header + Pod
+		assert.Equal(t, "Pod", compRowsB[2][2])
+	})
 }
 
 func TestVerifyandUpdateSpreadsheetAlignsAndDeduplicatesExistingCSVs(t *testing.T) {
