@@ -82,7 +82,8 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 
 }
 
-// ExtractTar extracts a .tar, .tar.gz, or .tgz file into a temporary directory and returns the directory.
+// ExtractTar extracts reader into outputDir, treating the tar stream as gzip-compressed
+// when archiveFile ends in .gz or .tgz.
 func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 	gzipped := strings.HasSuffix(archiveFile, ".gz") || strings.HasSuffix(archiveFile, ".tgz")
 	return extractTar(reader, gzipped, outputDir)
@@ -90,8 +91,6 @@ func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
 
 // extractTar is ExtractTar with the gzip decision made by the caller.
 func extractTar(reader io.Reader, gzipped bool, outputDir string) error {
-	// Open the archive file
-	// Determine if the file is compressed (gzip)
 	if gzipped {
 		gzipReader, err := gzip.NewReader(reader)
 		if err != nil {
@@ -263,8 +262,10 @@ func GetFirstTopLevelDir(extractedPath string) (string, error) {
 	return extractedPath, nil
 }
 
-// SanitizeBundle extracts an archive and reports the same FileExt as SanitizeFile.
-// For .tar.gz and .tar.tgz, FileExt is .gz and .tgz, respectively.
+// SanitizeBundle extracts an archive and reports ext in FileExt, normalizing
+// .tar.gz to .gz and .tar.tgz to .tgz. Both .gz and .tgz indicate a gzip-compressed
+// tar stream even when fileName lacks the suffix. For .tar, the filename rules
+// of ExtractTar apply.
 func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (SanitizedFile, error) {
 	switch ext {
 	case ".tar.gz":
