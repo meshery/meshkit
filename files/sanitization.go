@@ -25,6 +25,8 @@ type SanitizedFile struct {
 	ExtractedContentPath string
 }
 
+// ValidIacExtensions uses filepath.Ext keys. For compound archive names,
+// look up the final extension only.
 var ValidIacExtensions = map[string]bool{
 	".yml":  true,
 	".yaml": true,
@@ -255,8 +257,9 @@ func GetFirstTopLevelDir(extractedPath string) (string, error) {
 	return extractedPath, nil
 }
 
+// SanitizeBundle extracts an archive and reports the same FileExt as SanitizeFile.
+// For .tar.gz and .tar.tgz, FileExt is .gz and .tgz, respectively.
 func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (SanitizedFile, error) {
-	// Preserve the exported contract for direct callers passing compound suffixes.
 	switch ext {
 	case ".tar.gz":
 		ext = ".gz"
