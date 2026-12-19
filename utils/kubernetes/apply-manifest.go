@@ -32,6 +32,8 @@ type ApplyOptions struct {
 // If the namespace does not exist, it is created when the credentials allow it.
 // Credentials that cannot create namespaces are still allowed through, and the
 // resource operation reports whether they can act inside the namespace.
+// An update that changes an immutable field returns the API server's error,
+// unless ApplyOptions.IgnoreErrors is set.
 func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) error {
 	manifests := splitManifests(contents)
 
@@ -312,10 +314,15 @@ func createObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 
 	object, err = restHelper.Create(namespace, update, obj)
 	if err != nil {
-		if kubeerror.IsAlreadyExists(err) && update {
+		if update && (kubeerror.IsAlreadyExists(err) || (kubeerror.IsInvalid(err) && jobExists(restHelper, namespace, name, obj))) {
+			if er = keepJobSelector(restHelper, namespace, name, obj); er != nil {
+				return nil, er
+			}
 			object, er = replaceObject(restHelper, namespace, name, obj)
 			if er != nil {
-				if (kubeerror.IsInvalid(er) && strings.Contains(er.Error(), "field is immutable")) || (kubeerror.IsInvalid(er) && strings.Contains(er.Error(), "primary clusterIP can not be unset")) {
+				// A redeployed manifest leaves out the clusterIP the API server
+				// assigned, so this one is not a change the user asked for.
+				if kubeerror.IsInvalid(er) && strings.Contains(er.Error(), "primary clusterIP can not be unset") {
 					return object, nil
 				}
 				return nil, er
@@ -327,6 +334,96 @@ func createObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 	}
 
 	return object, nil
+}
+
+// jobExists reports whether obj is a Job that is already in the cluster. The API
+// server validates a Job's selector before it looks at the name, so a manifest
+// that repeats the live selector without the generated pod labels is refused as
+// invalid on create, not as already existing.
+func jobExists(restHelper *resource.Helper, namespace, name string, obj runtime.Object) bool {
+	if obj.GetObjectKind().GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
+		return false
+	}
+	_, err := restHelper.Get(namespace, name)
+	return err == nil
+}
+
+// keepJobSelector copies the selector and pod labels the API server generated
+// for an existing Job onto the manifest that is about to replace it. Without
+// them, replacing a Job with an unchanged manifest is rejected as a change to
+// immutable fields. A selector or pod label set in the manifest is kept, and
+// only the generated labels it leaves out are copied.
+func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj runtime.Object) error {
+	job, ok := obj.(*unstructured.Unstructured)
+	if !ok || job.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
+		return nil
+	}
+	dropNull(job.Object, "spec", "selector")
+	dropNull(job.Object, "spec", "template", "metadata", "labels")
+	own, _, err := unstructured.NestedMap(job.Object, "spec", "selector")
+	if err != nil {
+		return err
+	}
+	matchLabels, _ := own["matchLabels"].(map[string]interface{})
+	matchExpressions, _ := own["matchExpressions"].([]interface{})
+	hasOwnSelector := len(matchLabels)+len(matchExpressions) > 0
+
+	current, err := restHelper.Get(namespace, name)
+	if err != nil {
+		return err
+	}
+	live, ok := current.(*unstructured.Unstructured)
+	if !ok {
+		return nil
+	}
+	selector, found, err := unstructured.NestedMap(live.Object, "spec", "selector")
+	if err != nil || !found {
+		return err
+	}
+	// With a manual selector the pod labels are the user's own, not generated.
+	if manual, _, _ := unstructured.NestedBool(live.Object, "spec", "manualSelector"); manual {
+		return nil
+	}
+	liveLabels, _, err := unstructured.NestedStringMap(live.Object, "spec", "template", "metadata", "labels")
+	if err != nil {
+		return err
+	}
+	labels, _, err := unstructured.NestedMap(job.Object, "spec", "template", "metadata", "labels")
+	if err != nil {
+		return err
+	}
+	if labels == nil {
+		labels = map[string]interface{}{}
+	}
+	for _, key := range []string{"controller-uid", "job-name", "batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name"} {
+		value, ok := liveLabels[key]
+		if _, set := labels[key]; ok && !set {
+			labels[key] = value
+		}
+	}
+	if err := unstructured.SetNestedMap(job.Object, labels, "spec", "template", "metadata", "labels"); err != nil {
+		return err
+	}
+	if hasOwnSelector {
+		return nil
+	}
+	return unstructured.SetNestedMap(job.Object, selector, "spec", "selector")
+}
+
+// dropNull removes the first null key along path, so it reads as left out.
+func dropNull(object map[string]interface{}, path ...string) {
+	for _, key := range path {
+		value, found := object[key]
+		if found && value == nil {
+			delete(object, key)
+			return
+		}
+		next, ok := value.(map[string]interface{})
+		if !ok {
+			return
+		}
+		object = next
+	}
 }
 
 func deleteObject(restHelper *resource.Helper, namespace string, obj runtime.Object) (runtime.Object, error) {
