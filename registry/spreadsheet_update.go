@@ -567,7 +567,6 @@ func appendSheet(srv *sheets.Service, cred, sheetId, appendRange string, values 
 		origExisted := statErr == nil
 		var prefix []byte
 		if origExisted {
-			_ = os.SameFile(origInfo, origInfo)
 			origSize := origInfo.Size()
 			if origSize > 0 {
 				if needsNewline, err := fileMissingTrailingNewline(csvPath, origSize); err != nil {
