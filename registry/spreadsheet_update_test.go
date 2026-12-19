@@ -40,6 +40,7 @@ func resetSpreadsheetGlobals(t *testing.T, modelBatch, compBatch int) {
 	prevAppendFn := appendSheetFn
 	prevBackoff := appendRetryBackoff
 	prevNowFn := nowFn
+	prevNewRetryTimerFn := newRetryTimerFn
 
 	RegistrantToModelsMap = make(map[string]map[string]bool)
 	RegistrantToModelsToComponentsMap = make(map[string]map[string]map[string]bool)
@@ -58,6 +59,7 @@ func resetSpreadsheetGlobals(t *testing.T, modelBatch, compBatch int) {
 		appendSheetFn = prevAppendFn
 		appendRetryBackoff = prevBackoff
 		nowFn = prevNowFn
+		newRetryTimerFn = prevNewRetryTimerFn
 	})
 }
 
@@ -680,6 +682,9 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 		Log = nil
 		fixedNow := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		nowFn = func() time.Time { return fixedNow }
+		newRetryTimerFn = func(time.Duration) (<-chan time.Time, func()) {
+			return nil, func() {}
+		}
 
 		var batchSizes []int
 		var mu sync.Mutex
@@ -806,6 +811,22 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 
 		ch := make(chan SpreadsheetData)
 		done := make(chan error, 1)
+		var closeOnce sync.Once
+		closeCh := func() {
+			closeOnce.Do(func() { close(ch) })
+		}
+		var joined atomic.Bool
+		t.Cleanup(func() {
+			closeCh()
+			if joined.Load() {
+				return
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Errorf("timed out waiting for updater goroutine cleanup")
+			}
+		})
 		go func() {
 			done <- verifyAndUpdateSpreadsheet("", srv, ch, "sheet-1", "", "")
 		}()
@@ -816,9 +837,148 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for backoff retry timer to fire without new message")
 		}
-		close(ch)
-		require.NoError(t, <-done)
+		closeCh()
+		select {
+		case err := <-done:
+			joined.Store(true)
+			require.NoError(t, err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for verifyAndUpdateSpreadsheet to return")
+		}
 		assert.Equal(t, int32(2), attempts.Load())
+	})
+
+	t.Run("permanent HTTP 400 rejection stops retrying immediately", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 10)
+		Log = nil
+
+		var attempts atomic.Int32
+		srv := newTestSheetsService(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, ModelsSheetAppendRange) {
+				attempts.Add(1)
+			}
+			http.Error(w, "bad request", http.StatusBadRequest)
+		})
+
+		ch := make(chan SpreadsheetData, 2)
+		ch <- SpreadsheetData{Model: &ModelCSV{Registrant: "meshery", Model: "kubernetes"}}
+		ch <- SpreadsheetData{Model: &ModelCSV{Registrant: "meshery", Model: "istio"}}
+		close(ch)
+
+		err := verifyAndUpdateSpreadsheet("", srv, ch, "sheet-1", "", "")
+		require.Error(t, err)
+		assert.True(t, isNonRetryableAppendError(err))
+		assert.Equal(t, int32(1), attempts.Load(), "permanent 400 rejection must not retry")
+	})
+
+	t.Run("duplicate identity columns are rejected during seeding and append", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 1)
+		Log = nil
+
+		dir := t.TempDir()
+		modelCSVPath := filepath.Join(dir, "Models.csv")
+		compCSVPath := filepath.Join(dir, "Components.csv")
+		origModel := "registrant,model,model\nmeshery,kubernetes,duplicate\n"
+		origComp := "registrant,model,component\n"
+		require.NoError(t, os.WriteFile(modelCSVPath, []byte(origModel), 0o600))
+		require.NoError(t, os.WriteFile(compCSVPath, []byte(origComp), 0o600))
+
+		ch := make(chan SpreadsheetData, 1)
+		ch <- SpreadsheetData{Model: &ModelCSV{Registrant: "meshery", Model: "istio"}}
+		close(ch)
+
+		err := verifyAndUpdateSpreadsheet("", nil, ch, "", modelCSVPath, compCSVPath)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "duplicate identity column")
+
+		gotModel, readErr := os.ReadFile(modelCSVPath)
+		require.NoError(t, readErr)
+		assert.Equal(t, origModel, string(gotModel))
+	})
+
+	t.Run("locked identity recheck skips rows committed by another writer", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 10)
+		Log = nil
+
+		dir := t.TempDir()
+		modelCSVPath := filepath.Join(dir, "Models.csv")
+		compCSVPath := filepath.Join(dir, "Components.csv")
+		require.NoError(t, os.WriteFile(modelCSVPath, []byte("registrant,model\nmeshery,kubernetes\n"), 0o600))
+		require.NoError(t, os.WriteFile(compCSVPath, []byte("registrant,model,component\n"), 0o600))
+
+		// Simulate another writer committing istio after seeding before locked append runs.
+		require.NoError(t, os.WriteFile(modelCSVPath, []byte("registrant,model\nmeshery,kubernetes\nmeshery,istio\n"), 0o600))
+
+		sourceCols, rows, err := marshalStructToCSValuesWithHeader([]*ModelCSV{{Registrant: "meshery", Model: "istio"}})
+		require.NoError(t, err)
+		require.NoError(t, appendLocalCSVLocked(modelCSVPath, sourceCols, rows, modelRequiredCols, nil))
+
+		gotRows := readAllCSVRows(t, modelCSVPath)
+		require.Len(t, gotRows, 3, "already-committed row must not be appended twice")
+	})
+
+	t.Run("successful retry immediately flushes remaining full batches", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 2, 10)
+		appendRetryBackoff = 25 * time.Millisecond
+		Log = nil
+
+		var attempts atomic.Int32
+		flushedAll := make(chan struct{}, 1)
+		srv := newTestSheetsService(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, ModelsSheetAppendRange) {
+				n := attempts.Add(1)
+				if n == 1 {
+					http.Error(w, "temporary", http.StatusServiceUnavailable)
+					return
+				}
+				if n == 3 {
+					select {
+					case flushedAll <- struct{}{}:
+					default:
+					}
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheet-1"}`))
+		})
+
+		ch := make(chan SpreadsheetData, 4)
+		done := make(chan error, 1)
+		var closeOnce sync.Once
+		closeCh := func() { closeOnce.Do(func() { close(ch) }) }
+		var joined atomic.Bool
+		t.Cleanup(func() {
+			closeCh()
+			if joined.Load() {
+				return
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Errorf("timed out waiting for updater goroutine cleanup")
+			}
+		})
+		go func() {
+			done <- verifyAndUpdateSpreadsheet("", srv, ch, "sheet-1", "", "")
+		}()
+
+		for _, m := range []string{"m1", "m2", "m3", "m4"} {
+			ch <- SpreadsheetData{Model: &ModelCSV{Registrant: "meshery", Model: m}}
+		}
+		select {
+		case <-flushedAll:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected remaining full batch to flush immediately after retry succeeded")
+		}
+		closeCh()
+		select {
+		case err := <-done:
+			joined.Store(true)
+			require.NoError(t, err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for verifyAndUpdateSpreadsheet to return")
+		}
+		assert.Equal(t, int32(3), attempts.Load())
 	})
 }
 
@@ -833,7 +993,11 @@ func TestInvokeGenerationFromSheetPropagatesSpreadsheetFailure(t *testing.T) {
 
 	inputDir, err := os.MkdirTemp("", "sheet-err-input-*")
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(inputDir) })
+	t.Cleanup(func() {
+		if rmErr := os.RemoveAll(inputDir); rmErr != nil {
+			t.Logf("cleanup failed for %s (unclosed csv.NewCSVParser handle until #1250 merges): %v", inputDir, rmErr)
+		}
+	})
 	outputDir := t.TempDir()
 	modelCSV := filepath.Join(inputDir, "Models.csv")
 	compCSV := filepath.Join(inputDir, "Components.csv")
@@ -894,6 +1058,20 @@ func TestVerifyandUpdateSpreadsheetDrainsChannelOnSeedError(t *testing.T) {
 
 			ch := make(chan SpreadsheetData)
 			errCh := make(chan error, 1)
+			var closeOnce sync.Once
+			closeCh := func() { closeOnce.Do(func() { close(ch) }) }
+			var joined atomic.Bool
+			t.Cleanup(func() {
+				closeCh()
+				if joined.Load() {
+					return
+				}
+				select {
+				case <-errCh:
+				case <-time.After(2 * time.Second):
+					t.Errorf("timed out waiting for updater goroutine cleanup")
+				}
+			})
 			go func() {
 				errCh <- verifyAndUpdateSpreadsheet("", nil, ch, "", modelCSVPath, compCSVPath)
 			}()
@@ -906,10 +1084,11 @@ func TestVerifyandUpdateSpreadsheetDrainsChannelOnSeedError(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("timed out sending to unbuffered spreadsheetUpdateChan on seed error")
 			}
-			close(ch)
+			closeCh()
 
 			select {
 			case err := <-errCh:
+				joined.Store(true)
 				require.Error(t, err)
 			case <-time.After(2 * time.Second):
 				t.Fatal("timed out waiting for verifyAndUpdateSpreadsheet to return")
@@ -1007,7 +1186,11 @@ func TestVerifyandUpdateSpreadsheetAlignsAndDeduplicatesExistingCSVs(t *testing.
 
 		dir, err := os.MkdirTemp("", "sheet-align-5col-*")
 		require.NoError(t, err)
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		t.Cleanup(func() {
+			if rmErr := os.RemoveAll(dir); rmErr != nil {
+				t.Logf("cleanup failed for %s (unclosed csv.NewCSVParser handle until #1250 merges): %v", dir, rmErr)
+			}
+		})
 		modelCSVPath := filepath.Join(dir, "Models.csv")
 		compCSVPath := filepath.Join(dir, "Components.csv")
 
@@ -1067,7 +1250,11 @@ func TestVerifyandUpdateSpreadsheetAlignsAndDeduplicatesExistingCSVs(t *testing.
 
 		dir, err := os.MkdirTemp("", "sheet-align-reorder-*")
 		require.NoError(t, err)
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		t.Cleanup(func() {
+			if rmErr := os.RemoveAll(dir); rmErr != nil {
+				t.Logf("cleanup failed for %s (unclosed csv.NewCSVParser handle until #1250 merges): %v", dir, rmErr)
+			}
+		})
 		modelCSVPath := filepath.Join(dir, "Models.csv")
 		compCSVPath := filepath.Join(dir, "Components.csv")
 
