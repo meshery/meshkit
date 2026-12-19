@@ -84,9 +84,15 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 
 // ExtractTar extracts a .tar, .tar.gz, or .tgz file into a temporary directory and returns the directory.
 func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
+	gzipped := strings.HasSuffix(archiveFile, ".gz") || strings.HasSuffix(archiveFile, ".tgz")
+	return extractTar(reader, gzipped, outputDir)
+}
+
+// extractTar is ExtractTar with the gzip decision made by the caller.
+func extractTar(reader io.Reader, gzipped bool, outputDir string) error {
 	// Open the archive file
 	// Determine if the file is compressed (gzip)
-	if strings.HasSuffix(archiveFile, ".gz") || strings.HasSuffix(archiveFile, ".tgz") {
+	if gzipped {
 		gzipReader, err := gzip.NewReader(reader)
 		if err != nil {
 			return err
@@ -276,7 +282,8 @@ func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (S
 	switch ext {
 
 	case ".tar", ".tgz", ".gz":
-		err = ExtractTar(bytes.NewReader(data), fileName, outputDir)
+		gzipped := ext == ".tgz" || ext == ".gz" || strings.HasSuffix(fileName, ".gz") || strings.HasSuffix(fileName, ".tgz")
+		err = extractTar(bytes.NewReader(data), gzipped, outputDir)
 	case ".zip":
 		err = ExtractZipFromBytes(data, outputDir)
 	default:
