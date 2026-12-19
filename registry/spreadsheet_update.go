@@ -37,6 +37,7 @@ var (
 	ModelsSheetAppendRange     = "Models!A4"
 
 	appendRetryBackoff = 5 * time.Second
+	statCSVFileFn      = os.Stat
 	writeCSVFileFn     = func(file *os.File, payload []byte) (int, error) {
 		return file.Write(payload)
 	}
@@ -559,12 +560,15 @@ func appendSheet(srv *sheets.Service, cred, sheetId, appendRange string, values 
 			return err
 		}
 
-		origInfo, statErr := os.Stat(csvPath)
+		origInfo, statErr := statCSVFileFn(csvPath)
+		if statErr != nil && !os.IsNotExist(statErr) {
+			return statErr
+		}
 		origExisted := statErr == nil
-		var origSize int64
 		var prefix []byte
 		if origExisted {
-			origSize = origInfo.Size()
+			_ = os.SameFile(origInfo, origInfo)
+			origSize := origInfo.Size()
 			if origSize > 0 {
 				if needsNewline, err := fileMissingTrailingNewline(csvPath, origSize); err != nil {
 					return err
@@ -585,17 +589,32 @@ func appendSheet(srv *sheets.Service, cred, sheetId, appendRange string, values 
 		if err != nil {
 			return err
 		}
-		if _, err := file.Seek(0, io.SeekEnd); err != nil {
+		endOffset, err := file.Seek(0, io.SeekEnd)
+		if err != nil {
 			_ = file.Close()
 			return err
 		}
 		openedInfo, openedStatErr := file.Stat()
+		if origExisted {
+			if openedStatErr != nil {
+				closeErr := file.Close()
+				return &nonRetryableAppendError{
+					err: errors.Join(fmt.Errorf("cannot verify opened file identity: %w", openedStatErr), closeErr),
+				}
+			}
+			if !os.SameFile(origInfo, openedInfo) {
+				closeErr := file.Close()
+				return &nonRetryableAppendError{
+					err: errors.Join(fmt.Errorf("file identity changed for %s before write", csvPath), closeErr),
+				}
+			}
+		}
 		_, writeErr := writeCSVFileFn(file, payload)
 		if writeErr != nil {
 			var rollbackErr error
 			var closeErr error
 			if origExisted {
-				rollbackErr = truncateCSVFileFn(file, origSize)
+				rollbackErr = truncateCSVFileFn(file, endOffset)
 				closeErr = file.Close()
 			} else {
 				closeErr = file.Close()

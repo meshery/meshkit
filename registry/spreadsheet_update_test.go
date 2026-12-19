@@ -34,6 +34,7 @@ func resetSpreadsheetGlobals(t *testing.T, modelBatch, compBatch int) {
 	prevModelBatch := modelBatchSize
 	prevCompBatch := compBatchSize
 	prevLog := Log
+	prevStatFn := statCSVFileFn
 	prevWriteFn := writeCSVFileFn
 	prevTruncateFn := truncateCSVFileFn
 	prevAppendFn := appendSheetFn
@@ -50,6 +51,7 @@ func resetSpreadsheetGlobals(t *testing.T, modelBatch, compBatch int) {
 		modelBatchSize = prevModelBatch
 		compBatchSize = prevCompBatch
 		Log = prevLog
+		statCSVFileFn = prevStatFn
 		writeCSVFileFn = prevWriteFn
 		truncateCSVFileFn = prevTruncateFn
 		appendSheetFn = prevAppendFn
@@ -532,6 +534,111 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 		assert.ErrorIs(t, err, rollbackErr)
 		assert.True(t, isNonRetryableAppendError(err), "incomplete rollback must stop automatic replay")
 		assert.Equal(t, int32(1), writeAttempts.Load(), "incomplete rollback must not replay batch")
+	})
+
+	t.Run("non-NotExist stat error aborts before opening or removing existing CSV", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 1)
+		Log = nil
+
+		csvPath := filepath.Join(t.TempDir(), "Models.csv")
+		origContent := "registrant,model\nmeshery,kubernetes\n"
+		require.NoError(t, os.WriteFile(csvPath, []byte(origContent), 0o600))
+
+		statErr := errors.New("permission denied")
+		var writeCalled atomic.Bool
+		statCSVFileFn = func(name string) (os.FileInfo, error) {
+			if name == csvPath {
+				return nil, statErr
+			}
+			return os.Stat(name)
+		}
+		writeCSVFileFn = func(file *os.File, payload []byte) (int, error) {
+			writeCalled.Store(true)
+			return file.Write(payload)
+		}
+
+		err := appendSheet(nil, "", "", ModelsSheetAppendRange, [][]interface{}{{"meshery", "istio"}}, csvPath)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, statErr)
+		assert.False(t, writeCalled.Load())
+
+		got, readErr := os.ReadFile(csvPath)
+		require.NoError(t, readErr)
+		assert.Equal(t, origContent, string(got))
+	})
+
+	t.Run("rollback truncates to seek end offset when file grows after pre-open stat", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 1)
+		Log = nil
+
+		csvPath := filepath.Join(t.TempDir(), "Models.csv")
+		initial := "registrant,model\nmeshery,kubernetes\n"
+		grown := "meshery,cilium\n"
+		require.NoError(t, os.WriteFile(csvPath, []byte(initial), 0o600))
+
+		statCSVFileFn = func(name string) (os.FileInfo, error) {
+			info, err := os.Stat(name)
+			if name == csvPath && err == nil {
+				f, openErr := os.OpenFile(csvPath, os.O_APPEND|os.O_WRONLY, 0o600)
+				require.NoError(t, openErr)
+				_, writeErr := f.WriteString(grown)
+				require.NoError(t, writeErr)
+				require.NoError(t, f.Close())
+			}
+			return info, err
+		}
+
+		injectedErr := errors.New("partial write after growth")
+		writeCSVFileFn = func(file *os.File, payload []byte) (int, error) {
+			n, err := file.Write(payload[:1])
+			require.NoError(t, err)
+			return n, injectedErr
+		}
+
+		err := appendSheet(nil, "", "", ModelsSheetAppendRange, [][]interface{}{{"meshery", "istio"}}, csvPath)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, injectedErr)
+		assert.False(t, isNonRetryableAppendError(err))
+
+		got, readErr := os.ReadFile(csvPath)
+		require.NoError(t, readErr)
+		assert.Equal(t, initial+grown, string(got))
+	})
+
+	t.Run("replaced file between stat and open returns non-retryable error without writing", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 1)
+		Log = nil
+
+		dir := t.TempDir()
+		csvPath := filepath.Join(dir, "Models.csv")
+		replacementPath := filepath.Join(dir, "Models.replacement.csv")
+		initial := "registrant,model\nmeshery,kubernetes\n"
+		replacement := "registrant,model\nmeshery,replaced-model\n"
+		require.NoError(t, os.WriteFile(csvPath, []byte(initial), 0o600))
+		require.NoError(t, os.WriteFile(replacementPath, []byte(replacement), 0o600))
+
+		var writeCalled atomic.Bool
+		statCSVFileFn = func(name string) (os.FileInfo, error) {
+			info, err := os.Stat(name)
+			if name == csvPath && err == nil {
+				_ = os.SameFile(info, info)
+				require.NoError(t, os.Rename(replacementPath, csvPath))
+			}
+			return info, err
+		}
+		writeCSVFileFn = func(file *os.File, payload []byte) (int, error) {
+			writeCalled.Store(true)
+			return file.Write(payload)
+		}
+
+		err := appendSheet(nil, "", "", ModelsSheetAppendRange, [][]interface{}{{"meshery", "istio"}}, csvPath)
+		require.Error(t, err)
+		assert.True(t, isNonRetryableAppendError(err))
+		assert.False(t, writeCalled.Load())
+
+		got, readErr := os.ReadFile(csvPath)
+		require.NoError(t, readErr)
+		assert.Equal(t, replacement, string(got))
 	})
 
 	t.Run("uncertain sheets append is not retried and identifies batch", func(t *testing.T) {
