@@ -140,7 +140,9 @@ func ExtractTarGz(path, downloadfilePath string) error {
 			// `git archive` writes a pax global header as its first entry, and an
 			// extended header before a long name. Neither carries a file, so there
 			// is nothing to extract; rejecting them made every GitHub source
-			// download unpack fail (meshery/meshkit#1289).
+			// download unpack fail (meshery/meshkit#1289). archive/tar's Reader
+			// consumes TypeXHeader itself before Next returns, but the case stays
+			// for custom readers and the pax global header is surfaced here.
 			continue
 		case tar.TypeDir:
 			if err = os.MkdirAll(filepath.Join(path, header.Name), 0755); err != nil {

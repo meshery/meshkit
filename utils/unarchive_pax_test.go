@@ -54,10 +54,10 @@ func TestExtractTarGzSkipsPaxGlobalHeader(t *testing.T) {
 	}
 }
 
-// TestExtractTarGzKeepsALongName covers the extended-header case. A name too
-// long for the ustar header makes the writer put a pax extended header ('x')
-// before the file. Go's tar.Reader consumes that header itself, so the switch
-// sees the file, and the long path must come out whole.
+// TestExtractTarGzKeepsALongName covers the extended-header case. FormatPAX
+// makes the writer put a pax extended header ('x') before the file even when
+// the path would fit ustar. Go's tar.Reader consumes that header itself, so
+// the switch sees the file, and the long path must come out whole.
 func TestExtractTarGzKeepsALongName(t *testing.T) {
 	long := "chart/" + strings.Repeat("a", 120) + "/values.yaml"
 
@@ -65,7 +65,7 @@ func TestExtractTarGzKeepsALongName(t *testing.T) {
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	body := []byte("replicaCount: 1\n")
-	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: long, Mode: 0o644, Size: int64(len(body))}); err != nil {
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Format: tar.FormatPAX, Name: long, Mode: 0o644, Size: int64(len(body))}); err != nil {
 		t.Fatalf("write long-name header: %v", err)
 	}
 	if _, err := tw.Write(body); err != nil {
