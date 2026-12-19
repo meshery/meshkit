@@ -220,6 +220,11 @@ func actionToPerform(prev int, curr int, next int, input []rune) int {
 	if currisBig && previsBig && nextisSmall {
 		return addtrailingspace
 	}
+	// A capitalized word that follows a digit starts a new word, like
+	// EC2NodeClass => EC2 Node Class
+	if currisBig && unicode.IsDigit(input[prev]) && nextisSmall {
+		return addtrailingspace
+	}
 
 	return dontaddspace
 }
