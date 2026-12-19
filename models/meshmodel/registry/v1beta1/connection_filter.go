@@ -77,9 +77,9 @@ func (cf *ConnectionFilter) Get(db *database.Handler) ([]entity.Entity, int64, i
 		finder = finder.Where("connection_definition_dbs.kind = ?", cf.Kind)
 	}
 	if cf.Type != "" {
-		// The Go field is ConnectionType to avoid colliding with the registry
-		// Entity interface's Type(); the DB column is `connection_type`.
-		finder = finder.Where("connection_definition_dbs.connection_type = ?", cf.Type)
+		// meshery/schemas v1.3.135 renamed this column from connection_type to
+		// type, so GORM resolves it from the struct tag.
+		finder = finder.Where(&connectionv1beta3.ConnectionDefinition{ConnectionType: cf.Type})
 	}
 	if cf.Status != "" {
 		finder = finder.Where("connection_definition_dbs.status = ?", cf.Status)
