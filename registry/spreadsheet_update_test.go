@@ -39,6 +39,7 @@ func resetSpreadsheetGlobals(t *testing.T, modelBatch, compBatch int) {
 	prevTruncateFn := truncateCSVFileFn
 	prevAppendFn := appendSheetFn
 	prevBackoff := appendRetryBackoff
+	prevNowFn := nowFn
 
 	RegistrantToModelsMap = make(map[string]map[string]bool)
 	RegistrantToModelsToComponentsMap = make(map[string]map[string]map[string]bool)
@@ -56,6 +57,7 @@ func resetSpreadsheetGlobals(t *testing.T, modelBatch, compBatch int) {
 		truncateCSVFileFn = prevTruncateFn
 		appendSheetFn = prevAppendFn
 		appendRetryBackoff = prevBackoff
+		nowFn = prevNowFn
 	})
 }
 
@@ -676,6 +678,8 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 	t.Run("bounded batch size limits retries during write failure", func(t *testing.T) {
 		resetSpreadsheetGlobals(t, 2, 10)
 		Log = nil
+		fixedNow := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		nowFn = func() time.Time { return fixedNow }
 
 		var batchSizes []int
 		var mu sync.Mutex
@@ -704,8 +708,117 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 
 		mu.Lock()
 		defer mu.Unlock()
-		require.Len(t, batchSizes, 2, "must attempt once at threshold and once on close, not per message")
-		assert.Equal(t, []int{2, 2}, batchSizes, "retry batch size must stay capped at modelBatchSize")
+		assert.Equal(t, 2, len(batchSizes), "must attempt once at threshold and once on close, not per message")
+		for i, size := range batchSizes {
+			assert.Equal(t, modelBatchSize, size, "attempt %d batch size must stay capped at modelBatchSize", i+1)
+		}
+	})
+
+	t.Run("nonempty CSV missing required columns is rejected without appending", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 1)
+		Log = nil
+
+		dir := t.TempDir()
+		modelCSVPath := filepath.Join(dir, "Models.csv")
+		compCSVPath := filepath.Join(dir, "Components.csv")
+		origModel := "foo,bar\n1,2\n"
+		origComp := "registrant,model\nmeshery,kubernetes\n"
+		require.NoError(t, os.WriteFile(modelCSVPath, []byte(origModel), 0o600))
+		require.NoError(t, os.WriteFile(compCSVPath, []byte(origComp), 0o600))
+
+		ch := make(chan SpreadsheetData, 1)
+		ch <- SpreadsheetData{
+			Model:      &ModelCSV{Registrant: "meshery", Model: "istio"},
+			Components: []component.ComponentDefinition{makeComponentDef("VirtualService")},
+		}
+		close(ch)
+
+		err := verifyAndUpdateSpreadsheet("", nil, ch, "", modelCSVPath, compCSVPath)
+		require.Error(t, err)
+
+		gotModel, readErr := os.ReadFile(modelCSVPath)
+		require.NoError(t, readErr)
+		assert.Equal(t, origModel, string(gotModel))
+
+		gotComp, readErr := os.ReadFile(compCSVPath)
+		require.NoError(t, readErr)
+		assert.Equal(t, origComp, string(gotComp))
+	})
+
+	t.Run("halted model destination stops admitting while components continue flushing", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 1)
+		Log = nil
+
+		var modelAttempts, compAttempts atomic.Int32
+		srv := newTestSheetsService(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, ModelsSheetAppendRange) {
+				modelAttempts.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Length", "100")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"spreadsheetId":`))
+				return
+			}
+			compAttempts.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheet-1"}`))
+		})
+
+		ch := make(chan SpreadsheetData, 2)
+		ch <- SpreadsheetData{
+			Model:      &ModelCSV{Registrant: "meshery", Model: "kubernetes"},
+			Components: []component.ComponentDefinition{makeComponentDef("Pod")},
+		}
+		ch <- SpreadsheetData{
+			Model:      &ModelCSV{Registrant: "meshery", Model: "istio"},
+			Components: []component.ComponentDefinition{makeComponentDef("VirtualService")},
+		}
+		close(ch)
+
+		err := verifyAndUpdateSpreadsheet("", srv, ch, "sheet-1", "", "")
+		require.Error(t, err)
+		assert.Equal(t, int32(1), modelAttempts.Load(), "halted model destination must not retry")
+		assert.Equal(t, int32(2), compAttempts.Load(), "non-halted component destination must keep flushing")
+		assert.True(t, RegistrantToModelsToComponentsMap["meshery"]["istio"]["VirtualService"])
+	})
+
+	t.Run("retry timer fires on backoff expiration without new messages", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 10)
+		appendRetryBackoff = 30 * time.Millisecond
+		Log = nil
+
+		var attempts atomic.Int32
+		retried := make(chan struct{}, 1)
+		srv := newTestSheetsService(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, ModelsSheetAppendRange) {
+				if attempts.Add(1) == 1 {
+					http.Error(w, "temporary", http.StatusServiceUnavailable)
+					return
+				}
+				select {
+				case retried <- struct{}{}:
+				default:
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheet-1"}`))
+		})
+
+		ch := make(chan SpreadsheetData)
+		done := make(chan error, 1)
+		go func() {
+			done <- verifyAndUpdateSpreadsheet("", srv, ch, "sheet-1", "", "")
+		}()
+
+		ch <- SpreadsheetData{Model: &ModelCSV{Registrant: "meshery", Model: "kubernetes"}}
+		select {
+		case <-retried:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for backoff retry timer to fire without new message")
+		}
+		close(ch)
+		require.NoError(t, <-done)
+		assert.Equal(t, int32(2), attempts.Load())
 	})
 }
 

@@ -865,11 +865,22 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 	var spreadsheetErr error
 	ProcessModelToModelsMap(modelCSVHelper.Models)
 	ProcessModelToComponentsMap(componentCSVHelper.Components)
+	preloadedState := newPersistedIdentityState()
+	for _, m := range modelCSVHelper.Models {
+		markModelInMap(preloadedState.models, m.Registrant, m.Model)
+	}
+	for registrant, models := range componentCSVHelper.Components {
+		for model, comps := range models {
+			for _, comp := range comps {
+				markCompInMap(preloadedState.comps, registrant, model, comp.Component)
+			}
+		}
+	}
 	wgForSpreadsheetUpdate.Add(1)
 
 	go func() {
 		defer wgForSpreadsheetUpdate.Done()
-		spreadsheetErr = verifyAndUpdateSpreadsheet(spreadsheeetCred, srv, spreadsheeetChan, spreadsheeetID, modelCSVFilePath, componentCSVFilePath)
+		spreadsheetErr = verifyAndUpdateSpreadsheetWithState(spreadsheeetCred, srv, spreadsheeetChan, spreadsheeetID, modelCSVFilePath, componentCSVFilePath, preloadedState)
 	}()
 
 	// Pre-count models to be processed for progress tracking

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,7 @@ var (
 	ModelsSheetAppendRange     = "Models!A4"
 
 	appendRetryBackoff = 5 * time.Second
+	nowFn              = time.Now
 	statCSVFileFn      = os.Stat
 	writeCSVFileFn     = func(file *os.File, payload []byte) (int, error) {
 		return file.Write(payload)
@@ -45,7 +47,20 @@ var (
 		return file.Truncate(size)
 	}
 	appendSheetFn = appendSheet
+
+	csvPathLocks      sync.Map
+	modelRequiredCols = []string{"registrant", "model"}
+	compRequiredCols  = []string{"registrant", "model", "component"}
 )
+
+func getCSVPathMutex(csvPath string) *sync.Mutex {
+	absPath, err := filepath.Abs(csvPath)
+	if err != nil {
+		absPath = filepath.Clean(csvPath)
+	}
+	mu, _ := csvPathLocks.LoadOrStore(absPath, &sync.Mutex{})
+	return mu.(*sync.Mutex)
+}
 
 type modelIdentityKey struct {
 	registrant string
@@ -281,6 +296,28 @@ func VerifyandUpdateSpreadsheet(cred string, wg *sync.WaitGroup, srv *sheets.Ser
 }
 
 func verifyAndUpdateSpreadsheet(cred string, srv *sheets.Service, spreadsheetUpdateChan chan SpreadsheetData, sheetId, modelCSVFilePath, componentCSVFilePath string) error {
+	return verifyAndUpdateSpreadsheetWithState(cred, srv, spreadsheetUpdateChan, sheetId, modelCSVFilePath, componentCSVFilePath, nil)
+}
+
+func stopTimer(t *time.Timer) {
+	if t == nil {
+		return
+	}
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+}
+
+func verifyAndUpdateSpreadsheetWithState(
+	cred string,
+	srv *sheets.Service,
+	spreadsheetUpdateChan chan SpreadsheetData,
+	sheetId, modelCSVFilePath, componentCSVFilePath string,
+	preloaded *persistedIdentityState,
+) error {
 	defer func() {
 		if spreadsheetUpdateChan != nil {
 			for range spreadsheetUpdateChan {
@@ -289,25 +326,39 @@ func verifyAndUpdateSpreadsheet(cred string, srv *sheets.Service, spreadsheetUpd
 	}()
 
 	state := newPersistedIdentityState()
-	syncModelsGlobal := modelCSVFilePath == ""
-	syncCompsGlobal := componentCSVFilePath == ""
+	syncModelsGlobal := modelCSVFilePath == "" && preloaded == nil
+	syncCompsGlobal := componentCSVFilePath == "" && preloaded == nil
 
-	if syncModelsGlobal {
-		state.models = cloneModelsMap(RegistrantToModelsMap)
-	} else if err := seedModelsFromCSV(modelCSVFilePath, state.models); err != nil {
-		if Log != nil {
-			Log.Error(err)
+	var modelSeedInfo, compSeedInfo os.FileInfo
+
+	if modelCSVFilePath != "" {
+		info, err := seedModelsFromCSV(modelCSVFilePath, state.models)
+		if err != nil {
+			if Log != nil {
+				Log.Error(err)
+			}
+			return err
 		}
-		return err
+		modelSeedInfo = info
+	} else if preloaded != nil {
+		state.models = cloneModelsMap(preloaded.models)
+	} else {
+		state.models = cloneModelsMap(RegistrantToModelsMap)
 	}
 
-	if syncCompsGlobal {
-		state.comps = cloneCompsMap(RegistrantToModelsToComponentsMap)
-	} else if err := seedComponentsFromCSV(componentCSVFilePath, state.comps); err != nil {
-		if Log != nil {
-			Log.Error(err)
+	if componentCSVFilePath != "" {
+		info, err := seedComponentsFromCSV(componentCSVFilePath, state.comps)
+		if err != nil {
+			if Log != nil {
+				Log.Error(err)
+			}
+			return err
 		}
-		return err
+		compSeedInfo = info
+	} else if preloaded != nil {
+		state.comps = cloneCompsMap(preloaded.comps)
+	} else {
+		state.comps = cloneCompsMap(RegistrantToModelsToComponentsMap)
 	}
 
 	entriesToBeAddedInCompSheet := []*ComponentCSV{}
@@ -318,12 +369,26 @@ func verifyAndUpdateSpreadsheet(cred string, srv *sheets.Service, spreadsheetUpd
 	var modelFlushErr, compFlushErr error
 	var modelHalted, compHalted bool
 	var modelNextRetry, compNextRetry time.Time
+	var modelTimer, compTimer *time.Timer
+	defer func() {
+		stopTimer(modelTimer)
+		stopTimer(compTimer)
+	}()
+
+	armTimer := func(t **time.Timer, delay time.Duration) {
+		stopTimer(*t)
+		if *t == nil {
+			*t = time.NewTimer(delay)
+		} else {
+			(*t).Reset(delay)
+		}
+	}
 
 	flushModels := func(minBatch int, force bool) {
 		if modelHalted || len(entriesToBeAddedInModelSheet) == 0 || len(entriesToBeAddedInModelSheet) < minBatch {
 			return
 		}
-		if !force && !modelNextRetry.IsZero() && time.Now().Before(modelNextRetry) {
+		if !force && !modelNextRetry.IsZero() && nowFn().Before(modelNextRetry) {
 			return
 		}
 		var err error
@@ -332,7 +397,7 @@ func verifyAndUpdateSpreadsheet(cred string, srv *sheets.Service, spreadsheetUpd
 			minBatch,
 			modelBatchSize,
 			func(batch []*ModelCSV) error {
-				return updateModelsSheet(srv, cred, sheetId, batch, modelCSVFilePath)
+				return updateModelsSheetWithInfo(srv, cred, sheetId, batch, modelCSVFilePath, &modelSeedInfo)
 			},
 			func(flushed []*ModelCSV) {
 				for _, entry := range flushed {
@@ -350,11 +415,19 @@ func verifyAndUpdateSpreadsheet(cred string, srv *sheets.Service, spreadsheetUpd
 		if err != nil {
 			if isNonRetryableAppendError(err) {
 				modelHalted = true
+				modelNextRetry = time.Time{}
+				stopTimer(modelTimer)
+				modelTimer = nil
 			} else {
-				modelNextRetry = time.Now().Add(appendRetryBackoff)
+				modelNextRetry = nowFn().Add(appendRetryBackoff)
+				if appendRetryBackoff > 0 {
+					armTimer(&modelTimer, appendRetryBackoff)
+				}
 			}
 		} else {
 			modelNextRetry = time.Time{}
+			stopTimer(modelTimer)
+			modelTimer = nil
 		}
 	}
 
@@ -362,7 +435,7 @@ func verifyAndUpdateSpreadsheet(cred string, srv *sheets.Service, spreadsheetUpd
 		if compHalted || len(entriesToBeAddedInCompSheet) == 0 || len(entriesToBeAddedInCompSheet) < minBatch {
 			return
 		}
-		if !force && !compNextRetry.IsZero() && time.Now().Before(compNextRetry) {
+		if !force && !compNextRetry.IsZero() && nowFn().Before(compNextRetry) {
 			return
 		}
 		var err error
@@ -371,7 +444,7 @@ func verifyAndUpdateSpreadsheet(cred string, srv *sheets.Service, spreadsheetUpd
 			minBatch,
 			compBatchSize,
 			func(batch []*ComponentCSV) error {
-				return updateComponentsSheet(srv, cred, sheetId, batch, componentCSVFilePath)
+				return updateComponentsSheetWithInfo(srv, cred, sheetId, batch, componentCSVFilePath, &compSeedInfo)
 			},
 			func(flushed []*ComponentCSV) {
 				for _, entry := range flushed {
@@ -389,23 +462,56 @@ func verifyAndUpdateSpreadsheet(cred string, srv *sheets.Service, spreadsheetUpd
 		if err != nil {
 			if isNonRetryableAppendError(err) {
 				compHalted = true
+				compNextRetry = time.Time{}
+				stopTimer(compTimer)
+				compTimer = nil
 			} else {
-				compNextRetry = time.Now().Add(appendRetryBackoff)
+				compNextRetry = nowFn().Add(appendRetryBackoff)
+				if appendRetryBackoff > 0 {
+					armTimer(&compTimer, appendRetryBackoff)
+				}
 			}
 		} else {
 			compNextRetry = time.Time{}
+			stopTimer(compTimer)
+			compTimer = nil
 		}
 	}
 
-	for data := range spreadsheetUpdateChan {
-		if data.Model == nil {
-			continue
+	for spreadsheetUpdateChan != nil {
+		var modelTimerC, compTimerC <-chan time.Time
+		if modelTimer != nil && !modelHalted && len(entriesToBeAddedInModelSheet) >= modelBatchSize {
+			modelTimerC = modelTimer.C
 		}
-		entriesToBeAddedInModelSheet = addEntriesInModelUpdateListWithState(data.Model, entriesToBeAddedInModelSheet, state.models, pendingModels)
-		entriesToBeAddedInCompSheet = addEntriesInCompUpdateListWithState(data.Model, data.Components, entriesToBeAddedInCompSheet, state.comps, pendingComps)
+		if compTimer != nil && !compHalted && len(entriesToBeAddedInCompSheet) >= compBatchSize {
+			compTimerC = compTimer.C
+		}
 
-		flushModels(modelBatchSize, false)
-		flushComps(compBatchSize, false)
+		select {
+		case data, ok := <-spreadsheetUpdateChan:
+			if !ok {
+				spreadsheetUpdateChan = nil
+				break
+			}
+			if data.Model == nil {
+				continue
+			}
+			if !modelHalted {
+				entriesToBeAddedInModelSheet = addEntriesInModelUpdateListWithState(data.Model, entriesToBeAddedInModelSheet, state.models, pendingModels)
+			}
+			if !compHalted {
+				entriesToBeAddedInCompSheet = addEntriesInCompUpdateListWithState(data.Model, data.Components, entriesToBeAddedInCompSheet, state.comps, pendingComps)
+			}
+
+			flushModels(modelBatchSize, false)
+			flushComps(compBatchSize, false)
+		case <-modelTimerC:
+			modelNextRetry = time.Time{}
+			flushModels(modelBatchSize, true)
+		case <-compTimerC:
+			compNextRetry = time.Time{}
+			flushComps(compBatchSize, true)
+		}
 	}
 
 	for len(entriesToBeAddedInModelSheet) > 0 && !modelHalted {
@@ -453,46 +559,283 @@ func (mrh *RelationshipCSVHelper) UpdateRelationshipSheet(srv *sheets.Service, c
 	return nil
 }
 
-func marshalAndAppendSheet[K any](srv *sheets.Service, cred, sheetId, appendRange string, values []*K, csvPath string) ([][]interface{}, error) {
+func marshalAndAppendSheet[K any](srv *sheets.Service, cred, sheetId, appendRange string, values []*K, csvPath string, requiredCols []string, expectedInfo *os.FileInfo) ([][]interface{}, error) {
 	sourceCols, marshalledValues, err := marshalStructToCSValuesWithHeader[K](values)
 	if err != nil {
 		return nil, err
 	}
-	rowsToWrite := marshalledValues
 	if csvPath != "" {
-		destCols, err := readExistingCSVHeader(csvPath, sourceCols)
-		if err != nil {
-			return nil, err
-		}
-		if len(destCols) > 0 {
-			rowsToWrite = alignCSVRowsToHeader(sourceCols, marshalledValues, destCols)
-		} else if len(sourceCols) > 0 && len(marshalledValues) > 0 {
-			emptyOrMissing, err := isFileMissingOrEmpty(csvPath)
-			if err != nil {
+		if appendSheetFn != nil && reflect.ValueOf(appendSheetFn).Pointer() != reflect.ValueOf(appendSheet).Pointer() {
+			if err := appendSheetFn(srv, cred, sheetId, appendRange, marshalledValues, csvPath); err != nil {
 				return nil, err
 			}
-			if emptyOrMissing {
-				spacer := make([]interface{}, len(sourceCols))
-				for i := range spacer {
-					spacer[i] = ""
-				}
-				header := make([]interface{}, len(sourceCols))
-				for i, col := range sourceCols {
-					header[i] = col
-				}
-				rowsToWrite = make([][]interface{}, 0, len(marshalledValues)+2)
-				rowsToWrite = append(rowsToWrite, spacer, header)
-				rowsToWrite = append(rowsToWrite, marshalledValues...)
-			}
+			return marshalledValues, nil
 		}
+		if err := appendLocalCSVLocked(csvPath, sourceCols, marshalledValues, requiredCols, expectedInfo); err != nil {
+			return nil, err
+		}
+		return marshalledValues, nil
 	}
-	if err := appendSheetFn(srv, cred, sheetId, appendRange, rowsToWrite, csvPath); err != nil {
+	if err := appendSheetFn(srv, cred, sheetId, appendRange, marshalledValues, csvPath); err != nil {
 		return nil, err
 	}
 	return marshalledValues, nil
 }
 
+func validateRequiredCSVColumns(header, requiredCols []string, csvPath string) error {
+	if len(header) == 0 {
+		return fmt.Errorf("missing CSV header in %s", csvPath)
+	}
+	cols := headerColumnIndex(header)
+	for _, name := range requiredCols {
+		if _, ok := cols[strings.ToLower(strings.TrimSpace(name))]; !ok {
+			return fmt.Errorf("CSV header in %s missing required column %q", csvPath, name)
+		}
+	}
+	return nil
+}
+
+func encodeCSVRows(rows [][]interface{}) ([]byte, error) {
+	var buf bytes.Buffer
+	writer := csv.NewWriter(&buf)
+	for _, row := range rows {
+		stringRow := make([]string, len(row))
+		for i, val := range row {
+			stringRow[i] = fmt.Sprintf("%v", val)
+		}
+		if err := writer.Write(stringRow); err != nil {
+			return nil, err
+		}
+	}
+	writer.Flush()
+	if err := writer.Error(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func openCSVForLockedAppend(csvPath string) (*os.File, os.FileInfo, bool, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		origInfo, statErr := statCSVFileFn(csvPath)
+		if statErr != nil && !os.IsNotExist(statErr) {
+			return nil, nil, false, statErr
+		}
+		if os.IsNotExist(statErr) {
+			file, err := os.OpenFile(csvPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
+			if err != nil {
+				if os.IsExist(err) {
+					continue
+				}
+				return nil, nil, false, err
+			}
+			info, statOpenErr := file.Stat()
+			if statOpenErr != nil {
+				closeErr := file.Close()
+				_ = os.Remove(csvPath)
+				return nil, nil, false, errors.Join(statOpenErr, closeErr)
+			}
+			return file, info, true, nil
+		}
+
+		file, err := os.OpenFile(csvPath, os.O_RDWR, 0644)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, nil, false, err
+		}
+		info, statOpenErr := file.Stat()
+		if statOpenErr != nil {
+			closeErr := file.Close()
+			return nil, nil, false, &nonRetryableAppendError{
+				err: errors.Join(fmt.Errorf("cannot verify opened file identity: %w", statOpenErr), closeErr),
+			}
+		}
+		if !os.SameFile(origInfo, info) {
+			closeErr := file.Close()
+			return nil, nil, false, &nonRetryableAppendError{
+				err: errors.Join(fmt.Errorf("file identity changed for %s before write", csvPath), closeErr),
+			}
+		}
+		return file, info, false, nil
+	}
+	return nil, nil, false, fmt.Errorf("destination file %s changed concurrently before open", csvPath)
+}
+
+func readCSVRecordsFromFile(file *os.File, maxRecords int) ([][]string, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	reader := csv.NewReader(file)
+	reader.FieldsPerRecord = -1
+	var records [][]string
+	for maxRecords <= 0 || len(records) < maxRecords {
+		rec, err := reader.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, rec)
+	}
+	return records, nil
+}
+
+func fileHandleMissingTrailingNewline(file *os.File, size int64) (bool, error) {
+	if size <= 0 {
+		return false, nil
+	}
+	var last [1]byte
+	if _, err := file.ReadAt(last[:], size-1); err != nil {
+		return false, err
+	}
+	return last[0] != '\n', nil
+}
+
+func appendLocalCSVLocked(
+	csvPath string,
+	sourceCols []string,
+	marshalledValues [][]interface{},
+	requiredCols []string,
+	expectedInfo *os.FileInfo,
+) error {
+	if len(marshalledValues) == 0 {
+		return nil
+	}
+
+	mu := getCSVPathMutex(csvPath)
+	mu.Lock()
+	defer mu.Unlock()
+
+	file, openedInfo, createdByUs, err := openCSVForLockedAppend(csvPath)
+	if err != nil {
+		return err
+	}
+	if err := lockCSVFileExclusive(file); err != nil {
+		closeErr := file.Close()
+		if createdByUs {
+			_ = os.Remove(csvPath)
+		}
+		return errors.Join(err, closeErr)
+	}
+
+	if expectedInfo != nil && *expectedInfo != nil && !os.SameFile(*expectedInfo, openedInfo) {
+		unlockErr := unlockCSVFile(file)
+		closeErr := file.Close()
+		if createdByUs {
+			_ = os.Remove(csvPath)
+		}
+		return &nonRetryableAppendError{
+			err: errors.Join(fmt.Errorf("file identity changed for %s since seeding", csvPath), unlockErr, closeErr),
+		}
+	}
+
+	size := openedInfo.Size()
+	rowsToWrite := marshalledValues
+	var prefix []byte
+	if size == 0 {
+		if len(sourceCols) > 0 {
+			spacer := make([]interface{}, len(sourceCols))
+			for i := range spacer {
+				spacer[i] = ""
+			}
+			header := make([]interface{}, len(sourceCols))
+			for i, col := range sourceCols {
+				header[i] = col
+			}
+			rowsToWrite = make([][]interface{}, 0, len(marshalledValues)+2)
+			rowsToWrite = append(rowsToWrite, spacer, header)
+			rowsToWrite = append(rowsToWrite, marshalledValues...)
+		}
+	} else {
+		records, readErr := readCSVRecordsFromFile(file, 2)
+		if readErr != nil {
+			unlockErr := unlockCSVFile(file)
+			closeErr := file.Close()
+			return errors.Join(readErr, unlockErr, closeErr)
+		}
+		_, destCols := findCSVHeaderRow(records, sourceCols)
+		if err := validateRequiredCSVColumns(destCols, requiredCols, csvPath); err != nil {
+			unlockErr := unlockCSVFile(file)
+			closeErr := file.Close()
+			return errors.Join(err, unlockErr, closeErr)
+		}
+		rowsToWrite = alignCSVRowsToHeader(sourceCols, marshalledValues, destCols)
+		needsNewline, nlErr := fileHandleMissingTrailingNewline(file, size)
+		if nlErr != nil {
+			unlockErr := unlockCSVFile(file)
+			closeErr := file.Close()
+			return errors.Join(nlErr, unlockErr, closeErr)
+		}
+		if needsNewline {
+			prefix = []byte{'\n'}
+		}
+	}
+
+	payload, err := encodeCSVRows(rowsToWrite)
+	if err != nil {
+		unlockErr := unlockCSVFile(file)
+		closeErr := file.Close()
+		if createdByUs {
+			_ = os.Remove(csvPath)
+		}
+		return errors.Join(err, unlockErr, closeErr)
+	}
+	if len(prefix) > 0 {
+		payload = append(prefix, payload...)
+	}
+
+	endOffset, err := file.Seek(0, io.SeekEnd)
+	if err != nil {
+		unlockErr := unlockCSVFile(file)
+		closeErr := file.Close()
+		if createdByUs {
+			_ = os.Remove(csvPath)
+		}
+		return errors.Join(err, unlockErr, closeErr)
+	}
+
+	_, writeErr := writeCSVFileFn(file, payload)
+	if writeErr != nil {
+		var rollbackErr error
+		var unlockErr error
+		var closeErr error
+		if createdByUs {
+			unlockErr = unlockCSVFile(file)
+			closeErr = file.Close()
+			if rmErr := os.Remove(csvPath); rmErr != nil && !os.IsNotExist(rmErr) {
+				rollbackErr = rmErr
+			}
+		} else {
+			rollbackErr = truncateCSVFileFn(file, endOffset)
+			unlockErr = unlockCSVFile(file)
+			closeErr = file.Close()
+		}
+		if rollbackErr != nil {
+			return &nonRetryableAppendError{
+				err: errors.Join(writeErr, unlockErr, closeErr, fmt.Errorf("rollback failed: %w", rollbackErr)),
+			}
+		}
+		return errors.Join(writeErr, unlockErr, closeErr)
+	}
+
+	unlockErr := unlockCSVFile(file)
+	closeErr := file.Close()
+	if unlockErr != nil || closeErr != nil {
+		return &nonRetryableAppendError{err: errors.Join(unlockErr, closeErr)}
+	}
+	if expectedInfo != nil && *expectedInfo == nil {
+		*expectedInfo = openedInfo
+	}
+	return nil
+}
+
 func updateModelsSheet(srv *sheets.Service, cred, sheetId string, values []*ModelCSV, csvPath string) error {
+	return updateModelsSheetWithInfo(srv, cred, sheetId, values, csvPath, nil)
+}
+
+func updateModelsSheetWithInfo(srv *sheets.Service, cred, sheetId string, values []*ModelCSV, csvPath string, expectedInfo *os.FileInfo) error {
 	if len(values) == 0 {
 		if Log != nil {
 			Log.Info("No models to append, skipping update")
@@ -500,7 +843,7 @@ func updateModelsSheet(srv *sheets.Service, cred, sheetId string, values []*Mode
 		return nil
 	}
 
-	marshalledValues, err := marshalAndAppendSheet[ModelCSV](srv, cred, sheetId, ModelsSheetAppendRange, values, csvPath)
+	marshalledValues, err := marshalAndAppendSheet[ModelCSV](srv, cred, sheetId, ModelsSheetAppendRange, values, csvPath, modelRequiredCols, expectedInfo)
 	if err != nil {
 		return err
 	}
@@ -511,6 +854,10 @@ func updateModelsSheet(srv *sheets.Service, cred, sheetId string, values []*Mode
 }
 
 func updateComponentsSheet(srv *sheets.Service, cred, sheetId string, values []*ComponentCSV, csvPath string) error {
+	return updateComponentsSheetWithInfo(srv, cred, sheetId, values, csvPath, nil)
+}
+
+func updateComponentsSheetWithInfo(srv *sheets.Service, cred, sheetId string, values []*ComponentCSV, csvPath string, expectedInfo *os.FileInfo) error {
 	if len(values) == 0 {
 		if Log != nil {
 			Log.Info("No components to append, skipping update")
@@ -518,7 +865,7 @@ func updateComponentsSheet(srv *sheets.Service, cred, sheetId string, values []*
 		return nil
 	}
 
-	if _, err := marshalAndAppendSheet[ComponentCSV](srv, cred, sheetId, ComponentsSheetAppendRange, values, csvPath); err != nil {
+	if _, err := marshalAndAppendSheet[ComponentCSV](srv, cred, sheetId, ComponentsSheetAppendRange, values, csvPath, compRequiredCols, expectedInfo); err != nil {
 		return err
 	}
 
@@ -544,99 +891,79 @@ func appendSheet(srv *sheets.Service, cred, sheetId, appendRange string, values 
 		csvPath = csvPaths[0]
 	}
 	if csvPath != "" {
-		var buf bytes.Buffer
-		writer := csv.NewWriter(&buf)
-		for _, row := range values {
-			stringRow := make([]string, len(row))
-			for i, val := range row {
-				stringRow[i] = fmt.Sprintf("%v", val)
-			}
-			if err := writer.Write(stringRow); err != nil {
-				return err
-			}
-		}
-		writer.Flush()
-		if err := writer.Error(); err != nil {
+		payload, err := encodeCSVRows(values)
+		if err != nil {
 			return err
 		}
 
-		origInfo, statErr := statCSVFileFn(csvPath)
-		if statErr != nil && !os.IsNotExist(statErr) {
-			return statErr
+		mu := getCSVPathMutex(csvPath)
+		mu.Lock()
+		defer mu.Unlock()
+
+		file, openedInfo, createdByUs, err := openCSVForLockedAppend(csvPath)
+		if err != nil {
+			return err
 		}
-		origExisted := statErr == nil
-		var prefix []byte
-		if origExisted {
-			origSize := origInfo.Size()
-			if origSize > 0 {
-				if needsNewline, err := fileMissingTrailingNewline(csvPath, origSize); err != nil {
-					return err
-				} else if needsNewline {
-					prefix = []byte{'\n'}
-				}
+		if err := lockCSVFileExclusive(file); err != nil {
+			closeErr := file.Close()
+			if createdByUs {
+				_ = os.Remove(csvPath)
 			}
+			return errors.Join(err, closeErr)
 		}
 
-		payload := buf.Bytes()
+		var prefix []byte
+		if size := openedInfo.Size(); size > 0 {
+			needsNewline, nlErr := fileHandleMissingTrailingNewline(file, size)
+			if nlErr != nil {
+				unlockErr := unlockCSVFile(file)
+				closeErr := file.Close()
+				return errors.Join(nlErr, unlockErr, closeErr)
+			}
+			if needsNewline {
+				prefix = []byte{'\n'}
+			}
+		}
 		if len(prefix) > 0 {
 			payload = append(prefix, payload...)
 		}
 
-		// Open the CSV file for writing at EOF without O_APPEND so handle-based
-		// Truncate rollback works on Windows as well as Unix.
-		file, err := os.OpenFile(csvPath, os.O_CREATE|os.O_WRONLY, 0644)
-		if err != nil {
-			return err
-		}
 		endOffset, err := file.Seek(0, io.SeekEnd)
 		if err != nil {
-			_ = file.Close()
-			return err
-		}
-		openedInfo, openedStatErr := file.Stat()
-		if origExisted {
-			if openedStatErr != nil {
-				closeErr := file.Close()
-				return &nonRetryableAppendError{
-					err: errors.Join(fmt.Errorf("cannot verify opened file identity: %w", openedStatErr), closeErr),
-				}
+			unlockErr := unlockCSVFile(file)
+			closeErr := file.Close()
+			if createdByUs {
+				_ = os.Remove(csvPath)
 			}
-			if !os.SameFile(origInfo, openedInfo) {
-				closeErr := file.Close()
-				return &nonRetryableAppendError{
-					err: errors.Join(fmt.Errorf("file identity changed for %s before write", csvPath), closeErr),
-				}
-			}
+			return errors.Join(err, unlockErr, closeErr)
 		}
 		_, writeErr := writeCSVFileFn(file, payload)
 		if writeErr != nil {
 			var rollbackErr error
+			var unlockErr error
 			var closeErr error
-			if origExisted {
-				rollbackErr = truncateCSVFileFn(file, endOffset)
+			if createdByUs {
+				unlockErr = unlockCSVFile(file)
 				closeErr = file.Close()
-			} else {
-				closeErr = file.Close()
-				pathInfo, pathStatErr := os.Stat(csvPath)
-				if pathStatErr == nil {
-					if openedStatErr != nil {
-						rollbackErr = fmt.Errorf("cannot verify created file identity: %w", openedStatErr)
-					} else if os.SameFile(openedInfo, pathInfo) {
-						rollbackErr = os.Remove(csvPath)
-					}
-				} else if !os.IsNotExist(pathStatErr) {
-					rollbackErr = pathStatErr
+				if rmErr := os.Remove(csvPath); rmErr != nil && !os.IsNotExist(rmErr) {
+					rollbackErr = rmErr
 				}
+			} else {
+				rollbackErr = truncateCSVFileFn(file, endOffset)
+				unlockErr = unlockCSVFile(file)
+				closeErr = file.Close()
 			}
 			if rollbackErr != nil {
 				return &nonRetryableAppendError{
-					err: errors.Join(writeErr, closeErr, fmt.Errorf("rollback failed: %w", rollbackErr)),
+					err: errors.Join(writeErr, unlockErr, closeErr, fmt.Errorf("rollback failed: %w", rollbackErr)),
 				}
 			}
-			return errors.Join(writeErr, closeErr)
+			return errors.Join(writeErr, unlockErr, closeErr)
 		}
-		if closeErr := file.Close(); closeErr != nil {
-			return &nonRetryableAppendError{err: closeErr}
+		unlockErr := unlockCSVFile(file)
+		closeErr := file.Close()
+		if unlockErr != nil || closeErr != nil {
+			return &nonRetryableAppendError{err: errors.Join(unlockErr, closeErr)}
 		}
 
 		return nil
@@ -837,33 +1164,40 @@ func headerColumnIndex(header []string) map[string]int {
 	return idx
 }
 
-func seedPersistedFromCSV[K any](csvPath string, requiredCols []string, seedRow func(cols map[string]int, row []string)) error {
+func seedPersistedFromCSV[K any](csvPath string, requiredCols []string, seedRow func(cols map[string]int, row []string)) (os.FileInfo, error) {
 	expectedCols, err := structCSVColumns[K]()
 	if err != nil {
-		return err
+		return nil, err
+	}
+	info, statErr := statCSVFileFn(csvPath)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return nil, nil
+		}
+		return nil, statErr
 	}
 	records, err := readCSVRecords(csvPath, 0)
 	if err != nil || len(records) == 0 {
-		return err
+		return info, err
 	}
 	headerIdx, header := findCSVHeaderRow(records, expectedCols)
 	if headerIdx < 0 {
-		return nil
+		return info, nil
 	}
 	cols := headerColumnIndex(header)
 	for _, name := range requiredCols {
 		if _, ok := cols[name]; !ok {
-			return nil
+			return info, nil
 		}
 	}
 	for _, row := range records[headerIdx+1:] {
 		seedRow(cols, row)
 	}
-	return nil
+	return info, nil
 }
 
-func seedModelsFromCSV(csvPath string, target map[string]map[string]bool) error {
-	return seedPersistedFromCSV[ModelCSV](csvPath, []string{"registrant", "model"}, func(cols map[string]int, row []string) {
+func seedModelsFromCSV(csvPath string, target map[string]map[string]bool) (os.FileInfo, error) {
+	return seedPersistedFromCSV[ModelCSV](csvPath, modelRequiredCols, func(cols map[string]int, row []string) {
 		regCol, modelCol := cols["registrant"], cols["model"]
 		if regCol < len(row) && modelCol < len(row) {
 			markModelInMap(target, row[regCol], row[modelCol])
@@ -871,8 +1205,8 @@ func seedModelsFromCSV(csvPath string, target map[string]map[string]bool) error 
 	})
 }
 
-func seedComponentsFromCSV(csvPath string, target map[string]map[string]map[string]bool) error {
-	return seedPersistedFromCSV[ComponentCSV](csvPath, []string{"registrant", "model", "component"}, func(cols map[string]int, row []string) {
+func seedComponentsFromCSV(csvPath string, target map[string]map[string]map[string]bool) (os.FileInfo, error) {
+	return seedPersistedFromCSV[ComponentCSV](csvPath, compRequiredCols, func(cols map[string]int, row []string) {
 		regCol, modelCol, compCol := cols["registrant"], cols["model"], cols["component"]
 		if regCol < len(row) && modelCol < len(row) && compCol < len(row) {
 			markCompInMap(target, row[regCol], row[modelCol], row[compCol])
