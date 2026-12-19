@@ -98,9 +98,10 @@ Intentionally reusable across Meshery services and tools:
   was set at create; otherwise, as with a retroactively assigned class, it is
   carried too.
   Kubernetes validates the replacement if the field was managed explicitly or
-  the object lacks that field history. Fields from third-party webhooks,
-  RuntimeClass scheduling, the default `not-ready`/`unreachable` tolerations added
-  by DefaultTolerationSeconds, and `matchLabelKeys` affinity are outside this handling.
+  the object lacks that field history. The default
+  `not-ready`/`unreachable` tolerations are not copied, because DefaultTolerationSeconds
+  adds them again on update. Fields from third-party webhooks, RuntimeClass scheduling
+  and `matchLabelKeys` affinity are outside this handling.
   Known cloud plugins (`aws eks get-token`, `aws-iam-authenticator`,
   `gke-gcloud-auth-plugin --use_application_default_credentials`) are instead replaced
   by in-process token minting in `utils/kubernetes/cloudauth`, the only package that
