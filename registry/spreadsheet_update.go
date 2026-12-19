@@ -719,6 +719,20 @@ func appendLocalCSVLocked(
 		}
 		return errors.Join(err, closeErr)
 	}
+	lockedInfo, lockedStatErr := file.Stat()
+	if lockedStatErr != nil {
+		unlockErr := unlockCSVFile(file)
+		closeErr := file.Close()
+		if createdByUs {
+			_ = os.Remove(csvPath)
+		}
+		return errors.Join(lockedStatErr, unlockErr, closeErr)
+	}
+	openedInfo = lockedInfo
+	size := openedInfo.Size()
+	if size > 0 {
+		createdByUs = false
+	}
 
 	if expectedInfo != nil && *expectedInfo != nil && !os.SameFile(*expectedInfo, openedInfo) {
 		unlockErr := unlockCSVFile(file)
@@ -731,7 +745,6 @@ func appendLocalCSVLocked(
 		}
 	}
 
-	size := openedInfo.Size()
 	rowsToWrite := marshalledValues
 	var prefix []byte
 	if size == 0 {
@@ -911,9 +924,23 @@ func appendSheet(srv *sheets.Service, cred, sheetId, appendRange string, values 
 			}
 			return errors.Join(err, closeErr)
 		}
+		lockedInfo, lockedStatErr := file.Stat()
+		if lockedStatErr != nil {
+			unlockErr := unlockCSVFile(file)
+			closeErr := file.Close()
+			if createdByUs {
+				_ = os.Remove(csvPath)
+			}
+			return errors.Join(lockedStatErr, unlockErr, closeErr)
+		}
+		openedInfo = lockedInfo
+		size := openedInfo.Size()
+		if size > 0 {
+			createdByUs = false
+		}
 
 		var prefix []byte
-		if size := openedInfo.Size(); size > 0 {
+		if size > 0 {
 			needsNewline, nlErr := fileHandleMissingTrailingNewline(file, size)
 			if nlErr != nil {
 				unlockErr := unlockCSVFile(file)
@@ -1031,34 +1058,6 @@ func structCSVColumns[K any]() ([]string, error) {
 	return header, err
 }
 
-func isFileMissingOrEmpty(csvPath string) (bool, error) {
-	info, err := os.Stat(csvPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return true, nil
-		}
-		return false, err
-	}
-	return info.Size() == 0, nil
-}
-
-func fileMissingTrailingNewline(csvPath string, size int64) (bool, error) {
-	if size <= 0 {
-		return false, nil
-	}
-	f, err := os.Open(csvPath)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = f.Close() }()
-
-	var last [1]byte
-	if _, err := f.ReadAt(last[:], size-1); err != nil {
-		return false, err
-	}
-	return last[0] != '\n', nil
-}
-
 func findCSVHeaderRow(records [][]string, expectedCols []string) (int, []string) {
 	_ = expectedCols
 	for i := 0; i < len(records) && i < 2; i++ {
@@ -1099,15 +1098,6 @@ func readCSVRecords(csvPath string, maxRecords int) ([][]string, error) {
 		records = append(records, rec)
 	}
 	return records, nil
-}
-
-func readExistingCSVHeader(csvPath string, expectedCols []string) ([]string, error) {
-	records, err := readCSVRecords(csvPath, 2)
-	if err != nil || len(records) == 0 {
-		return nil, err
-	}
-	_, header := findCSVHeaderRow(records, expectedCols)
-	return header, nil
 }
 
 func alignCSVRowsToHeader(sourceCols []string, rows [][]interface{}, destCols []string) [][]interface{} {
