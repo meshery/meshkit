@@ -5,8 +5,15 @@ import (
 	"github.com/meshery/meshkit/models/meshmodel/entity"
 	"github.com/meshery/meshkit/models/meshmodel/registry"
 	"github.com/meshery/schemas/models/v1beta1/category"
-	"gorm.io/gorm/clause"
 )
+
+// categoryOrderColumns lists the category_dbs columns callers may order
+// categories by, keyed by the accepted order value. Anything else leaves
+// results unordered, as before.
+var categoryOrderColumns = map[string]string{
+	"name": "name",
+	"id":   "id",
+}
 
 type CategoryFilter struct {
 	Id      string
@@ -53,12 +60,8 @@ func (cf *CategoryFilter) Get(db *database.Handler) ([]entity.Entity, int64, int
 	if cf.Id != "" {
 		finder = finder.Where("id = ?", cf.Id)
 	}
-	if cf.OrderOn != "" {
-		if cf.Sort == "desc" {
-			finder = finder.Order(clause.OrderByColumn{Column: clause.Column{Name: cf.OrderOn}, Desc: true})
-		} else {
-			finder = finder.Order(cf.OrderOn)
-		}
+	if orderColumn, ok := registry.ResolveOrderColumn(cf.OrderOn, cf.Sort, "category_dbs", categoryOrderColumns); ok {
+		finder = finder.Order(orderColumn)
 	}
 
 	if err := finder.Count(&count).Error; err != nil {
