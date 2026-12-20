@@ -258,7 +258,9 @@ func ExtractZipFromBytes(data []byte, outputDir string) error {
 		if file.Mode()&os.ModeSymlink != 0 {
 			return errLinkEntry(file.Name)
 		}
-		if mode := file.Mode(); !mode.IsRegular() && !mode.IsDir() {
+		// A name ending in a slash adds ModeDir to the mode, so a pipe or device named like a
+		// directory has to be refused by its type, not let through as a directory.
+		if entryType := file.Mode().Type(); entryType != 0 && entryType != os.ModeDir {
 			return errSpecialEntry(file.Name)
 		}
 
