@@ -83,9 +83,10 @@ func (s *subscription) close() error {
 	return err
 }
 
-// subscriptions tracks the live nats.Subscription handles per subject so they
-// can be torn down by Unsubscribe. It is held behind a pointer on Nats so the
-// shallow DeepCopyInto copy shares it (and does not copy the mutex by value).
+// subscriptions tracks the live NATS subscriptions and their callback state
+// per subject so Unsubscribe and CloseConnection can tear them down. It is held
+// behind a pointer on Nats so the shallow DeepCopyInto copy shares it (and does
+// not copy the mutex by value).
 type subscriptions struct {
 	mu sync.Mutex
 	// teardown serializes Unsubscribe and CloseConnection so concurrent

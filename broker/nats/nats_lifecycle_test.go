@@ -1,6 +1,7 @@
 package nats
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -307,6 +308,76 @@ func TestUnsubscribeSiblingIsolationSameSubject(t *testing.T) {
 	}
 }
 
+func TestUnsubscribeSubjectWideAcrossQueueGroups(t *testing.T) {
+	srv := runServer(t, false)
+	h, err := New(Options{URLS: []string{srv.ClientURL()}, ConnectionName: "test-subject-wide-unsub"})
+	if err != nil {
+		t.Fatalf("nats.New: %v", err)
+	}
+	defer h.CloseConnection()
+
+	q1Ch := make(chan *broker.Message)
+	q2Ch := make(chan *broker.Message)
+	otherCh := make(chan *broker.Message, 1)
+	if err := h.SubscribeWithChannel("test.subjectwide", "q1", q1Ch); err != nil {
+		t.Fatalf("SubscribeWithChannel q1: %v", err)
+	}
+	if err := h.SubscribeWithChannel("test.subjectwide", "q2", q2Ch); err != nil {
+		t.Fatalf("SubscribeWithChannel q2: %v", err)
+	}
+	if err := h.SubscribeWithChannel("test.subjectwide.other", "q-other", otherCh); err != nil {
+		t.Fatalf("SubscribeWithChannel other: %v", err)
+	}
+
+	if err := h.Publish("test.subjectwide", &broker.Message{Object: "stale"}); err != nil {
+		t.Fatalf("Publish stale: %v", err)
+	}
+	if err := h.(*Nats).nc.Flush(); err != nil {
+		t.Fatalf("nc.Flush: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	if err := h.Unsubscribe("test.subjectwide"); err != nil {
+		t.Fatalf("Unsubscribe: %v", err)
+	}
+	if !h.IsConnected() {
+		t.Fatal("expected NATS connection to remain connected after Unsubscribe")
+	}
+
+	select {
+	case msg := <-q1Ch:
+		t.Fatalf("q1 delivered stale message after subject-wide Unsubscribe: %+v", msg)
+	case <-time.After(50 * time.Millisecond):
+	}
+	select {
+	case msg := <-q2Ch:
+		t.Fatalf("q2 delivered stale message after subject-wide Unsubscribe: %+v", msg)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	if err := h.Publish("test.subjectwide", &broker.Message{Object: "after"}); err != nil {
+		t.Fatalf("Publish after: %v", err)
+	}
+	if err := h.Publish("test.subjectwide.other", &broker.Message{Object: "other"}); err != nil {
+		t.Fatalf("Publish other: %v", err)
+	}
+	select {
+	case msg := <-otherCh:
+		if msg.Object != "other" {
+			t.Fatalf("otherCh got %v, want other", msg.Object)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("unrelated subject stopped receiving after subject-wide Unsubscribe")
+	}
+	select {
+	case msg := <-q1Ch:
+		t.Fatalf("q1 received a post-Unsubscribe message: %+v", msg)
+	case msg := <-q2Ch:
+		t.Fatalf("q2 received a post-Unsubscribe message: %+v", msg)
+	default:
+	}
+}
+
 func TestUnsubscribeDoesNotResurrectOnReconnect(t *testing.T) {
 	srv := runServer(t, false)
 	port := srv.Addr().(*net.TCPAddr).Port
@@ -401,6 +472,74 @@ func TestUnsubscribeDoesNotResurrectOnReconnect(t *testing.T) {
 	case msg := <-blockedCh:
 		t.Fatalf("stale/resurrected delivery on blockedCh after reconnect: %+v", msg)
 	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestConcurrentUnsubscribeAndCloseConnection(t *testing.T) {
+	srv := runServer(t, false)
+	h, err := New(Options{URLS: []string{srv.ClientURL()}, ConnectionName: "test-concurrent-close"})
+	if err != nil {
+		t.Fatalf("nats.New: %v", err)
+	}
+
+	const subjectCount = 4
+	channels := make([]chan *broker.Message, 0, subjectCount)
+	for i := 0; i < subjectCount; i++ {
+		subject := fmt.Sprintf("test.concurrent.close.%d", i)
+		msgch := make(chan *broker.Message)
+		channels = append(channels, msgch)
+		if err := h.SubscribeWithChannel(subject, "q", msgch); err != nil {
+			t.Fatalf("SubscribeWithChannel(%s): %v", subject, err)
+		}
+		if err := h.Publish(subject, &broker.Message{Object: "stale"}); err != nil {
+			t.Fatalf("Publish(%s): %v", subject, err)
+		}
+	}
+	if err := h.(*Nats).nc.Flush(); err != nil {
+		t.Fatalf("nc.Flush: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	start := make(chan struct{})
+	unsubscribeDone := make(chan error, 1)
+	closeDone := make(chan struct{})
+	go func() {
+		<-start
+		var errs []error
+		for i := 0; i < subjectCount; i++ {
+			if err := h.Unsubscribe(fmt.Sprintf("test.concurrent.close.%d", i)); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		unsubscribeDone <- errors.Join(errs...)
+	}()
+	go func() {
+		<-start
+		h.CloseConnection()
+		close(closeDone)
+	}()
+	close(start)
+
+	select {
+	case err := <-unsubscribeDone:
+		if err != nil {
+			t.Fatalf("concurrent Unsubscribe: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Unsubscribe blocked behind CloseConnection")
+	}
+	select {
+	case <-closeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("CloseConnection blocked behind Unsubscribe")
+	}
+
+	for i, msgch := range channels {
+		select {
+		case msg := <-msgch:
+			t.Fatalf("subject %d delivered stale message after teardown: %+v", i, msg)
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 
