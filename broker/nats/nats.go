@@ -87,18 +87,21 @@ func (s *subscription) close() error {
 // can be torn down by Unsubscribe. It is held behind a pointer on Nats so the
 // shallow DeepCopyInto copy shares it (and does not copy the mutex by value).
 type subscriptions struct {
-	mu    sync.Mutex
-	items map[string][]subscription
+	mu sync.Mutex
+	// teardown serializes Unsubscribe and CloseConnection so concurrent
+	// callers wait for any in-flight teardown to finish.
+	teardown sync.Mutex
+	items    map[string][]subscription
 }
 
 func newSubscriptions() *subscriptions {
 	return &subscriptions{items: make(map[string][]subscription)}
 }
 
-// add records a subscription for a subject.
-func (s *subscriptions) add(subject string, sub *nats.Subscription, cancel context.CancelFunc, state *subscriptionState) {
+// add records a subscription for a subject and reports whether it was tracked.
+func (s *subscriptions) add(subject string, sub *nats.Subscription, cancel context.CancelFunc, state *subscriptionState) bool {
 	if s == nil || sub == nil {
-		return
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -106,6 +109,7 @@ func (s *subscriptions) add(subject string, sub *nats.Subscription, cancel conte
 		s.items = make(map[string][]subscription)
 	}
 	s.items[subject] = append(s.items[subject], subscription{sub: sub, cancel: cancel, state: state})
+	return true
 }
 
 // take removes and returns all subscriptions recorded for a subject.
@@ -118,6 +122,21 @@ func (s *subscriptions) take(subject string) []subscription {
 	subs := s.items[subject]
 	delete(s.items, subject)
 	return subs
+}
+
+// takeAll removes and returns all tracked subscriptions across every subject.
+func (s *subscriptions) takeAll() []subscription {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var all []subscription
+	for _, list := range s.items {
+		all = append(all, list...)
+	}
+	s.items = make(map[string][]subscription)
+	return all
 }
 
 // Nats will implement Nats subscribe and publish functionality
@@ -251,6 +270,13 @@ func (n *Nats) CloseConnection() {
 	// Cancel background go routines first
 	if n.cancel != nil {
 		n.cancel()
+	}
+	if n.subs != nil {
+		n.subs.teardown.Lock()
+		for _, entry := range n.subs.takeAll() {
+			_ = entry.close()
+		}
+		n.subs.teardown.Unlock()
 	}
 	if n.wg != nil {
 		n.wg.Wait()
@@ -390,6 +416,9 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 	if n == nil || n.nc == nil {
 		return ErrQueueSubscribe(fmt.Errorf("nats connection is not initialized"))
 	}
+	if n.subs == nil {
+		return ErrQueueSubscribe(fmt.Errorf("nats subscription tracker is not initialized"))
+	}
 	parentCtx := n.ctx
 	if parentCtx == nil {
 		parentCtx = context.Background()
@@ -431,7 +460,11 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 		subCancel()
 		return ErrQueueSubscribe(err)
 	}
-	n.subs.add(subject, sub, subCancel, state)
+	if !n.subs.add(subject, sub, subCancel, state) {
+		subCancel()
+		_ = sub.Unsubscribe()
+		return ErrQueueSubscribe(fmt.Errorf("failed to track nats subscription"))
+	}
 	return nil
 }
 
@@ -441,6 +474,10 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 func (n *Nats) Unsubscribe(subject string) error {
 	if n == nil || n.nc == nil {
 		return nil
+	}
+	if n.subs != nil {
+		n.subs.teardown.Lock()
+		defer n.subs.teardown.Unlock()
 	}
 
 	subs := n.subs.take(subject)

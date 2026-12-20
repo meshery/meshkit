@@ -50,3 +50,35 @@ func TestNatsUnsubscribeNilConnectionIsNoOp(t *testing.T) {
 		t.Fatalf("uninitialized handler Unsubscribe = %v, want nil", err)
 	}
 }
+
+func TestSubscribeWithChannelNilTrackerReturnsError(t *testing.T) {
+	srv := runServer(t, false)
+	h, err := New(Options{URLS: []string{srv.ClientURL()}, ConnectionName: "test-nil-subs"})
+	if err != nil {
+		t.Fatalf("nats.New: %v", err)
+	}
+	defer h.CloseConnection()
+
+	partial := &Nats{nc: h.(*Nats).nc}
+	ch := make(chan *broker.Message, 1)
+	if err := partial.SubscribeWithChannel("test.untracked", "q", ch); err == nil {
+		t.Fatal("expected error when subscription tracker is nil")
+	}
+	if got := h.(*Nats).nc.NumSubscriptions(); got != 0 {
+		t.Fatalf("NumSubscriptions = %d, want 0", got)
+	}
+}
+
+func TestSubscriptionsTakeAll(t *testing.T) {
+	s := newSubscriptions()
+	s.add("a", &nats.Subscription{}, nil, nil)
+	s.add("b", &nats.Subscription{}, nil, nil)
+
+	all := s.takeAll()
+	if len(all) != 2 {
+		t.Fatalf("takeAll() returned %d subscriptions, want 2", len(all))
+	}
+	if got := s.takeAll(); len(got) != 0 {
+		t.Fatalf("second takeAll() returned %d subscriptions, want 0", len(got))
+	}
+}

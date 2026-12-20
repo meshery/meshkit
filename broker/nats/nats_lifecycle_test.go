@@ -101,6 +101,13 @@ func TestSubscribeWithChannelUnblocksOnCloseConnection(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("CloseConnection blocked on unread SubscribeWithChannel callback")
 	}
+
+	// No callback may send to msgch after CloseConnection returns.
+	select {
+	case msg := <-msgch:
+		t.Fatalf("unexpected stale delivery after CloseConnection: %+v", msg)
+	case <-time.After(50 * time.Millisecond):
+	}
 }
 
 func TestCloseConnectionWaitsForPublishWithChannel(t *testing.T) {
@@ -394,5 +401,53 @@ func TestUnsubscribeDoesNotResurrectOnReconnect(t *testing.T) {
 	case msg := <-blockedCh:
 		t.Fatalf("stale/resurrected delivery on blockedCh after reconnect: %+v", msg)
 	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestConcurrentUnsubscribeWaitsForTeardown(t *testing.T) {
+	srv := runServer(t, false)
+	h, err := New(Options{URLS: []string{srv.ClientURL()}, ConnectionName: "test-concurrent-unsub"})
+	if err != nil {
+		t.Fatalf("nats.New: %v", err)
+	}
+	defer h.CloseConnection()
+
+	msgch := make(chan *broker.Message)
+	if err := h.SubscribeWithChannel("test.concurrent.unsub", "q", msgch); err != nil {
+		t.Fatalf("SubscribeWithChannel: %v", err)
+	}
+	if err := h.Publish("test.concurrent.unsub", &broker.Message{Object: "stale"}); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	if err := h.(*Nats).nc.Flush(); err != nil {
+		t.Fatalf("nc.Flush: %v", err)
+	}
+
+	const callers = 4
+	start := make(chan struct{})
+	done := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		go func() {
+			<-start
+			done <- h.Unsubscribe("test.concurrent.unsub")
+		}()
+	}
+	close(start)
+
+	for i := 0; i < callers; i++ {
+		if err := <-done; err != nil {
+			t.Fatalf("concurrent Unsubscribe error: %v", err)
+		}
+		select {
+		case msg := <-msgch:
+			t.Fatalf("unexpected stale delivery after concurrent Unsubscribe return: %+v", msg)
+		default:
+		}
+	}
+
+	select {
+	case msg := <-msgch:
+		t.Fatalf("unexpected delayed stale delivery after all concurrent Unsubscribe returns: %+v", msg)
+	case <-time.After(50 * time.Millisecond):
 	}
 }

@@ -40,10 +40,12 @@ hold: for the NATS handler the underlying `nats.Subscription`(s); for the channe
 handler the per-queue delivery channels (which ends the goroutines started by
 `SubscribeWithChannel`).
 
-For the NATS handler, `Unsubscribe` also cancels each subscription's callback
-context and waits for callbacks already in flight to finish. A callback blocked
-sending to `msgch` is released, and no callback sends to `msgch` after
-`Unsubscribe` returns. The NATS connection stays usable, so a later
+For the NATS handler, both `Unsubscribe` and `CloseConnection` serialize
+subscription teardown, cancel each subscription's callback context, and wait for
+callbacks already in flight to finish. A callback blocked sending to `msgch` is
+released, and no callback sends to `msgch` after `Unsubscribe` (even across
+concurrent callers for the same subject) or `CloseConnection` returns. After
+`Unsubscribe`, the NATS connection stays usable so a later
 `SubscribeWithChannel` on the same subject starts cleanly.
 
 It is:
