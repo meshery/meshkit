@@ -391,9 +391,7 @@ func TestConcurrentCompletionLogsAreSingleLine(t *testing.T) {
 	// stdout and mismatch the model name with the count.
 
 	var buf bytes.Buffer
-	origLog := Log
-	Log = SetupLogger("registry-test", false, &buf)
-	defer func() { Log = origLog }()
+	testLog := SetupLogger("registry-test", false, &buf)
 
 	type completionCase struct {
 		modelName   string
@@ -483,10 +481,10 @@ func TestConcurrentCompletionLogsAreSingleLine(t *testing.T) {
 		go func(tc completionCase) {
 			defer wg.Done()
 			if tc.noChange {
-				logModelNoChange(tc.modelName, tc.displayName)
+				logModelNoChange(testLog, tc.modelName, tc.displayName)
 				return
 			}
-			logModelCompletion(tc.modelName, tc.displayName, tc.components)
+			logModelCompletion(testLog, tc.modelName, tc.displayName, tc.components)
 		}(tt)
 	}
 	wg.Wait()

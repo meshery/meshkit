@@ -785,12 +785,16 @@ func logModelGenerationSummary(modelToCompGenerateTracker *store.GenerticThreadS
 	Log.Info(fmt.Sprintf("-----------------------------\n-----------------------------\nGenerated %d models and %d components", totalAggregateModel, totalAggregateComponents))
 }
 
-func logModelCompletion(modelName, modelDisplayName string, extractedComponents int) {
-	Log.Infof("Current model: %s - extracted %d components for %s (%s)", modelName, extractedComponents, modelDisplayName, modelName)
+type infoLogger interface {
+	Infof(format string, args ...interface{})
 }
 
-func logModelNoChange(modelName, modelDisplayName string) {
-	Log.Infof("Current model: %s - no change in components for %s (%s)", modelName, modelDisplayName, modelName)
+func logModelCompletion(out infoLogger, modelName, modelDisplayName string, extractedComponents int) {
+	out.Infof("Current model: %s - extracted %d components for %s (%s)", modelName, extractedComponents, modelDisplayName, modelName)
+}
+
+func logModelNoChange(out infoLogger, modelName, modelDisplayName string) {
+	out.Infof("Current model: %s - no change in components for %s (%s)", modelName, modelDisplayName, modelName)
 }
 
 // newGenerator builds the package manager for a model's registrant. Tests
@@ -1045,7 +1049,7 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 						done <- ErrGenerateModel(fmt.Errorf("no components found for model"), model.Model)
 						return
 					}
-					logModelCompletion(model.Model, model.ModelDisplayName, lengthOfComps)
+					logModelCompletion(log.StandardLogger(), model.Model, model.ModelDisplayName, lengthOfComps)
 				} else {
 					if len(comps) > 0 {
 						log.Info("Model already exists: ", model.Model)
@@ -1225,16 +1229,16 @@ func GenerateDefsForCoreRegistrant(model ModelCSV, ComponentCSVHelper *Component
 			err = ErrGenerateModel(fmt.Errorf("no components found for model "), model.Model)
 			return err
 		} else if len(compDefComps)-actualCompCount == 0 {
-			logModelNoChange(model.Model, model.ModelDisplayName)
+			logModelNoChange(Log, model.Model, model.ModelDisplayName)
 		} else {
-			logModelCompletion(model.Model, model.ModelDisplayName, len(compDefComps)-actualCompCount)
+			logModelCompletion(Log, model.Model, model.ModelDisplayName, len(compDefComps)-actualCompCount)
 		}
 	} else {
 		if len(compDefComps) > 0 {
 			if len(compDefComps)-actualCompCount == 0 {
 				Log.Info("Model already exists: ", model.Model)
 			} else {
-				logModelCompletion(model.Model, model.ModelDisplayName, len(compDefComps)-actualCompCount)
+				logModelCompletion(Log, model.Model, model.ModelDisplayName, len(compDefComps)-actualCompCount)
 			}
 		} else {
 			err = ErrGenerateModel(fmt.Errorf("no components found for model "), model.Model)
