@@ -205,26 +205,23 @@ var RegistrantToModelsToComponentsMap = make(map[string]map[string]map[string]bo
 var RegistrantToModelsMap = make(map[string]map[string]bool)
 
 func ProcessModelToComponentsMap(existingComponents map[string]map[string][]ComponentCSV) {
-
-	RegistrantToModelsToComponentsMap = make(map[string]map[string]map[string]bool, len(existingComponents))
+	if RegistrantToModelsToComponentsMap == nil {
+		RegistrantToModelsToComponentsMap = make(map[string]map[string]map[string]bool)
+	}
 	for registrant, models := range existingComponents {
 		for model, comps := range models {
-			if RegistrantToModelsToComponentsMap[registrant] == nil {
-				RegistrantToModelsToComponentsMap[registrant] = make(map[string]map[string]bool)
-			}
 			for _, comp := range comps {
-				if RegistrantToModelsToComponentsMap[registrant][model] == nil {
-					RegistrantToModelsToComponentsMap[registrant][model] = make(map[string]bool)
-				}
-				RegistrantToModelsToComponentsMap[registrant][model][comp.Component] = true
+				markComponentPersisted(registrant, model, comp.Component)
 			}
 		}
 	}
 }
 
-// ProcessModelToModelsMap initializes RegistrantToModelsMap from existing model sheet entries.
+// ProcessModelToModelsMap adds existing model sheet entries to RegistrantToModelsMap.
 func ProcessModelToModelsMap(existingModels []ModelCSV) {
-	RegistrantToModelsMap = make(map[string]map[string]bool, len(existingModels))
+	if RegistrantToModelsMap == nil {
+		RegistrantToModelsMap = make(map[string]map[string]bool)
+	}
 	for _, m := range existingModels {
 		markModelPersisted(m.Registrant, m.Model)
 	}
@@ -236,6 +233,31 @@ func markModelPersisted(registrant, model string) {
 
 func markComponentPersisted(registrant, model, compKind string) {
 	markCompInMap(RegistrantToModelsToComponentsMap, registrant, model, compKind)
+}
+
+func syncPersistedIdentityState(state *persistedIdentityState) {
+	if RegistrantToModelsMap == nil {
+		RegistrantToModelsMap = make(map[string]map[string]bool)
+	}
+	if RegistrantToModelsToComponentsMap == nil {
+		RegistrantToModelsToComponentsMap = make(map[string]map[string]map[string]bool)
+	}
+	for registrant, models := range state.models {
+		for model, persisted := range models {
+			if persisted {
+				markModelPersisted(registrant, model)
+			}
+		}
+	}
+	for registrant, models := range state.comps {
+		for model, comps := range models {
+			for comp, persisted := range comps {
+				if persisted {
+					markComponentPersisted(registrant, model, comp)
+				}
+			}
+		}
+	}
 }
 
 func addEntriesInCompUpdateList(modelEntry *ModelCSV, compEntries []component.ComponentDefinition, compList []*ComponentCSV) []*ComponentCSV {
@@ -365,8 +387,6 @@ func verifyAndUpdateSpreadsheetWithState(
 	}()
 
 	state := newPersistedIdentityState()
-	syncModelsGlobal := modelCSVFilePath == ""
-	syncCompsGlobal := componentCSVFilePath == ""
 
 	var modelSeedInfo, compSeedInfo os.FileInfo
 
@@ -399,6 +419,7 @@ func verifyAndUpdateSpreadsheetWithState(
 	} else {
 		state.comps = cloneCompsMap(RegistrantToModelsToComponentsMap)
 	}
+	syncPersistedIdentityState(state)
 
 	entriesToBeAddedInCompSheet := []*ComponentCSV{}
 	entriesToBeAddedInModelSheet := []*ModelCSV{}
@@ -449,9 +470,7 @@ func verifyAndUpdateSpreadsheetWithState(
 					if entry != nil {
 						delete(pendingModels, modelIdentityKey{entry.Registrant, entry.Model})
 						markModelInMap(state.models, entry.Registrant, entry.Model)
-						if syncModelsGlobal {
-							markModelPersisted(entry.Registrant, entry.Model)
-						}
+						markModelPersisted(entry.Registrant, entry.Model)
 					}
 				}
 			},
@@ -496,9 +515,7 @@ func verifyAndUpdateSpreadsheetWithState(
 					if entry != nil {
 						delete(pendingComps, compIdentityKey{entry.Registrant, entry.Model, entry.Component})
 						markCompInMap(state.comps, entry.Registrant, entry.Model, entry.Component)
-						if syncCompsGlobal {
-							markComponentPersisted(entry.Registrant, entry.Model, entry.Component)
-						}
+						markComponentPersisted(entry.Registrant, entry.Model, entry.Component)
 					}
 				}
 			},

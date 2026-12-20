@@ -136,6 +136,27 @@ func TestProcessModelToModelsMap(t *testing.T) {
 	assert.Equal(t, "istio", list[0].Model)
 }
 
+func TestProcessModelMapsPreserveIdentitiesAcrossFilteredInputs(t *testing.T) {
+	resetSpreadsheetGlobals(t, 100, 100)
+
+	RegistrantToModelsMap["meshery"] = map[string]bool{"kubernetes": true}
+	RegistrantToModelsToComponentsMap["meshery"] = map[string]map[string]bool{
+		"kubernetes": {"Pod": true},
+	}
+
+	ProcessModelToModelsMap([]ModelCSV{{Registrant: "meshery", Model: "istio"}})
+	ProcessModelToComponentsMap(map[string]map[string][]ComponentCSV{
+		"meshery": {
+			"istio": {{Component: "VirtualService"}},
+		},
+	})
+
+	assert.True(t, RegistrantToModelsMap["meshery"]["kubernetes"])
+	assert.True(t, RegistrantToModelsMap["meshery"]["istio"])
+	assert.True(t, RegistrantToModelsToComponentsMap["meshery"]["kubernetes"]["Pod"])
+	assert.True(t, RegistrantToModelsToComponentsMap["meshery"]["istio"]["VirtualService"])
+}
+
 func TestAddEntriesInCompUpdateList(t *testing.T) {
 	resetSpreadsheetGlobals(t, 100, 100)
 
@@ -1065,6 +1086,49 @@ func TestVerifyandUpdateSpreadsheetWithPreloadedStateSynchronizesGlobalDedup(t *
 
 	assert.Equal(t, int32(1), modelRequests.Load(), "a persisted model must append only once")
 	assert.Equal(t, int32(1), compRequests.Load(), "a persisted component must append only once")
+}
+
+func TestVerifyandUpdateSpreadsheetWithLocalCSVSynchronizesGlobalDedup(t *testing.T) {
+	resetSpreadsheetGlobals(t, 1, 1)
+	Log = nil
+
+	dir := t.TempDir()
+	modelCSVPath := filepath.Join(dir, "Models.csv")
+	compCSVPath := filepath.Join(dir, "Components.csv")
+	require.NoError(t, os.WriteFile(modelCSVPath, []byte(",,,,\nregistrant,modelDisplayName,model,sourceURL,publishToRegistry\nmeshery,Kubernetes,kubernetes,,\n"), 0o600))
+	require.NoError(t, os.WriteFile(compCSVPath, []byte(",,,,\nregistrant,model,component,schema,capabilities\nmeshery,kubernetes,Pod,{},[]\n"), 0o600))
+
+	first := make(chan SpreadsheetData, 1)
+	first <- SpreadsheetData{
+		Model:      &ModelCSV{Registrant: "meshery", Model: "istio"},
+		Components: []component.ComponentDefinition{makeComponentDef("VirtualService")},
+	}
+	close(first)
+	require.NoError(t, verifyAndUpdateSpreadsheet("", nil, first, "", modelCSVPath, compCSVPath))
+
+	assert.True(t, RegistrantToModelsMap["meshery"]["kubernetes"])
+	assert.True(t, RegistrantToModelsMap["meshery"]["istio"])
+	assert.True(t, RegistrantToModelsToComponentsMap["meshery"]["kubernetes"]["Pod"])
+	assert.True(t, RegistrantToModelsToComponentsMap["meshery"]["istio"]["VirtualService"])
+
+	var requests atomic.Int32
+	srv := newTestSheetsService(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"spreadsheetId":"sheet-1"}`))
+	})
+	second := make(chan SpreadsheetData, 2)
+	second <- SpreadsheetData{
+		Model:      &ModelCSV{Registrant: "meshery", Model: "kubernetes"},
+		Components: []component.ComponentDefinition{makeComponentDef("Pod")},
+	}
+	second <- SpreadsheetData{
+		Model:      &ModelCSV{Registrant: "meshery", Model: "istio"},
+		Components: []component.ComponentDefinition{makeComponentDef("VirtualService")},
+	}
+	close(second)
+	require.NoError(t, verifyAndUpdateSpreadsheet("", srv, second, "sheet-1", "", ""))
+	assert.Zero(t, requests.Load(), "local CSV persistence must suppress a later duplicate remote append")
 }
 
 func TestInvokeGenerationFromSheetPropagatesSpreadsheetFailure(t *testing.T) {
