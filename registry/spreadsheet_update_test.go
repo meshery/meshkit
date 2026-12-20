@@ -192,6 +192,7 @@ func TestAppendSheet(t *testing.T) {
 		err := appendSheet(nil, "", "sheet-1", ModelsSheetAppendRange, [][]interface{}{{"meshery", "k8s"}})
 		require.Error(t, err)
 		assert.Equal(t, ErrAppendToSheetCode, meshkiterrors.GetCode(err))
+		assert.True(t, isNonRetryableAppendError(err), "missing Sheets service must not be retried")
 	})
 
 	t.Run("no variadic csvPaths appends to remote sheets service", func(t *testing.T) {

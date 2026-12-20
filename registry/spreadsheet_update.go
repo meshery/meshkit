@@ -1119,7 +1119,9 @@ func appendSheet(srv *sheets.Service, cred, sheetId, appendRange string, values 
 		return nil
 	} else {
 		if srv == nil {
-			return ErrAppendToSheet(fmt.Errorf("sheets service is nil"), sheetId)
+			return &nonRetryableAppendError{
+				err: ErrAppendToSheet(fmt.Errorf("sheets service is nil"), sheetId),
+			}
 		}
 		_, err := srv.Spreadsheets.Values.Append(sheetId, appendRange, &sheets.ValueRange{
 			MajorDimension: "ROWS",
