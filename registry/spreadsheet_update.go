@@ -365,8 +365,8 @@ func verifyAndUpdateSpreadsheetWithState(
 	}()
 
 	state := newPersistedIdentityState()
-	syncModelsGlobal := modelCSVFilePath == "" && preloaded == nil
-	syncCompsGlobal := componentCSVFilePath == "" && preloaded == nil
+	syncModelsGlobal := modelCSVFilePath == ""
+	syncCompsGlobal := componentCSVFilePath == ""
 
 	var modelSeedInfo, compSeedInfo os.FileInfo
 

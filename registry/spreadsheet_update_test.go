@@ -1028,6 +1028,45 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 	})
 }
 
+func TestVerifyandUpdateSpreadsheetWithPreloadedStateSynchronizesGlobalDedup(t *testing.T) {
+	resetSpreadsheetGlobals(t, 1, 1)
+	Log = nil
+
+	var modelRequests, compRequests atomic.Int32
+	srv := newTestSheetsService(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, ModelsSheetAppendRange) {
+			modelRequests.Add(1)
+		} else if strings.Contains(r.URL.Path, ComponentsSheetAppendRange) {
+			compRequests.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"spreadsheetId":"sheet-1"}`))
+	})
+
+	preloaded := newPersistedIdentityState()
+	first := make(chan SpreadsheetData, 1)
+	first <- SpreadsheetData{
+		Model:      &ModelCSV{Registrant: "meshery", Model: "kubernetes"},
+		Components: []component.ComponentDefinition{makeComponentDef("Pod")},
+	}
+	close(first)
+	require.NoError(t, verifyAndUpdateSpreadsheetWithState("", srv, first, "sheet-1", "", "", preloaded))
+
+	assert.True(t, RegistrantToModelsMap["meshery"]["kubernetes"])
+	assert.True(t, RegistrantToModelsToComponentsMap["meshery"]["kubernetes"]["Pod"])
+
+	second := make(chan SpreadsheetData, 1)
+	second <- SpreadsheetData{
+		Model:      &ModelCSV{Registrant: "meshery", Model: "kubernetes"},
+		Components: []component.ComponentDefinition{makeComponentDef("Pod")},
+	}
+	close(second)
+	require.NoError(t, verifyAndUpdateSpreadsheet("", srv, second, "sheet-1", "", ""))
+
+	assert.Equal(t, int32(1), modelRequests.Load(), "a persisted model must append only once")
+	assert.Equal(t, int32(1), compRequests.Load(), "a persisted component must append only once")
+}
+
 func TestInvokeGenerationFromSheetPropagatesSpreadsheetFailure(t *testing.T) {
 	resetSpreadsheetGlobals(t, 1, 1)
 	prevLog, prevLogErr, prevGen := Log, LogError, newGenerator
