@@ -75,6 +75,37 @@ func TestExtractZipFromBytesRefusesSpecialEntries(t *testing.T) {
 	}
 }
 
+// A trailing slash makes archive/zip report ModeDir next to the mode bits of the entry, so
+// a pipe, device or socket named like a directory must still be refused, not created as a directory.
+func TestExtractZipFromBytesRefusesSpecialEntriesNamedLikeDirectories(t *testing.T) {
+	tests := []struct {
+		name string
+		mode fs.FileMode
+	}{
+		{"character device", fs.ModeDevice | fs.ModeCharDevice | 0o644},
+		{"block device", fs.ModeDevice | 0o644},
+		{"named pipe", fs.ModeNamedPipe | 0o644},
+		{"socket", fs.ModeSocket | 0o644},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			zw := zip.NewWriter(&buf)
+			header := &zip.FileHeader{Name: "special/"}
+			header.SetMode(tc.mode)
+			_, err := zw.CreateHeader(header)
+			assert.NoError(t, err)
+			assert.NoError(t, zw.Close())
+
+			outputDir := t.TempDir()
+			err = files.ExtractZipFromBytes(buf.Bytes(), outputDir)
+			assert.ErrorContains(t, err, `archive entry "special/" is not a regular file or directory`)
+			_, statErr := os.Lstat(filepath.Join(outputDir, "special"))
+			assert.ErrorIs(t, statErr, fs.ErrNotExist)
+		})
+	}
+}
+
 // Regular files and directories must keep extracting, in both formats.
 func TestExtractZipFromBytesKeepsRegularFilesAndDirectories(t *testing.T) {
 	var buf bytes.Buffer
