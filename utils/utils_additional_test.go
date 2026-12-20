@@ -8,9 +8,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	yamlnew "go.yaml.in/yaml/v3"
+	"gopkg.in/yaml.v3"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -146,6 +150,9 @@ func TestExtractDomainFromURL(t *testing.T) {
 		{"https://www.example.com/path", "example.com"},
 		{"https://sub.domain.example.com", "example.com"},
 		{"https://github.com/user/repo", "github.com"},
+		{"https://foo-bar.com/path", "foo-bar.com"},
+		{"https://my-site.io", "my-site.io"},
+		{"https://my-site.example.com", "example.com"},
 	}
 	for _, tt := range tests {
 		got := ExtractDomainFromURL(tt.input)
@@ -276,17 +283,27 @@ func TestMarshal(t *testing.T) {
 }
 
 func TestYAMLToJSON(t *testing.T) {
-	yaml := []byte("name: test\ncount: 42\n")
-	result, err := YAMLToJSON(yaml)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	tests := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"string keys", "name: test\ncount: 42\n", `{"count":42,"name":"test"}`},
+		{"int key", "1: a\n", `{"1":"a"}`},
+		{"bool key", "true: x\n", `{"true":"x"}`},
+		{"int key inside a list", "- 2: b\n", `[{"2":"b"}]`},
+		{"int key under a string key", "top:\n  3: c\n", `{"top":{"3":"c"}}`},
 	}
-	var check map[string]interface{}
-	if err := json.Unmarshal(result, &check); err != nil {
-		t.Fatalf("result is not valid JSON: %v", err)
-	}
-	if check["name"] != "test" {
-		t.Errorf("expected name=test, got %v", check["name"])
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := YAMLToJSON([]byte(tt.yaml))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("got %s, want %s", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -299,8 +316,8 @@ func TestYAMLToJSON_Invalid(t *testing.T) {
 
 func TestConvertMapInterfaceMapString(t *testing.T) {
 	input := map[interface{}]interface{}{
-		"key":   "value",
-		123:     "number-key",
+		"key": "value",
+		123:   "number-key",
 		"nested": map[interface{}]interface{}{
 			"inner": "data",
 		},
@@ -319,16 +336,43 @@ func TestConvertMapInterfaceMapString(t *testing.T) {
 }
 
 func TestConvertToJSONCompatible(t *testing.T) {
-	input := map[interface{}]interface{}{
-		"name": "test",
+	tests := []struct {
+		name  string
+		input interface{}
+		want  interface{}
+	}{
+		{
+			name:  "string key",
+			input: map[interface{}]interface{}{"name": "test"},
+			want:  map[string]interface{}{"name": "test"},
+		},
+		{
+			name:  "non-string keys",
+			input: map[interface{}]interface{}{1: "a", true: "b"},
+			want:  map[string]interface{}{"1": "a", "true": "b"},
+		},
+		{
+			name:  "map inside a list",
+			input: []interface{}{map[interface{}]interface{}{2: "b"}},
+			want:  []interface{}{map[string]interface{}{"2": "b"}},
+		},
+		{
+			name:  "map under a string-keyed map",
+			input: map[string]interface{}{"top": map[interface{}]interface{}{3: "c"}},
+			want:  map[string]interface{}{"top": map[string]interface{}{"3": "c"}},
+		},
+		{
+			name:  "scalar",
+			input: "plain",
+			want:  "plain",
+		},
 	}
-	result := ConvertToJSONCompatible(input)
-	m, ok := result.(map[string]interface{})
-	if !ok {
-		t.Fatal("expected map[string]interface{}")
-	}
-	if m["name"] != "test" {
-		t.Errorf("expected name=test, got %v", m["name"])
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ConvertToJSONCompatible(tt.input); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %#v, want %#v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -344,18 +388,18 @@ func TestIsClosed(t *testing.T) {
 }
 
 func TestIsClosed_OpenWithBufferedValue(t *testing.T) {
-	// IsClosed uses a select-receive: if the channel has a buffered value it
-	// will be consumed and the function returns true, even though the channel
-	// is actually still open. This test documents and pins that known limitation
-	// so any future change to the behavior is caught explicitly.
+	// IsClosed uses a select-receive, so for an OPEN channel that happens to
+	// have a buffered value it consumes that value. It must still report the
+	// channel as open (not closed): a successful receive (ok == true) means the
+	// channel is not closed.
 	ch := make(chan int, 1)
 	ch <- 42
 
 	result := IsClosed(ch)
 
-	// The buffered receive is treated as "closed" by the current implementation.
-	if !result {
-		t.Error("expected IsClosed to return true for open channel with buffered value (known behavior)")
+	// An open channel must never be reported as closed, even with a buffered value.
+	if result {
+		t.Error("expected IsClosed to return false for an open channel with a buffered value")
 	}
 	// The value must have been consumed; the channel should now be empty.
 	select {
@@ -365,6 +409,21 @@ func TestIsClosed_OpenWithBufferedValue(t *testing.T) {
 		}
 	default:
 		// channel is empty — correct
+	}
+}
+
+func TestIsClosed_ClosedWithBufferedValue(t *testing.T) {
+	ch := make(chan int, 1)
+	ch <- 42
+	close(ch)
+
+	// First probe consumes the remaining buffered value and reports false.
+	if IsClosed(ch) {
+		t.Error("expected IsClosed to return false while closed channel still holds a buffered value")
+	}
+	// After the buffered value is drained, the next probe observes closure and reports true.
+	if !IsClosed(ch) {
+		t.Error("expected IsClosed to return true once closed channel is drained")
 	}
 }
 
@@ -451,6 +510,59 @@ func TestWriteYamlToFile(t *testing.T) {
 	}
 	if len(content) == 0 {
 		t.Error("expected non-empty file")
+	}
+}
+
+// A text that starts with a line break keeps it in the file
+// (meshery/meshkit issue 1320).
+func TestWriteYamlToFile_KeepsLeadingNewline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "configmap.yaml")
+	script := "\n#!/bin/sh\necho ready\n"
+	data := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"data":       map[string]string{"start.sh": script, "empty-first-line": "\n"},
+	}
+	if err := WriteYamlToFile(path, data); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	var check struct {
+		Data map[string]string `yaml:"data"`
+	}
+	if err := yamlnew.Unmarshal(content, &check); err != nil {
+		t.Fatalf("file is not valid YAML: %v\n%s", err, content)
+	}
+	if got := check.Data["start.sh"]; got != script {
+		t.Errorf("start.sh = %q, want %q; file:\n%s", got, script, content)
+	}
+	if got := check.Data["empty-first-line"]; got != "\n" {
+		t.Errorf("empty-first-line = %q, want %q; file:\n%s", got, "\n", content)
+	}
+}
+
+// legacyYAMLText writes itself as a node of gopkg.in/yaml.v3, as types in the
+// projects that import MeshKit can.
+type legacyYAMLText struct{ text string }
+
+func (l legacyYAMLText) MarshalYAML() (interface{}, error) {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: l.text}, nil
+}
+
+func TestWriteYamlToFile_LegacyYAMLType(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.yaml")
+	if err := WriteYamlToFile(path, map[string]legacyYAMLText{"name": {text: "meshery"}}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if got, want := string(content), "name: meshery\n"; got != want {
+		t.Errorf("file = %q, want %q", got, want)
 	}
 }
 
@@ -646,8 +758,7 @@ func TestIsZip(t *testing.T) {
 
 func TestIsYaml(t *testing.T) {
 	dir := t.TempDir()
-	// YAML content is detected as text/plain. The readData function reads 512 bytes,
-	// so the file needs enough text content to be detected as text/plain.
+	// YAML content is detected as text/plain from up to 512 bytes read by readData.
 	yamlContent := strings.Repeat("name: test\ncount: 42\ndescription: some description value here\n", 20)
 	yamlPath := filepath.Join(dir, "test.yaml")
 	if err := os.WriteFile(yamlPath, []byte(yamlContent), 0644); err != nil {
@@ -686,6 +797,53 @@ func TestGetAllVersionDirsSortedDesc(t *testing.T) {
 	}
 }
 
+func TestGetAllVersionDirsSortedDesc_ReleaseAbovePreRelease(t *testing.T) {
+	dir := t.TempDir()
+	versions := []string{"v1.32.0-alpha.3", "v1.32.0", "v1.32.0-1", "v1.32.0-rc.1", "v1.31.2"}
+	for _, v := range versions {
+		if err := os.Mkdir(filepath.Join(dir, v), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result, err := GetAllVersionDirsSortedDesc(dir)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"v1.32.0", "v1.32.0-rc.1", "v1.32.0-alpha.3", "v1.32.0-1", "v1.31.2"}
+	got := make([]string, len(result))
+	for i, r := range result {
+		got[i] = filepath.Base(r)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("expected order %v, got %v", want, got)
+	}
+}
+
+func TestCompareVersions_PreRelease(t *testing.T) {
+	tests := []struct {
+		greater, lesser string
+	}{
+		{"1.0.0", "1.0.0-rc.1"},
+		{"1.0.0", "1.0.0-1"},
+		{"v1.32.0", "v1.32.0-1"},
+		{"1.0.0-2", "1.0.0-1"},
+		{"1.0.0-rc.1", "1.0.0-1"},
+		{"1.0.0-rc.1", "1.0.0-alpha.3"},
+		{"1.0.0-alpha.10", "1.0.0-alpha.2"},
+		{"1.0.0-alpha.1", "1.0.0-alpha"},
+		{"1.0.1-alpha", "1.0.0"},
+	}
+	for _, tt := range tests {
+		if got := compareVersions(tt.greater, tt.lesser); got <= 0 {
+			t.Errorf("compareVersions(%q, %q) = %d, want > 0", tt.greater, tt.lesser, got)
+		}
+		if got := compareVersions(tt.lesser, tt.greater); got >= 0 {
+			t.Errorf("compareVersions(%q, %q) = %d, want < 0", tt.lesser, tt.greater, got)
+		}
+	}
+}
+
 func TestGetAllVersionDirsSortedDesc_Empty(t *testing.T) {
 	dir := t.TempDir()
 	_, err := GetAllVersionDirsSortedDesc(dir)
@@ -703,9 +861,9 @@ func TestGetAllVersionDirsSortedDesc_NonExistent(t *testing.T) {
 
 func TestFindEntityType(t *testing.T) {
 	tests := []struct {
-		name      string
-		schema    string
-		wantErr   bool
+		name    string
+		schema  string
+		wantErr bool
 	}{
 		{"relationship", `{"schemaVersion":"relationships.meshery.io/v1"}`, false},
 		{"component", `{"schemaVersion":"components.meshery.io/v1"}`, false},
@@ -762,5 +920,21 @@ func TestTarWriter_CompressMultiple(t *testing.T) {
 	tw.Close()
 	if tw.Buffer.Len() == 0 {
 		t.Error("expected non-empty buffer")
+	}
+}
+
+func TestRandomAlphabetCharset(t *testing.T) {
+	if len(randomAlphabetCharset) != 26 {
+		t.Fatalf("expected 26 characters, got %d", len(randomAlphabetCharset))
+	}
+	seen := make(map[rune]bool)
+	for _, r := range randomAlphabetCharset {
+		if r < 'a' || r > 'z' {
+			t.Errorf("unexpected character %q", r)
+		}
+		if seen[r] {
+			t.Errorf("duplicate character %q", r)
+		}
+		seen[r] = true
 	}
 }

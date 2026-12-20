@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"cuelang.org/go/cue"
 	"github.com/meshery/meshkit/utils"
@@ -58,6 +59,37 @@ var OpenAPISpecPathConfig = CuePathConfig{
 
 var Configs = []CuePathConfig{DefaultPathConfig, DefaultPathConfig2}
 
+// firstVersionPath is the entry of spec.versions the default paths point at.
+const firstVersionPath = "spec.versions[0]"
+
+// forVersion returns the config with its version and schema paths pointing at
+// the entry of spec.versions with the given index instead of the first one.
+func (c CuePathConfig) forVersion(index int) CuePathConfig {
+	entry := fmt.Sprintf("spec.versions[%d]", index)
+	c.VersionPath = strings.Replace(c.VersionPath, firstVersionPath, entry, 1)
+	c.SpecPath = strings.Replace(c.SpecPath, firstVersionPath, entry, 1)
+	return c
+}
+
+// servedVersionIndex returns the index of the first entry of spec.versions the
+// API server serves. A CRD can keep a retired version at the head of the list
+// with "served: false" (longhorn's v1beta1 next to v1beta2), and no resource of
+// that version can be created. An entry that does not say whether it is served
+// counts as served, and the first entry is used when none is served.
+func servedVersionIndex(crd cue.Value) int {
+	versions, err := crd.LookupPath(cue.ParsePath("spec.versions")).List()
+	if err != nil {
+		return 0
+	}
+	for index := 0; versions.Next(); index++ {
+		served, err := versions.Value().LookupPath(cue.ParsePath("served")).Bool()
+		if err != nil || served {
+			return index
+		}
+	}
+	return 0
+}
+
 func IncludeComponentBasedOnGroup(resource string, groupFilter string) (bool, error) {
 	if groupFilter == "" {
 		return true, nil
@@ -89,9 +121,11 @@ func Generate(resource string) (component.ComponentDefinition, error) {
 		return cmp, err
 	}
 
+	versionIndex := servedVersionIndex(crdCue)
+
 	var schema string
 	for _, cfg := range Configs {
-		schema, err = getSchema(crdCue, cfg)
+		schema, err = getSchema(crdCue, cfg.forVersion(versionIndex))
 		if err == nil {
 			break
 		}
@@ -101,7 +135,7 @@ func Generate(resource string) (component.ComponentDefinition, error) {
 	if err != nil {
 		return cmp, err
 	}
-	version, err := extractCueValueFromPath(crdCue, DefaultPathConfig.VersionPath)
+	version, err := extractCueValueFromPath(crdCue, DefaultPathConfig.forVersion(versionIndex).VersionPath)
 	if err != nil {
 		return cmp, err
 	}
@@ -161,7 +195,11 @@ func UpdateProperties(fieldVal cue.Value, cuePath cue.Path, group string) (map[s
 		return true
 	}, func(c cue.Value) {
 		val := c.LookupPath(cue.ParsePath(`"x-kubernetes-preserve-unknown-fields"`))
-		if val.Exists() {
+		// Only a schema node carries the keyword, as a boolean. A properties map
+		// can also contain a property *named* x-kubernetes-preserve-unknown-fields
+		// (for example the CRD JSONSchemaProps schema); its value is a schema
+		// object, and rewriting that map would destroy its sibling properties.
+		if preserve, err := val.Bool(); err == nil && preserve {
 			child := val.Path().Selectors()
 			childM := child[len(rootPath):(len(child) - 1)]
 			pathSelectors = append(pathSelectors, childM)

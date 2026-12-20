@@ -19,6 +19,7 @@ import (
 	"github.com/meshery/meshkit/generators"
 	"github.com/meshery/meshkit/generators/models"
 	"github.com/meshery/meshkit/models/meshmodel/entity"
+	meshmodel "github.com/meshery/meshkit/models/meshmodel/registry"
 	"github.com/meshery/meshkit/utils"
 	"github.com/meshery/meshkit/utils/csv"
 	"github.com/meshery/meshkit/utils/store"
@@ -245,7 +246,8 @@ func NewModelCSVHelper(sheetURL, spreadsheetName string, spreadsheetID int64, lo
 }
 
 func (mch *ModelCSVHelper) ParseModelsSheet(parseForDocs bool, modelName string) error {
-	ch := make(chan ModelCSV, 1)
+	// Each row must be consumed before the parser can signal completion.
+	ch := make(chan ModelCSV)
 	errorChan := make(chan error, 1)
 	csvReader, err := csv.NewCSVParser[ModelCSV](mch.CSVPath, rowIndex, nil, func(columns []string, currentRow []string) bool {
 		index := 0
@@ -267,12 +269,16 @@ func (mch *ModelCSVHelper) ParseModelsSheet(parseForDocs bool, modelName string)
 	}
 
 	go func() {
+		defer close(errorChan)
 		Log.Info("Parsing Models...")
+
 		err := csvReader.Parse(ch, errorChan)
 		if err != nil {
 			errorChan <- err
 		}
 	}()
+
+	var parseErr error
 	for {
 		select {
 
@@ -281,11 +287,13 @@ func (mch *ModelCSVHelper) ParseModelsSheet(parseForDocs bool, modelName string)
 				continue
 			}
 			mch.Models = append(mch.Models, data)
-		case err := <-errorChan:
-			return files.ErrFileRead(err)
-
-		case <-csvReader.Context.Done():
-			return nil
+		case err, open := <-errorChan:
+			// Parse cancels its context before returning its error. Wait for
+			// the producer to finish forwarding errors before returning.
+			if !open {
+				return parseErr
+			}
+			parseErr = err
 		}
 	}
 }
@@ -634,7 +642,7 @@ func GenerateComponentsFromPkg(pkg models.Package, compDirPath string, defVersio
 		if comp.Model != nil && comp.Model.Metadata != nil && comp.Model.Metadata.AdditionalProperties != nil {
 			modelDef.Metadata.AdditionalProperties["source_uri"] = comp.Model.Metadata.AdditionalProperties["source_uri"]
 		}
-		comp.Model = &modelDef
+		comp.Model = meshmodel.ModelDefinitionToV1beta2(modelDef)
 
 		AssignDefaultsForCompDefs(&comp, &modelDef)
 		alreadyExists, err := comp.WriteComponentDefinition(compDirPath, "json")
@@ -777,11 +785,29 @@ func logModelGenerationSummary(modelToCompGenerateTracker *store.GenerticThreadS
 	Log.Info(fmt.Sprintf("-----------------------------\n-----------------------------\nGenerated %d models and %d components", totalAggregateModel, totalAggregateComponents))
 }
 
+func logModelCompletion(modelName, modelDisplayName string, extractedComponents int) {
+	Log.Infof("Current model: %s - extracted %d components for %s (%s)", modelName, extractedComponents, modelDisplayName, modelName)
+}
+
+func logModelNoChange(modelName, modelDisplayName string) {
+	Log.Infof("Current model: %s - no change in components for %s (%s)", modelName, modelDisplayName, modelName)
+}
+
+// newGenerator builds the package manager for a model's registrant. Tests
+// replace it to simulate slow or failing sources without network access.
+var newGenerator = generators.NewGenerator
+
+// newModelDeadline starts the per-model timeout. Tests replace it to fire the
+// deadline at a chosen point in generation rather than after wall-clock time.
+var newModelDeadline = func(timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), timeout)
+}
+
 // This function serves dual purposes: it is invoked either via the UI generation or a spreadsheet. Based on the invocation source, the logger configuration is dynamically set to either output solely to the terminal or to a multi-writer.
 
 // Steps Involved:
 
-//  1. Sheet Parsing: Parse the three sheets and prepare their respective csvHelper instances.
+//  1. Sheet Parsing: Parse the models and components, and parse relationships when a source is available.
 //  2. Registrant-Based Processing:
 //     2.1 Meshery: Use the Meshery components sheet as the source.
 //     2.2 GitHub/ArtifactHub: Perform additional steps, such as determining the registrant type via the URL and generating a package. This package serves as the basis for component generation (refer to the MeshKit function for details).
@@ -803,7 +829,6 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 	url := GoogleSpreadSheetURL + spreadsheeetID
 	totalAvailableModels := 0
 	spreadsheeetChan := make(chan SpreadsheetData)
-	relationshipUpdateChan := make(chan RelationshipCSV)
 
 	// Set default timeout if not specified
 	if opts.ModelTimeout == 0 {
@@ -837,9 +862,12 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 	if err != nil {
 		return err
 	}
-	relationshipCSVHelper, err := parseRelationshipSheet(url, modelName, relationshipSheetID, relationshipCSVFilePath)
-	if err != nil {
-		return err
+	var relationshipCSVHelper *RelationshipCSVHelper
+	if relationshipCSVFilePath != "" || spreadsheeetID != "" {
+		relationshipCSVHelper, err = parseRelationshipSheet(url, modelName, relationshipSheetID, relationshipCSVFilePath)
+		if err != nil {
+			return err
+		}
 	}
 	var wgForSpreadsheetUpdate sync.WaitGroup
 	wgForSpreadsheetUpdate.Add(1)
@@ -847,16 +875,6 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 	go func() {
 		ProcessModelToComponentsMap(componentCSVHelper.Components)
 		VerifyandUpdateSpreadsheet(spreadsheeetCred, &wgForSpreadsheetUpdate, srv, spreadsheeetChan, spreadsheeetID, modelCSVFilePath, componentCSVFilePath)
-	}()
-
-	var wgForRelationshipUpdates sync.WaitGroup
-	wgForRelationshipUpdates.Add(1)
-	go func() {
-		defer wgForRelationshipUpdates.Done()
-		for updatedRelationship := range relationshipUpdateChan {
-			// Collect the updated relationships
-			relationshipCSVHelper.UpdatedRelationships = append(relationshipCSVHelper.UpdatedRelationships, updatedRelationship)
-		}
 	}()
 
 	// Pre-count models to be processed for progress tracking
@@ -908,16 +926,24 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 			Log.Debug(fmt.Sprintf("[%d/%d] Starting generation for model: %s at %s", modelNum, totalModelsToProcess, model.Model, modelStartTime.Format("15:04:05")))
 
 			// Create context with per-model timeout
-			modelCtx, modelCancel := context.WithTimeout(context.Background(), opts.ModelTimeout)
+			modelCtx, modelCancel := newModelDeadline(opts.ModelTimeout)
 			defer modelCancel()
 
 			// Channel to receive generation result
 			done := make(chan error, 1)
+			// Stops a timed-out model from writing after this function returns.
+			gate := newModelWriteGate()
 
 			go func() {
 				var genErr error
 
 				if utils.ReplaceSpacesAndConvertToLowercase(model.Registrant) == "meshery" {
+					// Core models are built from the local sheet, so the whole
+					// generation is a write phase.
+					if !gate.begin() {
+						return
+					}
+					defer gate.end()
 					genErr = GenerateDefsForCoreRegistrant(model, componentCSVHelper, path, modelName)
 					done <- genErr
 					return
@@ -925,7 +951,7 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 
 				Log.Debug(fmt.Sprintf("Model %s: Creating generator for registrant: %s, source: %s", model.Model, model.Registrant, model.SourceURL))
 
-				generator, genErr := generators.NewGenerator(model.Registrant, model.SourceURL, model.Model)
+				generator, genErr := newGenerator(model.Registrant, model.SourceURL, model.Model)
 				if genErr != nil {
 					done <- ErrGenerateModel(genErr, model.Model)
 					return
@@ -956,6 +982,15 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 					done <- ErrGenerateModel(fmt.Errorf("no components found for model"), model.Model)
 					return
 				}
+
+				// Everything from here on writes to disk. If the model timed out
+				// while its package was being fetched, return without touching
+				// shared state: the caller has reported the timeout and may have
+				// returned.
+				if !gate.begin() {
+					return
+				}
+				defer gate.end()
 
 				Log.Debug(fmt.Sprintf("Model %s: Generated %d components, creating directories", model.Model, lengthOfComps))
 
@@ -992,7 +1027,7 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 					if comp.Model != nil && comp.Model.Metadata != nil && comp.Model.Metadata.AdditionalProperties != nil {
 						modelDef.Metadata.AdditionalProperties["source_uri"] = comp.Model.Metadata.AdditionalProperties["source_uri"]
 					}
-					comp.Model = modelDef
+					comp.Model = meshmodel.ModelDefinitionToV1beta2(*modelDef)
 
 					AssignDefaultsForCompDefs(&comp, modelDef)
 					compAlreadyExist, writeErr := comp.WriteComponentDefinition(compDirPath, "json")
@@ -1010,7 +1045,7 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 						done <- ErrGenerateModel(fmt.Errorf("no components found for model"), model.Model)
 						return
 					}
-					Log.Info(fmt.Sprintf("Current model: %s — extracted %d components for %s (%s)", model.Model, lengthOfComps, model.ModelDisplayName, model.Model))
+					logModelCompletion(model.Model, model.ModelDisplayName, lengthOfComps)
 				} else {
 					if len(comps) > 0 {
 						log.Info("Model already exists: ", model.Model)
@@ -1034,44 +1069,76 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 			}()
 
 			// Wait for generation to complete or timeout
+			var genErr error
 			select {
-			case genErr := <-done:
-				elapsed := time.Since(modelStartTime)
-				if genErr != nil {
-					// Check if this is a skip error
-					if meshkitErr, ok := genErr.(*errors.Error); ok && meshkitErr.Code == ErrModelSkippedCode {
-						progressTracker.IncrementSkipped()
-						Log.Debug(fmt.Sprintf("Model %s: SKIPPED in %v - %v", model.Model, elapsed.Round(time.Millisecond), genErr))
-					} else {
-						progressTracker.IncrementFailure()
-						LogError.Error(fmt.Errorf("model %s generation failed after %v: %w", model.Model, elapsed.Round(time.Millisecond), genErr))
-						Log.Debug(fmt.Sprintf("Model %s: FAILED after %v - %v", model.Model, elapsed.Round(time.Millisecond), genErr))
-					}
-				} else {
-					progressTracker.IncrementSuccess()
-					Log.Debug(fmt.Sprintf("Model %s: SUCCESS in %v", model.Model, elapsed.Round(time.Millisecond)))
-				}
+			case genErr = <-done:
 			case <-modelCtx.Done():
-				elapsed := time.Since(modelStartTime)
-				progressTracker.IncrementFailure()
-				timeoutErr := ErrModelTimeout(model.Model, opts.ModelTimeout)
-				LogError.Error(timeoutErr)
-				Log.Info(fmt.Sprintf("Model %s: TIMEOUT after %v (limit: %v)", model.Model, elapsed.Round(time.Millisecond), opts.ModelTimeout))
+				if !gate.abandon() {
+					// Still fetching or generating: the goroutine is left
+					// behind, but it will not write anything.
+					reportModelTimeout(progressTracker, model.Model, time.Since(modelStartTime), opts.ModelTimeout)
+					return
+				}
+				// The timeout fired mid-write. Writes are local and short, so
+				// let them finish rather than leave a partial model on disk,
+				// and report the model by its actual outcome.
+				Log.Info(fmt.Sprintf("Model %s: timeout (limit: %v) reached while writing definitions, waiting for writes to finish", model.Model, opts.ModelTimeout))
+				<-gate.finished()
+				genErr = <-done
 			}
+
+			reportModelResult(progressTracker, model.Model, time.Since(modelStartTime), genErr)
 		}(model, currentModelNum)
 	}
 
 	wg.Wait()
 	close(spreadsheeetChan)
-	ProcessRelationships(relationshipCSVHelper, relationshipUpdateChan, path)
-	close(relationshipUpdateChan)
-	wgForRelationshipUpdates.Wait()
-	err = relationshipCSVHelper.UpdateRelationshipSheet(srv, spreadsheeetCred, spreadsheeetID, relationshipCSVFilePath)
-	if err == nil {
-		Log.Info("Updated relationship to sheet.")
+	if relationshipCSVHelper != nil {
+		relationshipUpdateChan := make(chan RelationshipCSV)
+		var wgForRelationshipUpdates sync.WaitGroup
+		wgForRelationshipUpdates.Add(1)
+		go func() {
+			defer wgForRelationshipUpdates.Done()
+			for updatedRelationship := range relationshipUpdateChan {
+				relationshipCSVHelper.UpdatedRelationships = append(relationshipCSVHelper.UpdatedRelationships, updatedRelationship)
+			}
+		}()
+
+		ProcessRelationships(relationshipCSVHelper, relationshipUpdateChan, path)
+		close(relationshipUpdateChan)
+		wgForRelationshipUpdates.Wait()
+		err = relationshipCSVHelper.UpdateRelationshipSheet(srv, spreadsheeetCred, spreadsheeetID, relationshipCSVFilePath)
+		if err == nil {
+			Log.Info("Updated relationship to sheet.")
+		}
 	}
 	wgForSpreadsheetUpdate.Wait()
 	return nil
+}
+
+// reportModelResult records the outcome of a model whose generation finished.
+func reportModelResult(progressTracker *ProgressTracker, modelName string, elapsed time.Duration, genErr error) {
+	elapsed = elapsed.Round(time.Millisecond)
+	if genErr == nil {
+		progressTracker.IncrementSuccess()
+		Log.Debug(fmt.Sprintf("Model %s: SUCCESS in %v", modelName, elapsed))
+		return
+	}
+	if meshkitErr, ok := genErr.(*errors.Error); ok && meshkitErr.Code == ErrModelSkippedCode {
+		progressTracker.IncrementSkipped()
+		Log.Debug(fmt.Sprintf("Model %s: SKIPPED in %v - %v", modelName, elapsed, genErr))
+		return
+	}
+	progressTracker.IncrementFailure()
+	LogError.Error(fmt.Errorf("model %s generation failed after %v: %w", modelName, elapsed, genErr))
+	Log.Debug(fmt.Sprintf("Model %s: FAILED after %v - %v", modelName, elapsed, genErr))
+}
+
+// reportModelTimeout records a model that timed out before writing anything.
+func reportModelTimeout(progressTracker *ProgressTracker, modelName string, elapsed, limit time.Duration) {
+	progressTracker.IncrementFailure()
+	LogError.Error(ErrModelTimeout(modelName, limit))
+	Log.Info(fmt.Sprintf("Model %s: TIMEOUT after %v (limit: %v)", modelName, elapsed.Round(time.Millisecond), limit))
 }
 
 // For registrants eg: meshery, whose components needs to be directly created by referencing meshery/schemas repo.
@@ -1080,8 +1147,9 @@ func GenerateDefsForCoreRegistrant(model ModelCSV, ComponentCSVHelper *Component
 	var version string
 	parts := strings.Split(model.SourceURL, "/")
 	// Assuming the URL is always of the format "protocol://github.com/owner/repo/tree/definitions/{model-name}/version/components"
-	// We know the version is the 7th element (0-indexed) in the split URL
-	if len(parts) >= 8 {
+	// Split on "/", the version is element 8 (0-indexed): "https:", "", "github.com", owner, repo, "tree", "definitions", model, version.
+	// A URL with fewer than 9 elements has no version, and indexing it would panic.
+	if len(parts) >= 9 {
 		version = parts[8] // Fetch the version from the expected position
 	} else {
 		return fmt.Errorf("invalid SourceURL format: %s", model.SourceURL)
@@ -1133,7 +1201,7 @@ func GenerateDefsForCoreRegistrant(model ModelCSV, ComponentCSVHelper *Component
 					continue
 				}
 				componentDef.Status = &_status
-				componentDef.Model = modelDef
+				componentDef.Model = meshmodel.ModelDefinitionToV1beta2(*modelDef)
 				alreadyExists, err = componentDef.WriteComponentDefinition(compDirPath, "json")
 				if err != nil {
 					err = ErrGenerateComponent(err, comp.Model, componentDef.DisplayName)
@@ -1157,16 +1225,16 @@ func GenerateDefsForCoreRegistrant(model ModelCSV, ComponentCSVHelper *Component
 			err = ErrGenerateModel(fmt.Errorf("no components found for model "), model.Model)
 			return err
 		} else if len(compDefComps)-actualCompCount == 0 {
-			Log.Info(fmt.Sprintf("Current model: %s — no change in components for %s (%s)", model.Model, model.ModelDisplayName, model.Model))
+			logModelNoChange(model.Model, model.ModelDisplayName)
 		} else {
-			Log.Info(fmt.Sprintf("Current model: %s — extracted %d components for %s (%s)", model.Model, len(compDefComps)-actualCompCount, model.ModelDisplayName, model.Model))
+			logModelCompletion(model.Model, model.ModelDisplayName, len(compDefComps)-actualCompCount)
 		}
 	} else {
 		if len(compDefComps) > 0 {
 			if len(compDefComps)-actualCompCount == 0 {
 				Log.Info("Model already exists: ", model.Model)
 			} else {
-				Log.Info(fmt.Sprintf("Current model: %s — extracted %d components for %s (%s)", model.Model, len(compDefComps)-actualCompCount, model.ModelDisplayName, model.Model))
+				logModelCompletion(model.Model, model.ModelDisplayName, len(compDefComps)-actualCompCount)
 			}
 		} else {
 			err = ErrGenerateModel(fmt.Errorf("no components found for model "), model.Model)

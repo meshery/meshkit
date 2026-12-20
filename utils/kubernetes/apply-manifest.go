@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	v1 "k8s.io/api/core/v1"
@@ -28,28 +29,51 @@ type ApplyOptions struct {
 // ApplyManifest applies, updates or deletes resources as specified in ApplyOptions.
 // The namespace specified in ApplyOptions is used, if no namespace is specified then
 // the namespace from manifest is used.
-// If the the namespace does not exists, it will be created.
+// If the namespace does not exist, it is created when the credentials allow it.
+// Credentials that cannot create namespaces are still allowed through, and the
+// resource operation reports whether they can act inside the namespace.
+// An update that changes an immutable field returns the API server's error,
+// unless ApplyOptions.IgnoreErrors is set.
 func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) error {
-	manifests := strings.Split(string(contents), "\n---\n")
-	if len(manifests) > 0 && manifests[len(manifests)-1] == "\n" {
-		manifests = manifests[:len(manifests)-1]
+	manifests := splitManifests(contents)
+
+	// Number the documents that hold something to apply, so an error names the
+	// manifest a reader can find in the file rather than a chunk index.
+	var (
+		kubeClient kubernetes.Interface
+		restConfig rest.Config
+	)
+	if client != nil {
+		if client.KubeClient != nil {
+			kubeClient = client.KubeClient
+		}
+		restConfig = client.RestConfig
 	}
 
+	document := 0
+	cache := newManifestHelperCache(kubeClient, restConfig)
+	ensuredNamespaces := make(map[string]struct{})
+
 	for _, manifest := range manifests {
+		if isEmptyDocument(manifest) {
+			continue
+		}
+		document++
+
 		// create a fresh options var at each run
 		options := recvOptions
 
 		// get the runtime.Object
-		object, obj, err := GetObjectFromManifest(manifest)
+		object, _, err := GetObjectFromManifest(manifest)
 		if err != nil {
-			if recvOptions.IgnoreErrors || len(obj.GetObjectKind().GroupVersionKind().Kind) < 1 {
+			if recvOptions.IgnoreErrors {
 				continue
 			}
 
-			return err
+			return fmt.Errorf("document %d: %w", document, err)
 		}
 
-		helper, err := constructObject(client.KubeClient, client.RestConfig, object)
+		helper, err := cache.helperForObject(object)
 		if err != nil {
 			if recvOptions.IgnoreErrors {
 				continue
@@ -75,13 +99,18 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 			}
 		}
 
-		// Create namespace if it doesnt already exist
-		if err = createNamespaceIfNotExist(context.TODO(), client.KubeClient, options.Namespace); err != nil {
-			if recvOptions.IgnoreErrors {
-				continue
-			}
+		// Create namespace if it doesnt already exist (at most once per namespace in this ApplyManifest call)
+		if options.Namespace != "" {
+			if _, ok := ensuredNamespaces[options.Namespace]; !ok {
+				if err = createNamespaceIfNotExist(context.TODO(), kubeClient, options.Namespace); err != nil {
+					if recvOptions.IgnoreErrors {
+						continue
+					}
 
-			return err
+					return err
+				}
+				ensuredNamespaces[options.Namespace] = struct{}{}
+			}
 		}
 
 		if options.Delete {
@@ -101,10 +130,75 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 				}
 				return err
 			}
+			if object.GetObjectKind().GroupVersionKind().Kind == "CustomResourceDefinition" {
+				// A newly applied CRD may be referenced by subsequent documents in the same manifest.
+				cache.recordAppliedCRD(object)
+			}
 		}
 	}
 
 	return nil
+}
+
+// splitManifests splits a multi-document YAML stream on Kubernetes document
+// separators. Splitting on the literal "\n---\n" missed a separator followed by
+// a comment or trailing whitespace, and missed CRLF line endings entirely, so
+// every document after the first was dropped without an error.
+//
+// A separator is a line whose "---" is followed by whitespace or nothing. Text
+// after the marker is kept on the line, because "--- {apiVersion: v1, ...}" is
+// a document that starts and ends on the marker line. Every line is returned
+// exactly once, so a document that cannot be decoded is reported by the caller
+// rather than taking the rest of the stream down with it.
+func splitManifests(contents []byte) []string {
+	var (
+		manifests []string
+		current   strings.Builder
+	)
+	flush := func() {
+		manifests = append(manifests, current.String())
+		current.Reset()
+	}
+
+	for _, line := range strings.Split(string(contents), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if rest, ok := strings.CutPrefix(line, "---"); ok && isSeparatorRest(rest) {
+			flush()
+			// The separator itself is not content, but anything after it is.
+			if content := strings.TrimSpace(rest); content != "" && !strings.HasPrefix(content, "#") {
+				current.WriteString(line)
+				current.WriteString("\n")
+			}
+			continue
+		}
+
+		current.WriteString(line)
+		current.WriteString("\n")
+	}
+	flush()
+
+	return manifests
+}
+
+// isSeparatorRest reports whether what follows "---" turns the line into a
+// document separator: nothing, whitespace, or whitespace and a comment.
+// "----" and "---foo" are content, not separators.
+func isSeparatorRest(rest string) bool {
+	return rest == "" || rest[0] == ' ' || rest[0] == '\t'
+}
+
+// isEmptyDocument reports whether a document has nothing to apply: only
+// whitespace and comments. Decoding one fails, and continuing past it is
+// correct. Any other document that fails to decode is an error, because
+// skipping it reports a deploy that never happened as a success.
+func isEmptyDocument(manifest string) bool {
+	for _, line := range strings.Split(manifest, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			return false
+		}
+	}
+	return true
 }
 
 func GetObjectFromManifest(manifest string) (runtime.Object, *unstructured.Unstructured, error) {
@@ -118,29 +212,82 @@ func GetObjectFromManifest(manifest string) (runtime.Object, *unstructured.Unstr
 	return object, obj, nil
 }
 
-func constructObject(kubeClientset kubernetes.Interface, restConfig rest.Config, obj runtime.Object) (*resource.Helper, error) {
-	// Create a REST mapper that tracks information about the available resources in the cluster.
-	groupResources, err := restmapper.GetAPIGroupResources(kubeClientset.Discovery())
-	if err != nil {
-		return nil, err
-	}
-	rm := restmapper.NewDiscoveryRESTMapper(groupResources)
+// manifestHelperCache caches API discovery and per-GroupVersion REST clients
+// across all documents of a single ApplyManifest call.
+type manifestHelperCache struct {
+	kubeClientset kubernetes.Interface
+	restConfig    rest.Config
+	restMapper    meta.RESTMapper
+	restClients   map[schema.GroupVersion]rest.Interface
+	pendingCRDs   map[schema.GroupKind]struct{}
+}
 
-	// Get some metadata needed to make the REST request.
+func newManifestHelperCache(kubeClientset kubernetes.Interface, restConfig rest.Config) *manifestHelperCache {
+	return &manifestHelperCache{
+		kubeClientset: kubeClientset,
+		restConfig:    restConfig,
+		restClients:   make(map[schema.GroupVersion]rest.Interface),
+		pendingCRDs:   make(map[schema.GroupKind]struct{}),
+	}
+}
+
+func (c *manifestHelperCache) recordAppliedCRD(obj runtime.Object) {
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok {
+		return
+	}
+	group, _, _ := unstructured.NestedString(u.Object, "spec", "group")
+	kind, _, _ := unstructured.NestedString(u.Object, "spec", "names", "kind")
+	if group != "" && kind != "" {
+		c.pendingCRDs[schema.GroupKind{Group: group, Kind: kind}] = struct{}{}
+	}
+}
+
+func (c *manifestHelperCache) refreshMapper() error {
+	if c.kubeClientset == nil {
+		return fmt.Errorf("kubernetes client is not initialized")
+	}
+	groupResources, err := restmapper.GetAPIGroupResources(c.kubeClientset.Discovery())
+	if err != nil {
+		return err
+	}
+	c.restMapper = restmapper.NewDiscoveryRESTMapper(groupResources)
+	return nil
+}
+
+func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Helper, error) {
+	if c.restMapper == nil {
+		if err := c.refreshMapper(); err != nil {
+			return nil, err
+		}
+	}
+
 	gvk := obj.GetObjectKind().GroupVersionKind()
 	gk := schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}
-	mapping, err := rm.RESTMapping(gk, gvk.Version)
+	mapping, err := c.restMapper.RESTMapping(gk, gvk.Version)
+	if err != nil && meta.IsNoMatchError(err) {
+		if _, ok := c.pendingCRDs[gk]; ok {
+			if refreshErr := c.refreshMapper(); refreshErr != nil {
+				return nil, refreshErr
+			}
+			delete(c.pendingCRDs, gk)
+			mapping, err = c.restMapper.RESTMapping(gk, gvk.Version)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 
-	// Create a client specifically for creating the object.
-	restClient, err := newRestClient(restConfig, mapping.GroupVersionKind.GroupVersion())
-	if err != nil {
-		return nil, err
+	gv := mapping.GroupVersionKind.GroupVersion()
+	restClient, ok := c.restClients[gv]
+	if !ok {
+		restClient, err = newRestClient(c.restConfig, gv)
+		if err != nil {
+			return nil, err
+		}
+		c.restClients[gv] = restClient
 	}
 
-	// Use the REST helper to create the object in the "default" namespace.
 	return resource.NewHelper(restClient, mapping), nil
 }
 
@@ -167,10 +314,15 @@ func createObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 
 	object, err = restHelper.Create(namespace, update, obj)
 	if err != nil {
-		if kubeerror.IsAlreadyExists(err) && update {
-			object, er = restHelper.Replace(namespace, name, update, obj)
+		if update && (kubeerror.IsAlreadyExists(err) || (kubeerror.IsInvalid(err) && jobExists(restHelper, namespace, name, obj))) {
+			if er = keepJobSelector(restHelper, namespace, name, obj); er != nil {
+				return nil, er
+			}
+			object, er = replaceObject(restHelper, namespace, name, obj)
 			if er != nil {
-				if (kubeerror.IsInvalid(er) && strings.Contains(er.Error(), "field is immutable")) || (kubeerror.IsInvalid(er) && strings.Contains(er.Error(), "primary clusterIP can not be unset")) {
+				// A redeployed manifest leaves out the clusterIP the API server
+				// assigned, so this one is not a change the user asked for.
+				if kubeerror.IsInvalid(er) && strings.Contains(er.Error(), "primary clusterIP can not be unset") {
 					return object, nil
 				}
 				return nil, er
@@ -182,6 +334,96 @@ func createObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 	}
 
 	return object, nil
+}
+
+// jobExists reports whether obj is a Job that is already in the cluster. The API
+// server validates a Job's selector before it looks at the name, so a manifest
+// that repeats the live selector without the generated pod labels is refused as
+// invalid on create, not as already existing.
+func jobExists(restHelper *resource.Helper, namespace, name string, obj runtime.Object) bool {
+	if obj.GetObjectKind().GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
+		return false
+	}
+	_, err := restHelper.Get(namespace, name)
+	return err == nil
+}
+
+// keepJobSelector copies the selector and pod labels the API server generated
+// for an existing Job onto the manifest that is about to replace it. Without
+// them, replacing a Job with an unchanged manifest is rejected as a change to
+// immutable fields. A selector or pod label set in the manifest is kept, and
+// only the generated labels it leaves out are copied.
+func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj runtime.Object) error {
+	job, ok := obj.(*unstructured.Unstructured)
+	if !ok || job.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
+		return nil
+	}
+	dropNull(job.Object, "spec", "selector")
+	dropNull(job.Object, "spec", "template", "metadata", "labels")
+	own, _, err := unstructured.NestedMap(job.Object, "spec", "selector")
+	if err != nil {
+		return err
+	}
+	matchLabels, _ := own["matchLabels"].(map[string]interface{})
+	matchExpressions, _ := own["matchExpressions"].([]interface{})
+	hasOwnSelector := len(matchLabels)+len(matchExpressions) > 0
+
+	current, err := restHelper.Get(namespace, name)
+	if err != nil {
+		return err
+	}
+	live, ok := current.(*unstructured.Unstructured)
+	if !ok {
+		return nil
+	}
+	selector, found, err := unstructured.NestedMap(live.Object, "spec", "selector")
+	if err != nil || !found {
+		return err
+	}
+	// With a manual selector the pod labels are the user's own, not generated.
+	if manual, _, _ := unstructured.NestedBool(live.Object, "spec", "manualSelector"); manual {
+		return nil
+	}
+	liveLabels, _, err := unstructured.NestedStringMap(live.Object, "spec", "template", "metadata", "labels")
+	if err != nil {
+		return err
+	}
+	labels, _, err := unstructured.NestedMap(job.Object, "spec", "template", "metadata", "labels")
+	if err != nil {
+		return err
+	}
+	if labels == nil {
+		labels = map[string]interface{}{}
+	}
+	for _, key := range []string{"controller-uid", "job-name", "batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name"} {
+		value, ok := liveLabels[key]
+		if _, set := labels[key]; ok && !set {
+			labels[key] = value
+		}
+	}
+	if err := unstructured.SetNestedMap(job.Object, labels, "spec", "template", "metadata", "labels"); err != nil {
+		return err
+	}
+	if hasOwnSelector {
+		return nil
+	}
+	return unstructured.SetNestedMap(job.Object, selector, "spec", "selector")
+}
+
+// dropNull removes the first null key along path, so it reads as left out.
+func dropNull(object map[string]interface{}, path ...string) {
+	for _, key := range path {
+		value, found := object[key]
+		if found && value == nil {
+			delete(object, key)
+			return
+		}
+		next, ok := value.(map[string]interface{})
+		if !ok {
+			return
+		}
+		object = next
+	}
 }
 
 func deleteObject(restHelper *resource.Helper, namespace string, obj runtime.Object) (runtime.Object, error) {
@@ -196,11 +438,21 @@ func createNamespaceIfNotExist(ctx context.Context, kubeClientset kubernetes.Int
 	if namespace == "" {
 		return nil
 	}
+	if kubeClientset == nil {
+		return fmt.Errorf("kubernetes client is not initialized")
+	}
 
 	nsSpec := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
 	_, err := kubeClientset.CoreV1().Namespaces().Create(ctx, nsSpec, metav1.CreateOptions{})
-	if !kubeerror.IsAlreadyExists(err) {
-		return err
+	if err == nil || kubeerror.IsAlreadyExists(err) {
+		return nil
 	}
-	return nil
+	// Namespace-scoped credentials cannot create namespaces at cluster scope,
+	// even when the namespace exists and they can create resources inside it.
+	// Let the resource operation that follows report the real error
+	// instead of blocking every manifest on this pre-step.
+	if kubeerror.IsForbidden(err) {
+		return nil
+	}
+	return err
 }

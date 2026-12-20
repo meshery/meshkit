@@ -3,14 +3,120 @@ package registry
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestInvokeGenerationFromLocalCSVs(t *testing.T) {
+	const missingCSV = "missing-relationships.csv"
+	const spreadsheetID = "test-spreadsheet"
+	const relationshipSheetGID = 42
+	const interceptedDownload = "test intercepted the relationships sheet download"
+
+	previousLog, previousLogError, previousSpreadsheetURL := Log, LogError, GoogleSpreadSheetURL
+	Log = SetupLogger("local-csv-test", false, io.Discard)
+	LogError = Log
+	// A Sheets fallback must fail immediately without making a network request.
+	GoogleSpreadSheetURL = "://invalid-spreadsheet-url/"
+	t.Cleanup(func() {
+		Log, LogError, GoogleSpreadSheetURL = previousLog, previousLogError, previousSpreadsheetURL
+	})
+
+	for _, test := range []struct {
+		name              string
+		withRelationships bool
+		explicitCSV       string
+		spreadsheetID     string
+		wantError         string
+	}{
+		{name: "without a relationships CSV"},
+		{name: "with a relationships CSV", withRelationships: true},
+		{name: "with an explicitly missing relationships CSV", explicitCSV: missingCSV, wantError: missingCSV},
+		{name: "with a spreadsheet relationship source", spreadsheetID: spreadsheetID, wantError: interceptedDownload},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			inputDir := t.TempDir()
+			outputDir := t.TempDir()
+			writeCSV := func(name, content string) {
+				t.Helper()
+				require.NoError(t, os.WriteFile(filepath.Join(inputDir, name), []byte(content), 0o600))
+			}
+
+			writeCSV("Models.csv", ",,,,\n"+
+				"registrant,modelDisplayName,model,sourceURL,publishToRegistry\n"+
+				"meshery,Example,example,https://github.com/meshery/schemas/tree/definitions/example/v1.2.3/components,true\n")
+			writeCSV("Components.csv", ",,,,\n"+
+				"registrant,model,component,schema,capabilities\n"+
+				"meshery,example,Widget,{},[]\n")
+			if test.withRelationships {
+				writeCSV("Relationships.csv", ",,,,,,,\n"+
+					"Model,Version,kind,type,status,subType,PublishToRegistry,filename\n"+
+					"example,v1.2.3,edge,binding,approved,firewall,true,example-binding.json\n")
+			}
+
+			modelCSV, componentCSV, relationshipCSV, err := GetCsv(inputDir)
+			require.NoError(t, err)
+			if test.explicitCSV != "" {
+				relationshipCSV = filepath.Join(inputDir, test.explicitCSV)
+			}
+			if test.spreadsheetID != "" {
+				previousURL, previousTransport := GoogleSpreadSheetURL, http.DefaultTransport
+				t.Cleanup(func() {
+					GoogleSpreadSheetURL, http.DefaultTransport = previousURL, previousTransport
+				})
+				GoogleSpreadSheetURL = "https://sheets.example.invalid/"
+				// Intercept the download before it can overwrite the cached CSV in the user's home directory.
+				http.DefaultTransport = relationshipSheetTransport(func(req *http.Request) (*http.Response, error) {
+					if req.Method != http.MethodGet || req.URL.Host != "sheets.example.invalid" ||
+						req.URL.Query().Get("gid") != fmt.Sprint(relationshipSheetGID) {
+						return nil, fmt.Errorf("unexpected spreadsheet request: %s", req.URL)
+					}
+					return nil, errors.New(interceptedDownload)
+				})
+			}
+
+			var wg sync.WaitGroup
+			err = InvokeGenerationFromSheetWithOptions(
+				&wg, outputDir, 0, 0, test.spreadsheetID, "example", modelCSV, componentCSV, "",
+				relationshipCSV, relationshipSheetGID, nil, DefaultGenerationOptions(),
+			)
+			if test.wantError != "" {
+				require.ErrorContains(t, err, test.wantError)
+				return
+			}
+			require.NoError(t, err)
+
+			modelDir := filepath.Join(outputDir, "example", "v1.2.3", "v1.0.0")
+			require.FileExists(t, filepath.Join(modelDir, "model.json"))
+			require.FileExists(t, filepath.Join(modelDir, "components", "Widget.json"))
+			relationshipsDir := filepath.Join(modelDir, "relationships")
+			if test.withRelationships {
+				require.FileExists(t, filepath.Join(relationshipsDir, "example-binding.json"))
+			} else {
+				relationshipFiles, err := filepath.Glob(filepath.Join(relationshipsDir, "*.json"))
+				require.NoError(t, err)
+				require.Empty(t, relationshipFiles)
+			}
+		})
+	}
+}
+
+type relationshipSheetTransport func(*http.Request) (*http.Response, error)
+
+func (transport relationshipSheetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return transport(req)
+}
 
 func TestGenerationOptionsTimeoutBehavior(t *testing.T) {
 	// Test that timeout value is respected when set
@@ -280,48 +386,167 @@ func TestProgressTrackerSummary(t *testing.T) {
 
 func TestConcurrentCompletionLogsAreSingleLine(t *testing.T) {
 	// During concurrent model generation, completion logs must be emitted as a
-	// single self-contained line. Previously "Current model" and "Extracted N
-	// components" were logged as two separate lines, letting goroutines
-	// interleave them on stdout and mismatch the model name with the count.
+	// single self-contained line. Previously the model name and component count
+	// were logged in separate calls, letting goroutines interleave them on
+	// stdout and mismatch the model name with the count.
 
 	var buf bytes.Buffer
 	origLog := Log
 	Log = SetupLogger("registry-test", false, &buf)
 	defer func() { Log = origLog }()
 
-	models := []string{
-		"istio", "prometheus", "grafana", "nginx",
-		"redis", "postgres", "mongodb", "kubernetes",
-		"flagger", "argo-cd", "keycloak", "vault",
+	type completionCase struct {
+		modelName   string
+		displayName string
+		components  int
+		noChange    bool
+		want        string
 	}
-	componentCounts := []int{3, 5, 2, 8, 4, 6, 1, 10, 7, 9, 12, 11}
+	tests := []completionCase{
+		{
+			modelName:   "istio",
+			displayName: "Istio",
+			components:  3,
+			want:        "Current model: istio - extracted 3 components for Istio (istio)",
+		},
+		{
+			modelName:   "prometheus",
+			displayName: "Prometheus",
+			components:  0,
+			want:        "Current model: prometheus - extracted 0 components for Prometheus (prometheus)",
+		},
+		{
+			modelName:   "grafana",
+			displayName: "Grafana",
+			noChange:    true,
+			want:        "Current model: grafana - no change in components for Grafana (grafana)",
+		},
+		{
+			modelName:   "nginx",
+			displayName: "NGINX",
+			components:  8,
+			want:        "Current model: nginx - extracted 8 components for NGINX (nginx)",
+		},
+		{
+			modelName:   "redis",
+			displayName: "Redis",
+			components:  4,
+			want:        "Current model: redis - extracted 4 components for Redis (redis)",
+		},
+		{
+			modelName:   "postgres",
+			displayName: "PostgreSQL",
+			noChange:    true,
+			want:        "Current model: postgres - no change in components for PostgreSQL (postgres)",
+		},
+		{
+			modelName:   "mongodb",
+			displayName: "MongoDB",
+			components:  6,
+			want:        "Current model: mongodb - extracted 6 components for MongoDB (mongodb)",
+		},
+		{
+			modelName:   "kubernetes",
+			displayName: "Kubernetes",
+			components:  10,
+			want:        "Current model: kubernetes - extracted 10 components for Kubernetes (kubernetes)",
+		},
+		{
+			modelName:   "flagger",
+			displayName: "Flagger",
+			components:  7,
+			want:        "Current model: flagger - extracted 7 components for Flagger (flagger)",
+		},
+		{
+			modelName:   "argo-cd",
+			displayName: "Argo CD",
+			components:  9,
+			want:        "Current model: argo-cd - extracted 9 components for Argo CD (argo-cd)",
+		},
+		{
+			modelName:   "keycloak",
+			displayName: "Keycloak",
+			components:  12,
+			want:        "Current model: keycloak - extracted 12 components for Keycloak (keycloak)",
+		},
+		{
+			modelName:   "vault",
+			displayName: "Vault",
+			components:  11,
+			want:        "Current model: vault - extracted 11 components for Vault (vault)",
+		},
+	}
 
 	var wg sync.WaitGroup
-	for i, model := range models {
+	for _, tt := range tests {
 		wg.Add(1)
-		go func(i int, model string) {
+		go func(tc completionCase) {
 			defer wg.Done()
-			// Same single-line format used for completion logs in model.go
-			Log.Info(fmt.Sprintf("Current model: %s — extracted %d components for %s (%s)",
-				model, componentCounts[i], model, model))
-		}(i, model)
+			if tc.noChange {
+				logModelNoChange(tc.modelName, tc.displayName)
+				return
+			}
+			logModelCompletion(tc.modelName, tc.displayName, tc.components)
+		}(tt)
 	}
 	wg.Wait()
 
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	assert.Len(t, lines, len(tests), "each model completion must be logged exactly once")
 
-	var completionLogs []string
-	for _, line := range lines {
-		if strings.Contains(line, "Current model:") {
-			completionLogs = append(completionLogs, line)
-		}
+	want := make([]string, 0, len(tests))
+	for _, tt := range tests {
+		want = append(want, tt.want)
+	}
+	assert.ElementsMatch(t, want, lines)
+	assert.NotContains(t, buf.String(), "\u2014", "log output must use a plain ASCII hyphen")
+}
+
+func TestGenerateDefsForCoreRegistrantLogsCompletionAsSingleLine(t *testing.T) {
+	var buf bytes.Buffer
+	origLog := Log
+	Log = SetupLogger("registry-test", false, &buf)
+	defer func() { Log = origLog }()
+
+	path := t.TempDir()
+	names := []string{"istio", "prometheus", "grafana", "nginx", "redis", "postgres", "mongodb", "kubernetes"}
+
+	errs := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Add(1)
+		go func(i int, name string) {
+			defer wg.Done()
+			model := ModelCSV{
+				Model:             name,
+				ModelDisplayName:  strings.ToUpper(name),
+				Registrant:        "meshery",
+				SourceURL:         "https://github.com/meshery/schemas/tree/definitions/" + name + "/v1.0.0/components",
+				PublishToRegistry: "false",
+			}
+			helper := &ComponentCSVHelper{Components: map[string]map[string][]ComponentCSV{
+				"meshery": {
+					"v1.0.0": {{
+						Registrant: "meshery",
+						Model:      name,
+						Component:  name + "-component",
+						Version:    "v1.0.0",
+					}},
+				},
+			}}
+			errs[i] = GenerateDefsForCoreRegistrant(model, helper, path, name)
+		}(i, name)
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		require.NoError(t, err, "model %s", names[i])
 	}
 
-	assert.Len(t, completionLogs, len(models), "each model completion must be logged exactly once")
-
-	for _, line := range completionLogs {
-		// The model name and the extracted-components info must be on the same line
-		assert.Contains(t, line, "— extracted",
-			"completion log must contain the extracted count on the same line as the model name: %q", line)
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	want := make([]string, 0, len(names))
+	for _, name := range names {
+		want = append(want, fmt.Sprintf("Current model: %s - extracted 1 components for %s (%s)", name, strings.ToUpper(name), name))
 	}
+	assert.ElementsMatch(t, want, lines)
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/meshery/meshkit/models/meshmodel/registry"
 	regv1beta1 "github.com/meshery/meshkit/models/meshmodel/registry/v1beta1"
 	"github.com/meshery/meshkit/utils"
+	modelv1beta1 "github.com/meshery/schemas/models/v1beta1/model"
 	component "github.com/meshery/schemas/models/v1beta2/component"
 	registrycomponent "github.com/meshery/schemas/models/v1beta3/component"
 	pattern "github.com/meshery/schemas/models/v1beta3/design"
@@ -76,7 +77,17 @@ func DehydratePattern(pattern *pattern.PatternFile) {
 		comp.Component.Schema = ""
 		comp.Capabilities = nil
 		if comp.Model != nil {
-			comp.ModelReference = comp.Model.ToReference()
+			// Design components embed a v1beta2 model but still carry a
+			// v1beta1 ModelReference; the two are field-for-field identical.
+			ref := comp.Model.ToReference()
+			comp.ModelReference = modelv1beta1.ModelReference{
+				ID:          ref.ID,
+				Name:        ref.Name,
+				DisplayName: ref.DisplayName,
+				Version:     ref.Version,
+				Model:       modelv1beta1.Model(ref.Model),
+				Registrant:  modelv1beta1.RegistrantReference(ref.Registrant),
+			}
 		}
 		comp.Model = nil
 	}
@@ -105,7 +116,7 @@ func HydratePattern(pattern *pattern.PatternFile, registryManager *registry.Regi
 		// casing, implements entity.Entity). design.PatternFile.Components is
 		// typed v1beta2/component.ComponentDefinition per the schemas type
 		// graph (see v1beta3/const.go). The inner Model pointer type
-		// (*modelv1beta1.ModelDefinition), Component struct, and Capabilities
+		// (*modelv1beta2.ModelDefinition), Component struct, and Capabilities
 		// slice are the same underlying types across both component versions,
 		// so these field assignments are safe.
 		componentDef := componentList[0].(*registrycomponent.ComponentDefinition)

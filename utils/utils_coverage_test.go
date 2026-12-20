@@ -596,6 +596,52 @@ func TestGetLatestReleaseTagsSortedCoverage(t *testing.T) {
 	})
 }
 
+func TestGetReleaseTagsSortedContext(t *testing.T) {
+	t.Run("returns sorted tags from a local releases page", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`<a href="/o/r/releases/tag/v1.1.0">x</a><a href="/o/r/releases/tag/v1.0.0">y</a>`))
+		}))
+		defer server.Close()
+
+		tags, err := getReleaseTagsSorted(context.Background(), server.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if expected := []string{"v1.0.0", "v1.1.0"}; !reflect.DeepEqual(tags, expected) {
+			t.Fatalf("expected %v, got %v", expected, tags)
+		}
+	})
+
+	t.Run("stops at the context deadline", func(t *testing.T) {
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+		defer server.Close()
+		defer close(release)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := getReleaseTagsSorted(ctx, server.URL)
+		if err == nil {
+			t.Fatal("expected an error when the deadline passes")
+		}
+		if got := meshkiterrors.GetCode(err); got != ErrGettingLatestReleaseTagCode {
+			t.Fatalf("expected error code %q, got %q", ErrGettingLatestReleaseTagCode, got)
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("lookup ignored the context deadline")
+		}
+	})
+
+	t.Run("stops when the context is already canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := getReleaseTagsSorted(ctx, "http://127.0.0.1:1"); err == nil {
+			t.Fatal("expected an error for a canceled context")
+		}
+	})
+}
+
 func TestFileAndDirectoryWriterCoverage(t *testing.T) {
 	parentFile := filepath.Join(t.TempDir(), "parent")
 	if err := os.WriteFile(parentFile, []byte("parent"), 0o644); err != nil {
@@ -904,6 +950,40 @@ func TestTemplateAndSVGCoverage(t *testing.T) {
 		t.Fatal("expected UpdateSVGString to fail when encoder flush fails")
 	}
 	newXMLTokenEncoder = originalNewXMLTokenEncoder
+}
+
+func TestTcpCheckClosesConnection(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start TCP listener: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	readResult := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			readResult <- err
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			readResult <- err
+			return
+		}
+		var buf [1]byte
+		_, err = conn.Read(buf[:])
+		readResult <- err
+	}()
+
+	addr := listener.Addr().(*net.TCPAddr)
+	if !TcpCheck(&HostPort{Address: addr.IP.String(), Port: int32(addr.Port)}, nil) {
+		t.Fatal("expected TcpCheck to succeed for a live TCP listener")
+	}
+	if err := <-readResult; err != io.EOF {
+		t.Fatalf("expected EOF after TcpCheck, got %v", err)
+	}
 }
 
 func TestNetworkAndGitCoverage(t *testing.T) {
@@ -1357,11 +1437,11 @@ func TestSortingAndVersionCoverage(t *testing.T) {
 	if compareVersions("1.0", "1.0.1") >= 0 {
 		t.Fatal("expected compareVersions to treat longer numeric versions as greater")
 	}
-	if compareVersions("1.alpha", "1.1") <= 0 {
-		t.Fatal("expected compareVersions to order string segments above numeric ones")
+	if compareVersionSegments("1.alpha", "1.1") <= 0 {
+		t.Fatal("expected compareVersionSegments to order string segments above numeric ones")
 	}
-	if compareVersions("1.1", "1.alpha") >= 0 {
-		t.Fatal("expected compareVersions to order numeric segments below string ones")
+	if compareVersionSegments("1.1", "1.alpha") >= 0 {
+		t.Fatal("expected compareVersionSegments to order numeric segments below string ones")
 	}
 	if compareVersions("1.beta", "1.gamma") >= 0 {
 		t.Fatal("expected compareVersions to compare string segments lexicographically")
@@ -1514,8 +1594,8 @@ func TestArchiveDetectionAndYAMLToJSONCoverage(t *testing.T) {
 	if err := os.WriteFile(shortYAML, []byte(shortYAMLContent), 0o644); err != nil {
 		t.Fatalf("failed to write short YAML fixture: %v", err)
 	}
-	if IsYaml(shortYAML) {
-		t.Fatal("expected short YAML sniffing to return false with the current zero-padded buffer behavior")
+	if !IsYaml(shortYAML) {
+		t.Fatal("expected IsYaml to recognize a YAML file shorter than the 512-byte sniff window")
 	}
 
 	emptyFile := filepath.Join(dir, "empty.txt")
@@ -1527,8 +1607,8 @@ func TestArchiveDetectionAndYAMLToJSONCoverage(t *testing.T) {
 	if err != io.EOF {
 		t.Fatalf("expected readData to return io.EOF for short files, got %v", err)
 	}
-	if len(buffer) != 512 {
-		t.Fatalf("expected readData to return a 512-byte sniffing buffer, got %d bytes", len(buffer))
+	if len(buffer) != 0 {
+		t.Fatalf("expected readData to return only the bytes read from an empty file, got %d bytes", len(buffer))
 	}
 
 	originalJSONMarshal := jsonMarshal

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/logger"
 	"github.com/meshery/meshkit/models/meshmodel/entity"
 	log "github.com/sirupsen/logrus"
@@ -233,10 +235,32 @@ func ReadLocalFile(location string) (string, error) {
 	return string(data), nil
 }
 
-// Gets the latest stable release tags from github for a given org name and repo name(in that org) in sorted order
+// releaseTagLookupTimeout bounds a lookup whose context carries no deadline.
+const releaseTagLookupTimeout = 30 * time.Second
+
+// Gets the latest stable release tags from github for a given org name and repo name(in that org) in sorted order.
+// It delegates to GetLatestReleaseTagsSortedContext with a background context, so it is also bound by the 30 second limit.
 func GetLatestReleaseTagsSorted(org string, repo string) ([]string, error) {
-	url := "https://github.com/" + org + "/" + repo + "/releases"
-	resp, err := http.Get(url)
+	return GetLatestReleaseTagsSortedContext(context.Background(), org, repo)
+}
+
+// GetLatestReleaseTagsSortedContext is GetLatestReleaseTagsSorted bound to ctx.
+// A ctx without a deadline gets a 30 second limit.
+func GetLatestReleaseTagsSortedContext(ctx context.Context, org string, repo string) ([]string, error) {
+	return getReleaseTagsSorted(ctx, "https://github.com/"+org+"/"+repo+"/releases")
+}
+
+func getReleaseTagsSorted(ctx context.Context, url string) ([]string, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, releaseTagLookupTimeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, ErrGettingLatestReleaseTag(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, ErrGettingLatestReleaseTag(err)
 	}
@@ -316,10 +340,13 @@ func MarshalAndUnmarshal[fromType any, toType any](val fromType) (unmarshalledva
 	return
 }
 
+// IsClosed reports whether ch is closed and drained. It attempts one
+// nonblocking receive. If a value is available, including from a waiting
+// sender, IsClosed consumes it and returns false.
 func IsClosed[K any](ch chan K) bool {
 	select {
-	case <-ch:
-		return true
+	case _, ok := <-ch:
+		return !ok
 	default:
 		return false
 	}
@@ -351,8 +378,11 @@ func FormatName(input string) string {
 	return formatedName
 }
 
+// Each lowercase ASCII letter must appear exactly once so sampling by index gives every letter equal probability.
+const randomAlphabetCharset = "abcdefghijklmnopqrstuvwxyz"
+
 func GetRandomAlphabetsOfDigit(length int) (s string) {
-	charSet := "abcdedfghijklmnopqrstuvwxyz"
+	charSet := randomAlphabetCharset
 	for i := 0; i < length; i++ {
 		random := mathrand.Intn(len(charSet))
 		randomChar := charSet[random]
@@ -393,10 +423,6 @@ func WriteYamlToFile[K any](outputPath string, data K) (err error) {
 	}
 	defer func() { _ = file.Close() }()
 
-	encoder := yaml.NewEncoder(file)
-	encoder.SetIndent(2)
-
-	defer func() { _ = encoder.Close() }()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			switch value := recovered.(type) {
@@ -408,7 +434,7 @@ func WriteYamlToFile[K any](outputPath string, data K) (err error) {
 		}
 	}()
 
-	if err := encoder.Encode(data); err != nil {
+	if err := yamlwrite.Encode(file, data, 2); err != nil {
 		return ErrMarshal(err)
 	}
 
@@ -451,7 +477,7 @@ func ExtractDomainFromURL(location string) string {
 	if err != nil {
 		return location
 	}
-	return regexp.MustCompile(`(([a-zA-Z0-9]+\.)([a-zA-Z0-9]+))$`).FindString(parsedURL.Hostname())
+	return regexp.MustCompile(`(([a-zA-Z0-9-]+\.)([a-zA-Z0-9-]+))$`).FindString(parsedURL.Hostname())
 }
 
 func IsInterfaceNil(val interface{}) bool {
@@ -512,7 +538,8 @@ func RecursiveCastMapStringInterfaceToMapStringInterface(in map[string]interface
 
 // ConvertMapInterfaceMapString converts map[interface{}]interface{} => map[string]interface{}
 //
-// It will also convert []interface{} => []string
+// It recurses into []interface{} and map[string]interface{} values, so nested
+// maps are converted at any depth. Non-string keys are converted with fmt.Sprint.
 func ConvertMapInterfaceMapString(v interface{}) interface{} {
 	switch x := v.(type) {
 	case map[interface{}]interface{}:
@@ -540,20 +567,15 @@ func ConvertMapInterfaceMapString(v interface{}) interface{} {
 
 	return v
 }
+
+// ConvertToJSONCompatible turns the maps yaml.Unmarshal produces into
+// map[string]interface{}, at any depth, so the result can be passed to
+// json.Marshal. Non-string keys such as 1 or true become "1" and "true".
+// Keys that stringify to the same value, such as 1 and 1.0, collide: only one
+// of them is kept, and which one is not defined, because Go map iteration order
+// is random.
 func ConvertToJSONCompatible(data interface{}) interface{} {
-	switch v := data.(type) {
-	case map[interface{}]interface{}:
-		m := make(map[string]interface{})
-		for key, value := range v {
-			m[key.(string)] = ConvertToJSONCompatible(value)
-		}
-		return m
-	case []interface{}:
-		for i, item := range v {
-			v[i] = ConvertToJSONCompatible(item)
-		}
-	}
-	return data
+	return ConvertMapInterfaceMapString(data)
 }
 func YAMLToJSON(content []byte) ([]byte, error) {
 	var jsonData interface{}
@@ -646,8 +668,196 @@ func splitVersion(version string) []string {
 	return strings.Split(version, ".")
 }
 
-// Compare two version strings
+// versionInName matches a version embedded in a version directory, release tag
+// or release asset name: an optional "v", two or more dot-separated numbers, an
+// optional pre-release suffix such as "-rc1" or "-alpha.2" and optional build
+// metadata such as "+f2ca803". Requiring a dot keeps digits in names such as
+// "k6", "ec2" or "route53" from being read as versions.
+var versionInName = regexp.MustCompile(`v?(\d+(?:\.\d+)+)(?:-([0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?`)
+
+// singleNumberVersion matches a name that is a version with a single number,
+// such as "v2" or "3-rc1". A single number is only a version when it is the
+// whole name.
+var singleNumberVersion = regexp.MustCompile(`^v?(\d+)(?:-([0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+
+// versionAssetExtensions are file extensions a release asset name carries
+// after its version. They are not part of the version.
+var versionAssetExtensions = []string{".tar.gz", ".tgz", ".yaml", ".yml", ".json", ".zip"}
+
+// versionChannelPrefixes are release-channel prefixes that are part of an
+// upstream version name (linkerd publishes "edge-26.11.1"), so NormalizeVersion
+// keeps them.
+var versionChannelPrefixes = []string{"edge-", "stable-"}
+
+// embeddedVersion is the version a name carries.
+type embeddedVersion struct {
+	prefix     string // text before the version, e.g. "release-"
+	text       string // the version as written, e.g. "v1.7.6-rc1", including any build metadata
+	release    []int  // numeric release segments, e.g. [1 7 6]
+	prerelease string // pre-release suffix without its "-", e.g. "rc1"; empty for a release
+}
+
+// findEmbeddedVersion returns the last version embedded in name, ignoring a
+// trailing release asset extension. A name that is a single-number version,
+// such as "v2", carries that version.
+func findEmbeddedVersion(name string) (embeddedVersion, bool) {
+	for _, ext := range versionAssetExtensions {
+		if strings.HasSuffix(name, ext) {
+			name = strings.TrimSuffix(name, ext)
+			break
+		}
+	}
+	// A whole-name single-number version ("v2-rc1.2", "v2+build.4.5") must win
+	// over a dotted number inside its suffix, which versionInName would match
+	// instead. The anchored match only fires on a whole name, so prefixed and
+	// multi-segment versions still fall through to versionInName.
+	matches := singleNumberVersion.FindAllStringSubmatchIndex(name, -1)
+	if len(matches) == 0 {
+		matches = versionInName.FindAllStringSubmatchIndex(name, -1)
+	}
+	if len(matches) == 0 {
+		return embeddedVersion{}, false
+	}
+	m := matches[len(matches)-1]
+	v := embeddedVersion{prefix: name[:m[0]], text: name[m[0]:m[1]]}
+	for _, segment := range strings.Split(name[m[2]:m[3]], ".") {
+		n, err := strconv.Atoi(segment)
+		if err != nil {
+			return embeddedVersion{}, false
+		}
+		v.release = append(v.release, n)
+	}
+	if m[4] >= 0 {
+		v.prerelease = name[m[4]:m[5]]
+	}
+	return v, true
+}
+
+// NormalizeVersion returns the version a release tag, chart name or release
+// asset name carries, for use as a model version and its directory name:
+// "release-v1.7.6-rc1" becomes "v1.7.6-rc1",
+// "azureserviceoperator_customresourcedefinitions_v2.14.0.yaml" becomes
+// "v2.14.0" and "ondat-operator-0.7.4.tgz" becomes "0.7.4". A release-channel
+// prefix that is part of the upstream version name, such as linkerd's
+// "edge-26.11.1", is kept, as is build metadata such as "0.3.4+f2ca803", and a
+// name that carries no version is returned unchanged.
+func NormalizeVersion(name string) string {
+	v, ok := findEmbeddedVersion(name)
+	if !ok {
+		return name
+	}
+	for _, channel := range versionChannelPrefixes {
+		if strings.HasSuffix(v.prefix, channel) {
+			return channel + v.text
+		}
+	}
+	return v.text
+}
+
+// compareEmbeddedVersions orders two embedded versions: numerically by release
+// segments, then a release above its own pre-releases, then pre-releases in
+// natural order, so "rc2" sorts below "rc10". As in semver, build metadata does
+// not affect the order.
+func compareEmbeddedVersions(a, b embeddedVersion) int {
+	for i := 0; i < len(a.release) || i < len(b.release); i++ {
+		var x, y int
+		if i < len(a.release) {
+			x = a.release[i]
+		}
+		if i < len(b.release) {
+			y = b.release[i]
+		}
+		if x != y {
+			if x > y {
+				return 1
+			}
+			return -1
+		}
+	}
+	switch {
+	case a.prerelease == b.prerelease:
+		return 0
+	case a.prerelease == "":
+		return 1
+	case b.prerelease == "":
+		return -1
+	}
+	return compareNatural(a.prerelease, b.prerelease)
+}
+
+// naturalChunk matches a run of digits or a run of non-digits.
+var naturalChunk = regexp.MustCompile(`\d+|\D+`)
+
+// compareNatural compares two strings chunk by chunk: numeric chunks by value,
+// others lexically, with numeric chunks below non-numeric ones.
+func compareNatural(a, b string) int {
+	aChunks := naturalChunk.FindAllString(a, -1)
+	bChunks := naturalChunk.FindAllString(b, -1)
+	for i := 0; i < len(aChunks) && i < len(bChunks); i++ {
+		aNum, aErr := strconv.Atoi(aChunks[i])
+		bNum, bErr := strconv.Atoi(bChunks[i])
+		switch {
+		case aErr == nil && bErr == nil:
+			if aNum != bNum {
+				if aNum > bNum {
+					return 1
+				}
+				return -1
+			}
+		case aErr == nil:
+			return -1
+		case bErr == nil:
+			return 1
+		default:
+			if c := strings.Compare(aChunks[i], bChunks[i]); c != 0 {
+				return c
+			}
+		}
+	}
+	switch {
+	case len(aChunks) > len(bChunks):
+		return 1
+	case len(aChunks) < len(bChunks):
+		return -1
+	}
+	return 0
+}
+
+// compareVersions orders two version directory names. A name that carries an
+// embedded version ranks above one that carries none, so the order stays
+// consistent when both are mixed. Names that both carry a version are ordered
+// by it, so a tag or file name prefix ("release-v1.7.6-rc1", "..._v2.14.0.yaml")
+// no longer outranks a higher version; on a tie, the name that is exactly its
+// version ranks above a decorated one. Names that carry no version keep the
+// segment-wise ordering of compareVersionSegments.
 func compareVersions(v1, v2 string) int {
+	e1, ok1 := findEmbeddedVersion(v1)
+	e2, ok2 := findEmbeddedVersion(v2)
+	switch {
+	case ok1 && !ok2:
+		return 1
+	case ok2 && !ok1:
+		return -1
+	case !ok1:
+		return compareVersionSegments(v1, v2)
+	}
+	if c := compareEmbeddedVersions(e1, e2); c != 0 {
+		return c
+	}
+	plain1 := strings.TrimPrefix(v1, "v") == strings.TrimPrefix(e1.text, "v")
+	plain2 := strings.TrimPrefix(v2, "v") == strings.TrimPrefix(e2.text, "v")
+	switch {
+	case plain1 && !plain2:
+		return 1
+	case plain2 && !plain1:
+		return -1
+	}
+	return compareVersionSegments(v1, v2)
+}
+
+// compareVersionSegments compares two version strings segment by segment,
+// splitting on '.' and '-'.
+func compareVersionSegments(v1, v2 string) int {
 	v1Components := splitVersion(v1)
 	v2Components := splitVersion(v2)
 
@@ -756,14 +966,21 @@ func IsDirectoryNonEmpty(dirPath string) bool {
 	return len(entries) > 0
 }
 
-// checks if the error is of type kubeerror.StatusError
-func IsErrKubeStatusErr(err error) bool {
-	switch err.(type) {
-	case *kubeerror.StatusError:
-		return true
-	default:
-		return false
+// AsKubeStatusErr returns the first *kubeerror.StatusError matched by [errors.As].
+// It returns (nil, false) if there is no match or the matched pointer is nil.
+func AsKubeStatusErr(err error) (*kubeerror.StatusError, bool) {
+	var statusErr *kubeerror.StatusError
+	if errors.As(err, &statusErr) && statusErr != nil {
+		return statusErr, true
 	}
+	return nil, false
+}
+
+// IsErrKubeStatusErr reports whether [AsKubeStatusErr] succeeds.
+// Use [AsKubeStatusErr] to retrieve the status error when err may wrap it.
+func IsErrKubeStatusErr(err error) bool {
+	_, ok := AsKubeStatusErr(err)
+	return ok
 }
 
 // handleStatusReason processes the high-level reason for the error and generates appropriate messaging
