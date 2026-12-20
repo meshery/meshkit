@@ -138,7 +138,9 @@ func extractTar(reader io.Reader, gzipped bool, outputDir string) error {
 		// A "./" directory entry (written by tar -C dir .) names the output
 		// directory itself, which already exists, so there is nothing to extract
 		// for it. Any other entry that resolves to the root is still rejected below.
-		if isRootDirEntry(header.Name, header.FileInfo().IsDir()) {
+		// The type flag decides, not FileInfo().IsDir(): that also reports a directory
+		// for a regular file whose mode carries the directory bit.
+		if isRootDirEntry(header.Name, header.Typeflag == tar.TypeDir) {
 			continue
 		}
 		// Ensure the absolute target path is within the absolute output directory

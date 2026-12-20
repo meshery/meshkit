@@ -402,23 +402,34 @@ func TestExtractTarWithDotRootEntry(t *testing.T) {
 }
 
 func TestExtractTarRejectsFileEntryAtRoot(t *testing.T) {
-	// A regular file named "." would land on the output directory itself.
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	content := []byte("not a directory")
-	if err := tw.WriteHeader(&tar.Header{Name: ".", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(content))}); err != nil {
-		t.Fatalf("failed to write tar header: %v", err)
+	// A regular file named "." would land on the output directory itself. The
+	// directory bit in its mode must not make it pass as the root directory entry.
+	tests := []struct {
+		name string
+		mode int64
+	}{
+		{"plain file mode", 0o644},
+		{"file mode with the directory bit", 0o40644},
 	}
-	if _, err := tw.Write(content); err != nil {
-		t.Fatalf("failed to write tar body: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("failed to close tar writer: %v", err)
-	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			tw := tar.NewWriter(&buf)
+			content := []byte("not a directory")
+			if err := tw.WriteHeader(&tar.Header{Name: ".", Typeflag: tar.TypeReg, Mode: tc.mode, Size: int64(len(content))}); err != nil {
+				t.Fatalf("failed to write tar header: %v", err)
+			}
+			if _, err := tw.Write(content); err != nil {
+				t.Fatalf("failed to write tar body: %v", err)
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatalf("failed to close tar writer: %v", err)
+			}
 
-	err := files.ExtractTar(bytes.NewReader(buf.Bytes()), "root-file.tar", t.TempDir())
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "zip slip attempt")
+			err := files.ExtractTar(bytes.NewReader(buf.Bytes()), "root-file.tar", t.TempDir())
+			assert.ErrorContains(t, err, "zip slip attempt")
+		})
+	}
 }
 
 func TestExtractZipFromBytesWithDotRootEntry(t *testing.T) {
