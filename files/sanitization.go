@@ -168,7 +168,7 @@ func extractTar(reader io.Reader, gzipped bool, outputDir string) error {
 			}
 
 			// Handle regular files
-			file, err := os.OpenFile(targetPath, os.O_CREATE|os.O_RDWR, os.FileMode(header.Mode))
+			file, err := os.OpenFile(targetPath, os.O_CREATE|os.O_TRUNC|os.O_RDWR, os.FileMode(header.Mode))
 			if err != nil {
 				return fmt.Errorf("failed to create file: %v", err)
 			}
