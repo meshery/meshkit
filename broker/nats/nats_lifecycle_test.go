@@ -2,12 +2,14 @@ package nats
 
 import (
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/meshery/meshkit/broker"
+	"github.com/nats-io/nats-server/v2/server"
 )
 
 func TestConcurrentSubscribeNoRaceOrDoubleDone(t *testing.T) {
@@ -146,5 +148,253 @@ func TestCloseConnectionOnEmptyNatsAndDoubleClose(t *testing.T) {
 func TestDeepCopyPreservesIsEmpty(t *testing.T) {
 	if !NewEmptyConnection.DeepCopy().IsEmpty() {
 		t.Fatal("expected NewEmptyConnection.DeepCopy().IsEmpty() to be true")
+	}
+}
+
+func TestSubscribeWithChannelUnblocksOnUnsubscribe(t *testing.T) {
+	srv := runServer(t, false)
+	h, err := New(Options{URLS: []string{srv.ClientURL()}, ConnectionName: "test-unsub-unblock"})
+	if err != nil {
+		t.Fatalf("nats.New: %v", err)
+	}
+	defer h.CloseConnection()
+
+	// Unbuffered channel with no reader: callback blocks in select until Unsubscribe cancels it.
+	msgch := make(chan *broker.Message)
+	if err := h.SubscribeWithChannel("test.unsub.block", "q", msgch); err != nil {
+		t.Fatalf("SubscribeWithChannel: %v", err)
+	}
+	if err := h.Publish("test.unsub.block", &broker.Message{Object: "stale"}); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	if err := h.(*Nats).nc.Flush(); err != nil {
+		t.Fatalf("nc.Flush: %v", err)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	if err := h.Unsubscribe("test.unsub.block"); err != nil {
+		t.Fatalf("Unsubscribe: %v", err)
+	}
+	if !h.IsConnected() {
+		t.Fatal("expected NATS connection to remain connected after Unsubscribe")
+	}
+
+	// Wait briefly for the canceled callback to exit select, then verify no stale message arrives.
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case msg := <-msgch:
+		t.Fatalf("unexpected stale delivery after Unsubscribe: %+v", msg)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// New subscription on the same subject after Unsubscribe must work normally.
+	freshCh := make(chan *broker.Message, 1)
+	if err := h.SubscribeWithChannel("test.unsub.block", "q", freshCh); err != nil {
+		t.Fatalf("re-SubscribeWithChannel: %v", err)
+	}
+	if err := h.Publish("test.unsub.block", &broker.Message{Object: "fresh"}); err != nil {
+		t.Fatalf("Publish fresh: %v", err)
+	}
+	select {
+	case msg := <-freshCh:
+		if msg.Object != "fresh" {
+			t.Fatalf("freshCh got %v, want fresh", msg.Object)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for fresh delivery after re-subscribe")
+	}
+}
+
+func TestUnsubscribeSiblingIsolationSameSubject(t *testing.T) {
+	srv := runServer(t, false)
+	h, err := New(Options{URLS: []string{srv.ClientURL()}, ConnectionName: "test-sibling-isolation"})
+	if err != nil {
+		t.Fatalf("nats.New: %v", err)
+	}
+	defer h.CloseConnection()
+
+	blockedCh := make(chan *broker.Message)
+	siblingCh := make(chan *broker.Message, 4)
+	otherCh := make(chan *broker.Message, 2)
+
+	if err := h.SubscribeWithChannel("test.sibling", "q1", blockedCh); err != nil {
+		t.Fatalf("SubscribeWithChannel q1: %v", err)
+	}
+	if err := h.SubscribeWithChannel("test.sibling", "q2", siblingCh); err != nil {
+		t.Fatalf("SubscribeWithChannel q2: %v", err)
+	}
+	if err := h.SubscribeWithChannel("test.other", "q-other", otherCh); err != nil {
+		t.Fatalf("SubscribeWithChannel other: %v", err)
+	}
+
+	if err := h.Publish("test.sibling", &broker.Message{Object: "first"}); err != nil {
+		t.Fatalf("Publish first: %v", err)
+	}
+	if err := h.(*Nats).nc.Flush(); err != nil {
+		t.Fatalf("nc.Flush: %v", err)
+	}
+
+	select {
+	case <-siblingCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for sibling q2 first delivery")
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	// Cancel only q1's subscription entry and verify sibling q2 on the same subject stays active.
+	n := h.(*Nats)
+	n.subs.mu.Lock()
+	all := n.subs.items["test.sibling"]
+	var remaining []subscription
+	var target *subscription
+	for i := range all {
+		if all[i].sub != nil && all[i].sub.Queue == "q1" && target == nil {
+			e := all[i]
+			target = &e
+			continue
+		}
+		remaining = append(remaining, all[i])
+	}
+	n.subs.items["test.sibling"] = remaining
+	n.subs.mu.Unlock()
+	if target == nil {
+		t.Fatal("expected q1 subscription in tracker")
+	}
+	target.cancel()
+	if err := target.sub.Unsubscribe(); err != nil {
+		t.Fatalf("target.sub.Unsubscribe: %v", err)
+	}
+
+	// q1's blocked callback must not deliver stale data; q2 must still receive new messages.
+	select {
+	case msg := <-blockedCh:
+		t.Fatalf("q1 delivered stale message after cancel: %+v", msg)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	if err := h.Publish("test.sibling", &broker.Message{Object: "second"}); err != nil {
+		t.Fatalf("Publish second: %v", err)
+	}
+	select {
+	case msg := <-siblingCh:
+		if msg.Object != "second" {
+			t.Fatalf("siblingCh got %v, want second", msg.Object)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("sibling subscription stopped receiving after peer subscription was cancelled")
+	}
+
+	// Unsubscribe on test.sibling must not affect test.other.
+	if err := h.Unsubscribe("test.sibling"); err != nil {
+		t.Fatalf("Unsubscribe test.sibling: %v", err)
+	}
+	if err := h.Publish("test.other", &broker.Message{Object: "still-alive"}); err != nil {
+		t.Fatalf("Publish other: %v", err)
+	}
+	select {
+	case msg := <-otherCh:
+		if msg.Object != "still-alive" {
+			t.Fatalf("otherCh got %v, want still-alive", msg.Object)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for unrelated subject after Unsubscribe")
+	}
+}
+
+func TestUnsubscribeDoesNotResurrectOnReconnect(t *testing.T) {
+	srv := runServer(t, false)
+	port := srv.Addr().(*net.TCPAddr).Port
+
+	h, err := New(Options{
+		URLS:           []string{srv.ClientURL()},
+		ConnectionName: "test-unsub-reconnect",
+		ReconnectWait:  20 * time.Millisecond,
+		MaxReconnect:   -1,
+	})
+	if err != nil {
+		t.Fatalf("nats.New: %v", err)
+	}
+	defer h.CloseConnection()
+
+	msgch := make(chan *broker.Message, 4)
+	blockedCh := make(chan *broker.Message)
+	if err := h.SubscribeWithChannel("test.reconn", "q", msgch); err != nil {
+		t.Fatalf("SubscribeWithChannel: %v", err)
+	}
+	if err := h.SubscribeWithChannel("test.reconn.stale", "q", blockedCh); err != nil {
+		t.Fatalf("SubscribeWithChannel stale: %v", err)
+	}
+
+	if err := h.Publish("test.reconn", &broker.Message{Object: "before"}); err != nil {
+		t.Fatalf("Publish before: %v", err)
+	}
+	if err := h.Publish("test.reconn.stale", &broker.Message{Object: "stale"}); err != nil {
+		t.Fatalf("Publish stale: %v", err)
+	}
+	if err := h.(*Nats).nc.Flush(); err != nil {
+		t.Fatalf("nc.Flush: %v", err)
+	}
+
+	select {
+	case <-msgch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pre-unsubscribe message")
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	if err := h.Unsubscribe("test.reconn"); err != nil {
+		t.Fatalf("Unsubscribe test.reconn: %v", err)
+	}
+	if err := h.Unsubscribe("test.reconn.stale"); err != nil {
+		t.Fatalf("Unsubscribe test.reconn.stale: %v", err)
+	}
+
+	// Shut down the first server and restart on the same port to trigger reconnect.
+	srv.Shutdown()
+	srv2, err := server.NewServer(&server.Options{
+		Host:     "127.0.0.1",
+		Port:     port,
+		StoreDir: t.TempDir(),
+		NoLog:    true,
+		NoSigs:   true,
+	})
+	if err != nil {
+		t.Fatalf("server.NewServer: %v", err)
+	}
+	srv2.Start()
+	t.Cleanup(srv2.Shutdown)
+	if !srv2.ReadyForConnections(5 * time.Second) {
+		t.Fatal("restarted nats server not ready")
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !h.IsConnected() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for NATS client reconnect")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	if got := h.(*Nats).nc.NumSubscriptions(); got != 0 {
+		t.Fatalf("NumSubscriptions after reconnect = %d, want 0", got)
+	}
+
+	if err := h.Publish("test.reconn", &broker.Message{Object: "after-reconnect"}); err != nil {
+		t.Fatalf("Publish after reconnect: %v", err)
+	}
+	if err := h.Publish("test.reconn.stale", &broker.Message{Object: "after-reconnect-stale"}); err != nil {
+		t.Fatalf("Publish stale after reconnect: %v", err)
+	}
+	if err := h.(*Nats).nc.Flush(); err != nil {
+		t.Fatalf("nc.Flush after reconnect: %v", err)
+	}
+
+	select {
+	case msg := <-msgch:
+		t.Fatalf("resurrected delivery on msgch after reconnect: %+v", msg)
+	case msg := <-blockedCh:
+		t.Fatalf("stale/resurrected delivery on blockedCh after reconnect: %+v", msg)
+	case <-time.After(150 * time.Millisecond):
 	}
 }

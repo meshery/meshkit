@@ -20,8 +20,8 @@ func TestSubscriptionsAddTake(t *testing.T) {
 
 	// add records multiple subscriptions per subject; take returns and removes them.
 	a, b := &nats.Subscription{}, &nats.Subscription{}
-	s.add("subj", a)
-	s.add("subj", b)
+	s.add("subj", a, nil)
+	s.add("subj", b, nil)
 	if got := s.take("subj"); len(got) != 2 {
 		t.Fatalf("take(subj) returned %d subscriptions, want 2", len(got))
 	}
@@ -32,8 +32,8 @@ func TestSubscriptionsAddTake(t *testing.T) {
 
 	// add is nil-safe for both a nil receiver and a nil subscription.
 	var nilTracker *subscriptions
-	nilTracker.add("x", a) // must not panic
-	s.add("y", nil)
+	nilTracker.add("x", a, nil) // must not panic
+	s.add("y", nil, nil)
 	if got := s.take("y"); len(got) != 0 {
 		t.Fatalf("take(y) after adding a nil subscription = %v, want empty", got)
 	}

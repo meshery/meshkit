@@ -39,33 +39,38 @@ type Options struct {
 	RetryOnFailedConnect bool
 }
 
+type subscription struct {
+	sub    *nats.Subscription
+	cancel context.CancelFunc
+}
+
 // subscriptions tracks the live nats.Subscription handles per subject so they
 // can be torn down by Unsubscribe. It is held behind a pointer on Nats so the
 // shallow DeepCopyInto copy shares it (and does not copy the mutex by value).
 type subscriptions struct {
 	mu    sync.Mutex
-	items map[string][]*nats.Subscription
+	items map[string][]subscription
 }
 
 func newSubscriptions() *subscriptions {
-	return &subscriptions{items: make(map[string][]*nats.Subscription)}
+	return &subscriptions{items: make(map[string][]subscription)}
 }
 
 // add records a subscription for a subject.
-func (s *subscriptions) add(subject string, sub *nats.Subscription) {
+func (s *subscriptions) add(subject string, sub *nats.Subscription, cancel context.CancelFunc) {
 	if s == nil || sub == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.items == nil {
-		s.items = make(map[string][]*nats.Subscription)
+		s.items = make(map[string][]subscription)
 	}
-	s.items[subject] = append(s.items[subject], sub)
+	s.items[subject] = append(s.items[subject], subscription{sub, cancel})
 }
 
 // take removes and returns all subscriptions recorded for a subject.
-func (s *subscriptions) take(subject string) []*nats.Subscription {
+func (s *subscriptions) take(subject string) []subscription {
 	if s == nil {
 		return nil
 	}
@@ -346,6 +351,11 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 	if n == nil || n.nc == nil {
 		return ErrQueueSubscribe(fmt.Errorf("nats connection is not initialized"))
 	}
+	parentCtx := n.ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	subCtx, subCancel := context.WithCancel(parentCtx)
 
 	sub, err := n.nc.QueueSubscribe(subject, queue, func(msg *nats.Msg) {
 		var parsed broker.Message
@@ -357,17 +367,13 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 			}
 			return
 		}
-		if n.ctx != nil {
-			if n.ctx.Err() != nil {
-				return
-			}
-			select {
-			case msgch <- &parsed:
-			case <-n.ctx.Done():
-				return
-			}
-		} else {
-			msgch <- &parsed
+		if subCtx.Err() != nil {
+			return
+		}
+		select {
+		case msgch <- &parsed:
+		case <-subCtx.Done():
+			return
 		}
 	})
 	if err != nil {
@@ -376,9 +382,10 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 		} else {
 			log.Printf("queue subscribe error: %v", err)
 		}
+		subCancel()
 		return ErrQueueSubscribe(err)
 	}
-	n.subs.add(subject, sub)
+	n.subs.add(subject, sub, subCancel)
 	return nil
 }
 
@@ -392,14 +399,17 @@ func (n *Nats) Unsubscribe(subject string) error {
 
 	subs := n.subs.take(subject)
 	var errs []error
-	for _, sub := range subs {
-		if sub == nil {
+	for _, entry := range subs {
+		if entry.cancel != nil {
+			entry.cancel()
+		}
+		if entry.sub == nil {
 			continue
 		}
 		// An already-unsubscribed subscription (e.g. via AutoUnsubscribe on the
 		// blocking Subscribe, or a concurrent Unsubscribe) reports
 		// ErrBadSubscription; ignore it so Unsubscribe stays idempotent.
-		if err := sub.Unsubscribe(); err != nil && !errors.Is(err, nats.ErrBadSubscription) {
+		if err := entry.sub.Unsubscribe(); err != nil && !errors.Is(err, nats.ErrBadSubscription) {
 			errs = append(errs, err)
 		}
 	}
