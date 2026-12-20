@@ -25,16 +25,16 @@ type SanitizedFile struct {
 	ExtractedContentPath string
 }
 
+// ValidIacExtensions uses filepath.Ext keys. For compound archive names,
+// look up the final extension only.
 var ValidIacExtensions = map[string]bool{
-	".yml":     true,
-	".yaml":    true,
-	".json":    true,
-	".tar":     true,
-	".tar.gz":  true,
-	".tar.tgz": true,
-	".zip":     true,
-	".gz":      true,
-	".tgz":     true,
+	".yml":  true,
+	".yaml": true,
+	".json": true,
+	".tar":  true,
+	".zip":  true,
+	".gz":   true,
+	".tgz":  true,
 }
 
 func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[string]bool) (SanitizedFile, error) {
@@ -72,7 +72,7 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 			FileName: fileName,
 		}, nil
 
-	case ".tar", ".tar.gz", ".zip", ".gz", ".tgz":
+	case ".tar", ".zip", ".gz", ".tgz":
 
 		return SanitizeBundle(data, fileName, ext, tempDir)
 
@@ -82,7 +82,8 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 
 }
 
-// ExtractTar extracts a .tar, .tar.gz, or .tgz file into outputDir.
+// ExtractTar extracts reader into outputDir, treating the tar stream as gzip-compressed
+// when archiveFile ends in .gz or .tgz.
 // It returns an error naming the entry if the archive holds anything but regular files and
 // directories: a symlink, a hard link, a device, a pipe or any other special entry. A pax
 // global header, which describes the archive (git archive writes one), is skipped.
@@ -91,9 +92,13 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 // hold the entries that came before the failing one. The caller owns outputDir and should
 // discard it on error.
 func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
-	// Open the archive file
-	// Determine if the file is compressed (gzip)
-	if strings.HasSuffix(archiveFile, ".gz") || strings.HasSuffix(archiveFile, ".tgz") {
+	gzipped := strings.HasSuffix(archiveFile, ".gz") || strings.HasSuffix(archiveFile, ".tgz")
+	return extractTar(reader, gzipped, outputDir)
+}
+
+// extractTar is ExtractTar with the gzip decision made by the caller.
+func extractTar(reader io.Reader, gzipped bool, outputDir string) error {
+	if gzipped {
 		gzipReader, err := gzip.NewReader(reader)
 		if err != nil {
 			return err
@@ -314,10 +319,19 @@ func GetFirstTopLevelDir(extractedPath string) (string, error) {
 	return extractedPath, nil
 }
 
-// SanitizeBundle extracts an archive into a new directory under tempDir. On success the caller
-// owns that directory (ExtractedContentPath is inside it). On error it removes the directory
-// itself, because the caller is not given its path.
+// SanitizeBundle extracts an archive into a new directory under tempDir and reports ext in
+// FileExt, normalizing .tar.gz to .gz and .tar.tgz to .tgz. Both .gz and .tgz indicate a
+// gzip-compressed tar stream even when fileName lacks the suffix. For .tar, the filename
+// rules of ExtractTar apply. On success the caller owns the new directory (ExtractedContentPath
+// is inside it). On error SanitizeBundle removes the directory itself, because the caller is
+// not given its path.
 func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (_ SanitizedFile, err error) {
+	switch ext {
+	case ".tar.gz":
+		ext = ".gz"
+	case ".tar.tgz":
+		ext = ".tgz"
+	}
 
 	outputDir, err := os.MkdirTemp(tempDir, fileName)
 
@@ -332,8 +346,9 @@ func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (_
 
 	switch ext {
 
-	case ".tar", ".tar.gz", ".tgz", ".gz":
-		err = ExtractTar(bytes.NewReader(data), fileName, outputDir)
+	case ".tar", ".tgz", ".gz":
+		gzipped := ext == ".tgz" || ext == ".gz" || strings.HasSuffix(fileName, ".gz") || strings.HasSuffix(fileName, ".tgz")
+		err = extractTar(bytes.NewReader(data), gzipped, outputDir)
 	case ".zip":
 		err = ExtractZipFromBytes(data, outputDir)
 	default:
