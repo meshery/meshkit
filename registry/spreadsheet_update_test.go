@@ -645,6 +645,52 @@ func TestVerifyandUpdateSpreadsheetRetainsFailedBatchesAndPropagatesErrors(t *te
 		assert.Equal(t, replacement, string(got))
 	})
 
+	t.Run("CSV path lock blocks append until the stable lock is released", func(t *testing.T) {
+		resetSpreadsheetGlobals(t, 1, 1)
+		Log = nil
+
+		csvPath := filepath.Join(t.TempDir(), "Models.csv")
+		require.NoError(t, os.WriteFile(csvPath, []byte("registrant,model\nmeshery,kubernetes\n"), 0o600))
+
+		lockPath, err := filepath.Abs(csvPath)
+		require.NoError(t, err)
+		lockFile, err := os.OpenFile(lockPath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+		require.NoError(t, err)
+		require.NoError(t, lockCSVFileExclusive(lockFile))
+		lockHeld := true
+		t.Cleanup(func() {
+			if lockHeld {
+				_ = unlockCSVFile(lockFile)
+				_ = lockFile.Close()
+			}
+		})
+
+		done := make(chan error, 1)
+		go func() {
+			done <- appendSheet(nil, "", "", ModelsSheetAppendRange, [][]interface{}{{"meshery", "istio"}}, csvPath)
+		}()
+
+		select {
+		case err := <-done:
+			t.Fatalf("append completed while the stable path lock was held: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		require.NoError(t, unlockCSVFile(lockFile))
+		require.NoError(t, lockFile.Close())
+		lockHeld = false
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for append after releasing the stable path lock")
+		}
+
+		rows := readAllCSVRows(t, csvPath)
+		require.Len(t, rows, 3)
+		assert.Equal(t, []string{"meshery", "istio"}, rows[2])
+	})
+
 	t.Run("uncertain sheets append is not retried and identifies batch", func(t *testing.T) {
 		resetSpreadsheetGlobals(t, 1, 1)
 		appendRetryBackoff = 0

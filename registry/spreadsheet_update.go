@@ -69,6 +69,32 @@ func getCSVPathMutex(csvPath string) *sync.Mutex {
 	return mu.(*sync.Mutex)
 }
 
+func getCSVPathLockPath(csvPath string) string {
+	absPath, err := filepath.Abs(csvPath)
+	if err != nil {
+		absPath = filepath.Clean(csvPath)
+	}
+	return absPath + ".lock"
+}
+
+func openCSVPathLock(csvPath string) (*os.File, error) {
+	lockFile, err := os.OpenFile(getCSVPathLockPath(csvPath), os.O_CREATE|os.O_RDWR, 0644)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockCSVFileExclusive(lockFile); err != nil {
+		closeErr := lockFile.Close()
+		return nil, errors.Join(err, closeErr)
+	}
+	return lockFile, nil
+}
+
+func releaseCSVPathLock(lockFile *os.File) error {
+	unlockErr := unlockCSVFile(lockFile)
+	closeErr := lockFile.Close()
+	return errors.Join(unlockErr, closeErr)
+}
+
 type modelIdentityKey struct {
 	registrant string
 	model      string
@@ -685,11 +711,22 @@ func encodeCSVRows(rows [][]interface{}) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func openCSVForLockedAppend(csvPath string) (*os.File, os.FileInfo, error) {
+func openCSVForLockedAppend(csvPath string) (file *os.File, info os.FileInfo, pathLock *os.File, err error) {
+	pathLock, err = openCSVPathLock(csvPath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	lockOwned := false
+	defer func() {
+		if !lockOwned {
+			err = errors.Join(err, releaseCSVPathLock(pathLock))
+		}
+	}()
+
 	for attempt := 0; attempt < 2; attempt++ {
 		origInfo, statErr := statCSVFileFn(csvPath)
 		if statErr != nil && !os.IsNotExist(statErr) {
-			return nil, nil, statErr
+			return nil, nil, nil, statErr
 		}
 		if os.IsNotExist(statErr) {
 			file, err := os.OpenFile(csvPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
@@ -697,14 +734,15 @@ func openCSVForLockedAppend(csvPath string) (*os.File, os.FileInfo, error) {
 				if os.IsExist(err) {
 					continue
 				}
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			info, statOpenErr := file.Stat()
 			if statOpenErr != nil {
 				closeErr := file.Close()
-				return nil, nil, errors.Join(statOpenErr, closeErr)
+				return nil, nil, nil, errors.Join(statOpenErr, closeErr)
 			}
-			return file, info, nil
+			lockOwned = true
+			return file, info, pathLock, nil
 		}
 
 		file, err := os.OpenFile(csvPath, os.O_RDWR, 0644)
@@ -712,24 +750,25 @@ func openCSVForLockedAppend(csvPath string) (*os.File, os.FileInfo, error) {
 			if os.IsNotExist(err) {
 				continue
 			}
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		info, statOpenErr := file.Stat()
 		if statOpenErr != nil {
 			closeErr := file.Close()
-			return nil, nil, &nonRetryableAppendError{
+			return nil, nil, nil, &nonRetryableAppendError{
 				err: errors.Join(fmt.Errorf("cannot verify opened file identity: %w", statOpenErr), closeErr),
 			}
 		}
 		if !os.SameFile(origInfo, info) {
 			closeErr := file.Close()
-			return nil, nil, &nonRetryableAppendError{
+			return nil, nil, nil, &nonRetryableAppendError{
 				err: errors.Join(fmt.Errorf("file identity changed for %s before write", csvPath), closeErr),
 			}
 		}
-		return file, info, nil
+		lockOwned = true
+		return file, info, pathLock, nil
 	}
-	return nil, nil, fmt.Errorf("destination file %s changed concurrently before open", csvPath)
+	return nil, nil, nil, fmt.Errorf("destination file %s changed concurrently before open", csvPath)
 }
 
 func readCSVRecordsFromFile(file *os.File, maxRecords int) ([][]string, error) {
@@ -769,7 +808,7 @@ func appendLocalCSVLocked(
 	marshalledValues [][]interface{},
 	requiredCols []string,
 	expectedInfo *os.FileInfo,
-) error {
+) (retErr error) {
 	if len(marshalledValues) == 0 {
 		return nil
 	}
@@ -778,10 +817,15 @@ func appendLocalCSVLocked(
 	mu.Lock()
 	defer mu.Unlock()
 
-	file, openedInfo, err := openCSVForLockedAppend(csvPath)
+	file, openedInfo, pathLock, err := openCSVForLockedAppend(csvPath)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if lockErr := releaseCSVPathLock(pathLock); lockErr != nil {
+			retErr = &nonRetryableAppendError{err: errors.Join(retErr, lockErr)}
+		}
+	}()
 	if err := lockCSVFileExclusive(file); err != nil {
 		closeErr := file.Close()
 		return errors.Join(err, closeErr)
@@ -970,7 +1014,7 @@ func updateComponentsSheetWithInfo(srv *sheets.Service, cred, sheetId string, va
 	return nil
 }
 
-func appendSheet(srv *sheets.Service, cred, sheetId, appendRange string, values [][]interface{}, csvPaths ...string) error {
+func appendSheet(srv *sheets.Service, cred, sheetId, appendRange string, values [][]interface{}, csvPaths ...string) (retErr error) {
 	if len(values) == 0 {
 		return nil
 	}
@@ -988,10 +1032,15 @@ func appendSheet(srv *sheets.Service, cred, sheetId, appendRange string, values 
 		mu.Lock()
 		defer mu.Unlock()
 
-		file, openedInfo, err := openCSVForLockedAppend(csvPath)
+		file, openedInfo, pathLock, err := openCSVForLockedAppend(csvPath)
 		if err != nil {
 			return err
 		}
+		defer func() {
+			if lockErr := releaseCSVPathLock(pathLock); lockErr != nil {
+				retErr = &nonRetryableAppendError{err: errors.Join(retErr, lockErr)}
+			}
+		}()
 		if err := lockCSVFileExclusive(file); err != nil {
 			closeErr := file.Close()
 			return errors.Join(err, closeErr)
