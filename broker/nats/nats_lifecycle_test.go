@@ -260,9 +260,8 @@ func TestUnsubscribeSiblingIsolationSameSubject(t *testing.T) {
 	if target == nil {
 		t.Fatal("expected q1 subscription in tracker")
 	}
-	target.cancel()
-	if err := target.sub.Unsubscribe(); err != nil {
-		t.Fatalf("target.sub.Unsubscribe: %v", err)
+	if err := target.close(); err != nil {
+		t.Fatalf("target close: %v", err)
 	}
 
 	// q1's blocked callback must not deliver stale data; q2 must still receive new messages.

@@ -51,6 +51,38 @@ type subscription struct {
 	state  *subscriptionState
 }
 
+// close marks the subscription closed, cancels its callbacks, unsubscribes the
+// NATS handle, and waits for any in-flight callback to finish before returning.
+func (s *subscription) close() error {
+	if s == nil {
+		return nil
+	}
+	if s.state != nil {
+		s.state.mu.Lock()
+		s.state.closed = true
+		if s.cancel != nil {
+			s.cancel()
+		}
+		s.state.mu.Unlock()
+	} else if s.cancel != nil {
+		s.cancel()
+	}
+
+	var err error
+	if s.sub != nil {
+		// An already-unsubscribed subscription (e.g. via AutoUnsubscribe on the
+		// blocking Subscribe, or a concurrent Unsubscribe) reports
+		// ErrBadSubscription; ignore it so teardown stays idempotent.
+		if uerr := s.sub.Unsubscribe(); uerr != nil && !errors.Is(uerr, nats.ErrBadSubscription) {
+			err = uerr
+		}
+	}
+	if s.state != nil {
+		s.state.wg.Wait()
+	}
+	return err
+}
+
 // subscriptions tracks the live nats.Subscription handles per subject so they
 // can be torn down by Unsubscribe. It is held behind a pointer on Nats so the
 // shallow DeepCopyInto copy shares it (and does not copy the mutex by value).
@@ -413,28 +445,9 @@ func (n *Nats) Unsubscribe(subject string) error {
 
 	subs := n.subs.take(subject)
 	var errs []error
-	for _, entry := range subs {
-		if entry.state != nil {
-			entry.state.mu.Lock()
-			entry.state.closed = true
-			if entry.cancel != nil {
-				entry.cancel()
-			}
-			entry.state.mu.Unlock()
-		} else if entry.cancel != nil {
-			entry.cancel()
-		}
-
-		if entry.sub != nil {
-			// An already-unsubscribed subscription (e.g. via AutoUnsubscribe on the
-			// blocking Subscribe, or a concurrent Unsubscribe) reports
-			// ErrBadSubscription; ignore it so Unsubscribe stays idempotent.
-			if err := entry.sub.Unsubscribe(); err != nil && !errors.Is(err, nats.ErrBadSubscription) {
-				errs = append(errs, err)
-			}
-		}
-		if entry.state != nil {
-			entry.state.wg.Wait()
+	for i := range subs {
+		if err := subs[i].close(); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	if len(errs) > 0 {
