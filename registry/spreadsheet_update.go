@@ -733,10 +733,11 @@ func openCSVForLockedAppend(csvPath string) (file *os.File, info os.FileInfo, pa
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	lockFile := pathLock
 	lockOwned := false
 	defer func() {
 		if !lockOwned {
-			err = errors.Join(err, releaseCSVPathLock(pathLock))
+			err = errors.Join(err, releaseCSVPathLock(lockFile))
 		}
 	}()
 
