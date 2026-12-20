@@ -1,8 +1,8 @@
 package utils
 
 import (
-	"fmt"
 	"net"
+	"strconv"
 	"time"
 )
 
@@ -18,8 +18,10 @@ type HostPort struct {
 	Port    int32
 }
 
+// String returns "address:port", with an IPv6 address in brackets ("[::1]:80")
+// so the result can be dialed.
 func (hp *HostPort) String() string {
-	return fmt.Sprintf("%s:%d", hp.Address, hp.Port)
+	return net.JoinHostPort(hp.Address, strconv.Itoa(int(hp.Port)))
 }
 
 type MockOptions struct {
@@ -31,10 +33,10 @@ func TcpCheck(hp *HostPort, mock *MockOptions) bool {
 
 	// For mocking output
 	if mock != nil {
-		return mock.DesiredEndpoint == fmt.Sprintf("%s:%d", hp.Address, hp.Port)
+		return mock.DesiredEndpoint == hp.String()
 	}
 
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", hp.Address, hp.Port), timeout)
+	conn, err := net.DialTimeout("tcp", hp.String(), timeout)
 	if err != nil {
 		return false
 	}
