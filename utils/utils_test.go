@@ -78,3 +78,28 @@ func TestTransformMapKeys(t *testing.T) {
 		})
 	}
 }
+
+func TestTransformMapKeysInsideLists(t *testing.T) {
+	input := map[string]interface{}{
+		"top key": []interface{}{
+			map[string]interface{}{"inner key": 1},
+			"plain value",
+			[]interface{}{map[string]interface{}{"deep key": 2}},
+		},
+	}
+	want := map[string]interface{}{
+		"topkey": []interface{}{
+			map[string]interface{}{"innerkey": 1},
+			"plain value",
+			[]interface{}{map[string]interface{}{"deepkey": 2}},
+		},
+	}
+	got := TransformMapKeys(input, func(s string) string { return strings.ReplaceAll(s, " ", "") })
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	// the input must not be modified
+	if _, ok := input["top key"].([]interface{})[0].(map[string]interface{})["inner key"]; !ok {
+		t.Errorf("input was modified: %v", input)
+	}
+}

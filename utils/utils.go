@@ -54,19 +54,29 @@ var (
 	copyToTarWriter   = io.Copy
 )
 
-// transforms the keys of a Map recursively with the given transform function
+// transforms the keys of a Map recursively with the given transform function.
+// Maps nested inside lists are transformed too. The input is not modified.
 func TransformMapKeys(input map[string]interface{}, transformFunc func(string) string) map[string]interface{} {
 	output := make(map[string]interface{})
 	for k, v := range input {
-		transformedKey := transformFunc(k)
-		value, ok := v.(map[string]interface{})
-		if !ok {
-			output[transformedKey] = v
-		} else {
-			output[transformedKey] = TransformMapKeys(value, transformFunc)
-		}
+		output[transformFunc(k)] = transformMapKeysValue(v, transformFunc)
 	}
 	return output
+}
+
+func transformMapKeysValue(v interface{}, transformFunc func(string) string) interface{} {
+	switch x := v.(type) {
+	case map[string]interface{}:
+		return TransformMapKeys(x, transformFunc)
+	case []interface{}:
+		out := make([]interface{}, len(x))
+		for i, item := range x {
+			out[i] = transformMapKeysValue(item, transformFunc)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // Deprecated: Use Unmarshal from encoding package.
