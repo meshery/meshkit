@@ -39,9 +39,16 @@ type Options struct {
 	RetryOnFailedConnect bool
 }
 
+type subscriptionState struct {
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
+}
+
 type subscription struct {
 	sub    *nats.Subscription
 	cancel context.CancelFunc
+	state  *subscriptionState
 }
 
 // subscriptions tracks the live nats.Subscription handles per subject so they
@@ -57,7 +64,7 @@ func newSubscriptions() *subscriptions {
 }
 
 // add records a subscription for a subject.
-func (s *subscriptions) add(subject string, sub *nats.Subscription, cancel context.CancelFunc) {
+func (s *subscriptions) add(subject string, sub *nats.Subscription, cancel context.CancelFunc, state *subscriptionState) {
 	if s == nil || sub == nil {
 		return
 	}
@@ -66,7 +73,7 @@ func (s *subscriptions) add(subject string, sub *nats.Subscription, cancel conte
 	if s.items == nil {
 		s.items = make(map[string][]subscription)
 	}
-	s.items[subject] = append(s.items[subject], subscription{sub, cancel})
+	s.items[subject] = append(s.items[subject], subscription{sub: sub, cancel: cancel, state: state})
 }
 
 // take removes and returns all subscriptions recorded for a subject.
@@ -356,6 +363,7 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 		parentCtx = context.Background()
 	}
 	subCtx, subCancel := context.WithCancel(parentCtx)
+	state := &subscriptionState{}
 
 	sub, err := n.nc.QueueSubscribe(subject, queue, func(msg *nats.Msg) {
 		var parsed broker.Message
@@ -367,9 +375,15 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 			}
 			return
 		}
-		if subCtx.Err() != nil {
+		state.mu.Lock()
+		if state.closed || subCtx.Err() != nil {
+			state.mu.Unlock()
 			return
 		}
+		state.wg.Add(1)
+		state.mu.Unlock()
+		defer state.wg.Done()
+
 		select {
 		case msgch <- &parsed:
 		case <-subCtx.Done():
@@ -385,7 +399,7 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 		subCancel()
 		return ErrQueueSubscribe(err)
 	}
-	n.subs.add(subject, sub, subCancel)
+	n.subs.add(subject, sub, subCancel, state)
 	return nil
 }
 
@@ -400,17 +414,27 @@ func (n *Nats) Unsubscribe(subject string) error {
 	subs := n.subs.take(subject)
 	var errs []error
 	for _, entry := range subs {
-		if entry.cancel != nil {
+		if entry.state != nil {
+			entry.state.mu.Lock()
+			entry.state.closed = true
+			if entry.cancel != nil {
+				entry.cancel()
+			}
+			entry.state.mu.Unlock()
+		} else if entry.cancel != nil {
 			entry.cancel()
 		}
-		if entry.sub == nil {
-			continue
+
+		if entry.sub != nil {
+			// An already-unsubscribed subscription (e.g. via AutoUnsubscribe on the
+			// blocking Subscribe, or a concurrent Unsubscribe) reports
+			// ErrBadSubscription; ignore it so Unsubscribe stays idempotent.
+			if err := entry.sub.Unsubscribe(); err != nil && !errors.Is(err, nats.ErrBadSubscription) {
+				errs = append(errs, err)
+			}
 		}
-		// An already-unsubscribed subscription (e.g. via AutoUnsubscribe on the
-		// blocking Subscribe, or a concurrent Unsubscribe) reports
-		// ErrBadSubscription; ignore it so Unsubscribe stays idempotent.
-		if err := entry.sub.Unsubscribe(); err != nil && !errors.Is(err, nats.ErrBadSubscription) {
-			errs = append(errs, err)
+		if entry.state != nil {
+			entry.state.wg.Wait()
 		}
 	}
 	if len(errs) > 0 {

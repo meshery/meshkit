@@ -180,8 +180,7 @@ func TestSubscribeWithChannelUnblocksOnUnsubscribe(t *testing.T) {
 		t.Fatal("expected NATS connection to remain connected after Unsubscribe")
 	}
 
-	// Wait briefly for the canceled callback to exit select, then verify no stale message arrives.
-	time.Sleep(50 * time.Millisecond)
+	// Read immediately after Unsubscribe to verify no in-flight callback can deliver.
 	select {
 	case msg := <-msgch:
 		t.Fatalf("unexpected stale delivery after Unsubscribe: %+v", msg)
