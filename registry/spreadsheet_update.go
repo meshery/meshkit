@@ -197,7 +197,7 @@ func markCompInMap(target map[string]map[string]map[string]bool, registrant, mod
 }
 
 // registrant:model:component:[true/false]
-// Tracks if component sheet requires update
+// Tracks component identities already persisted in the component sheet.
 var RegistrantToModelsToComponentsMap = make(map[string]map[string]map[string]bool)
 
 // registrant:model:[true/false]
