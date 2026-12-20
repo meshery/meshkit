@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"unicode/utf8"
+	"unicode"
 
 	"cuelang.org/go/cue"
 	"github.com/meshery/meshkit/encoding"
@@ -162,28 +162,26 @@ func FormatToReadableString(input string) string {
 		return ""
 	}
 	input, found := useDictionary(input, false)
-	if found || utf8.RuneCountInString(input) == 1 {
+	runes := []rune(input)
+	if found || len(runes) <= 1 {
 		return input
 	}
-	_, firstRuneSize := utf8.DecodeRuneInString(input)
-	finalWord := input[:firstRuneSize]
-	for i := range input {
-		if i < firstRuneSize {
-			continue
-		}
-		if i == len(input)-1 {
-			break
-		}
-		switch actionToPerform(i-1, i, i+1, input) {
+	var finalWord strings.Builder
+	finalWord.WriteRune(runes[0])
+	for i := 1; i < len(runes)-1; i++ {
+		switch actionToPerform(i-1, i, i+1, runes) {
 		case dontaddspace:
-			finalWord += string(input[i])
+			finalWord.WriteRune(runes[i])
 		case addleadingspace:
-			finalWord += string(input[i]) + " "
+			finalWord.WriteRune(runes[i])
+			finalWord.WriteByte(' ')
 		case addtrailingspace:
-			finalWord += " " + string(input[i])
+			finalWord.WriteByte(' ')
+			finalWord.WriteRune(runes[i])
 		}
 	}
-	return strings.Join(strings.Fields(strings.TrimSpace(finalWord+input[len(input)-1:])), " ")
+	finalWord.WriteRune(runes[len(runes)-1])
+	return strings.Join(strings.Fields(strings.TrimSpace(finalWord.String())), " ")
 }
 
 func DeFormatReadableString(input string) string {
@@ -200,18 +198,17 @@ const (
 	addleadingspace  = 1
 )
 
-func isBig(ch byte) bool {
-	return int(ch) >= 65 && int(ch) <= 90
+func isBig(ch rune) bool {
+	return unicode.IsUpper(ch)
 }
-func isSmall(ch byte) bool {
-	return int(ch) >= 97 && int(ch) <= 122
+func isSmall(ch rune) bool {
+	return unicode.IsLower(ch)
 }
 
-func actionToPerform(prev int, curr int, next int, input string) int {
+func actionToPerform(prev int, curr int, next int, input []rune) int {
 	if isException(prev, curr, next, input) {
 		return dontaddspace
 	}
-	// previsSmall := isBig(input[prev])
 	previsBig := isBig(input[prev])
 	currisSmall := isSmall(input[curr])
 	currisBig := isBig(input[curr])
@@ -232,7 +229,7 @@ func init() {
 }
 
 // Change this code to add more exception logic to bypass addition of space
-func isException(prev int, curr int, next int, input string) (isException bool) {
+func isException(prev int, curr int, next int, input []rune) (isException bool) {
 	if next != len(input)-1 && isBig(input[curr]) && isBig(input[prev]) && isSmall(input[next]) && isBig(input[next+1]) { //For alternating text, like ClusterIPsRoute => Cluster Ips Route
 		isException = true
 	}

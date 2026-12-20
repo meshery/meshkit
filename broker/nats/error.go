@@ -10,7 +10,7 @@ const (
 	ErrPublishCode              = "meshkit-11120"
 	ErrPublishRequestCode       = "meshkit-11121"
 	ErrQueueSubscribeCode       = "meshkit-11122"
-	ErrUnsubscribeCode          = "meshkit-11327"
+	ErrUnsubscribeCode          = "meshkit-11359"
 	ErrEnsureStreamCode         = "meshkit-11354"
 	ErrPublishDurableCode       = "meshkit-11355"
 	ErrJetStreamUnavailableCode = "meshkit-11356"
