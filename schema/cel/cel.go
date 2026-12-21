@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
@@ -37,7 +38,8 @@ func (w Warning) String() string {
 // Result is the outcome of evaluating a schema's CEL rules against a
 // configuration.
 type Result struct {
-	// Warnings holds one entry per rule the configuration violates.
+	// Warnings holds one entry per rule the configuration violates, sorted by
+	// path.
 	Warnings []Warning
 	// NotEvaluated counts rule checks that could not run: rules that reference
 	// fields component schemas do not keep (such as status), and checks that
@@ -106,6 +108,9 @@ func Validate(ctx context.Context, schemaBytes []byte, config map[string]interfa
 			Message: message,
 		})
 	}
+	slices.SortStableFunc(res.Warnings, func(a, b Warning) int {
+		return strings.Compare(a.Path, b.Path)
+	})
 	return res, nil
 }
 

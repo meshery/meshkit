@@ -87,6 +87,21 @@ func TestValidate_ReportsAViolatedRuleAsAWarning(t *testing.T) {
 	}
 }
 
+func TestValidate_ReturnsWarningsInAStableOrder(t *testing.T) {
+	config := map[string]interface{}{
+		"spec": map[string]interface{}{
+			"replicas": 20,
+			"pdb":      map[string]interface{}{"minAvailable": 1, "maxUnavailable": 1},
+		},
+	}
+	for i := 0; i < 50; i++ {
+		res := validateCEL(t, pdbSchema, config)
+		if len(res.Warnings) != 2 || res.Warnings[0].Path != "/spec/pdb" || res.Warnings[1].Path != "/spec/replicas" {
+			t.Fatalf("call %d: expected warnings for /spec/pdb then /spec/replicas, got %v", i, res.Warnings)
+		}
+	}
+}
+
 func TestValidate_NoWarningWhenTheRuleHolds(t *testing.T) {
 	res := validateCEL(t, pdbSchema, map[string]interface{}{
 		"spec": map[string]interface{}{
