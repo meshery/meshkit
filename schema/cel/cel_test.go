@@ -151,14 +151,89 @@ func TestValidate_UnloadableSchema(t *testing.T) {
 	}
 }
 
-func TestValidate_CachesCompiledSchemas(t *testing.T) {
-	first := load([]byte(pdbSchema))
-	second := load([]byte(pdbSchema))
-	if first != second {
-		t.Fatalf("expected the second load to reuse the cached entry")
+func TestValidate_UnencodableConfig(t *testing.T) {
+	_, err := Validate(context.Background(), []byte(pdbSchema), map[string]interface{}{
+		"spec": map[interface{}]interface{}{true: 1},
+	})
+	if meshkiterrors.GetCode(err) != ErrCELConfigCode {
+		t.Fatalf("expected a %s error, got %v", ErrCELConfigCode, err)
 	}
-	if first.validator == nil {
-		t.Fatalf("expected a validator for a schema with rules")
+}
+
+// backendSchema carries the Gateway API rule on backend references, whose
+// group and kind have defaults, and a rule satisfied only by a default.
+const backendSchema = `{
+	"type": "object",
+	"properties": {
+		"ref": {
+			"type": "object",
+			"properties": {
+				"group": {"type": "string", "default": ""},
+				"kind": {"type": "string", "default": "Service"},
+				"name": {"type": "string"},
+				"port": {"type": "integer"}
+			},
+			"x-kubernetes-validations": [
+				{
+					"rule": "(size(self.group) == 0 && self.kind == 'Service') ? has(self.port) : true",
+					"message": "Must have port for Service reference"
+				},
+				{"rule": "!has(self.name) || has(self.kind)", "message": "name requires kind"}
+			]
+		}
+	}
+}`
+
+func TestValidate_AppliesDefaultsBeforeRules(t *testing.T) {
+	ref := map[string]interface{}{"name": "x"}
+	config := map[string]interface{}{"ref": ref}
+
+	res := validateCEL(t, backendSchema, config)
+	if len(res.Warnings) != 1 || res.Warnings[0].Message != "Must have port for Service reference" || res.NotEvaluated != 0 {
+		t.Fatalf("expected only the port rule to be violated, got %+v", res)
+	}
+	if len(ref) != 1 {
+		t.Fatalf("the caller's configuration was modified: %v", ref)
+	}
+
+	ref["port"] = 80
+	res = validateCEL(t, backendSchema, config)
+	if len(res.Warnings) != 0 || res.NotEvaluated != 0 {
+		t.Fatalf("expected no warnings, got %+v", res)
+	}
+}
+
+// The API server drops a null for a field that is not nullable, so it counts
+// as unset.
+func TestValidate_TreatsNonNullableNullAsUnset(t *testing.T) {
+	res := validateCEL(t, pdbSchema, map[string]interface{}{
+		"spec": map[string]interface{}{
+			"pdb": map[string]interface{}{"minAvailable": 1, "maxUnavailable": nil},
+		},
+	})
+	if len(res.Warnings) != 0 || res.NotEvaluated != 0 {
+		t.Fatalf("expected no warnings, got %+v", res)
+	}
+}
+
+func TestValidate_DuplicateReasonHasAMessage(t *testing.T) {
+	res := validateCEL(t, `{
+		"type": "object",
+		"properties": {
+			"ports": {
+				"type": "array",
+				"items": {"type": "integer"},
+				"x-kubernetes-validations": [
+					{"rule": "self.all(p, self.exists_one(q, q == p))", "message": "ports must be unique", "reason": "FieldValueDuplicate"}
+				]
+			}
+		}
+	}`, map[string]interface{}{"ports": []interface{}{80, 80}})
+	if len(res.Warnings) != 1 {
+		t.Fatalf("expected 1 warning, got %+v", res)
+	}
+	if want := `/ports: Duplicate value: "array"`; res.Warnings[0].String() != want {
+		t.Fatalf("warning = %q, want %q", res.Warnings[0].String(), want)
 	}
 }
 
@@ -182,39 +257,46 @@ func TestValidate_ConcurrentUse(t *testing.T) {
 	wg.Wait()
 }
 
-func TestFieldPathToPointer(t *testing.T) {
-	for in, want := range map[string]string{
-		"":                        "/",
-		"<nil>":                   "/",
-		"spec":                    "/spec",
-		"spec.pdb":                "/spec/pdb",
-		"spec.containers[0].name": "/spec/containers/0/name",
-		"metadata.labels[app/x]":  "/metadata/labels/app~1x",
-		"metadata.labels[a~b]":    "/metadata/labels/a~0b",
+func TestValidate_ReportsPathsAsJSONPointers(t *testing.T) {
+	const failing = `"x-kubernetes-validations": [{"rule": "false", "message": "invalid"}]`
+	const leaf = `{"type": "string", ` + failing + `}`
+	object := func(properties string) string {
+		return `{"type": "object", "properties": {` + properties + `}}`
+	}
+	type m = map[string]interface{}
+
+	for name, tc := range map[string]struct {
+		schema string
+		config m
+		want   string
+	}{
+		"root":                {`{"type": "object", ` + failing + `}`, m{}, ""},
+		"nested property":     {object(`"spec": ` + object(`"name": `+leaf)), m{"spec": m{"name": "x"}}, "/spec/name"},
+		"list item":           {object(`"list": {"type": "array", "items": ` + object(`"name": `+leaf) + `}`), m{"list": []interface{}{m{"name": "x"}}}, "/list/0/name"},
+		"property with a dot": {object(`"data": ` + object(`"tls": `+object(`"key": `+leaf)+`, "tls.crt": `+leaf)), m{"data": m{"tls.crt": "x"}}, "/data/tls.crt"},
+		"key with a slash":    {object(`"labels": {"type": "object", "additionalProperties": ` + leaf + `}`), m{"labels": m{"app/x": "x"}}, "/labels/app~1x"},
+		"key with a tilde":    {object(`"labels": {"type": "object", "additionalProperties": ` + leaf + `}`), m{"labels": m{"a~b": "x"}}, "/labels/a~0b"},
+		"key with a bracket":  {object(`"labels": {"type": "object", "additionalProperties": ` + leaf + `}`), m{"labels": m{"a]b.c]": "x"}}, "/labels/a]b.c]"},
+		"rule fieldPath": {
+			object(`"labels": {"type": "object", "additionalProperties": {"type": "string"},
+				"x-kubernetes-validations": [{"rule": "false", "message": "invalid", "fieldPath": "['app']"}]}`),
+			m{"labels": m{}}, "/labels/app",
+		},
 	} {
-		if got := fieldPathToPointer(in); got != want {
-			t.Errorf("fieldPathToPointer(%q) = %q, want %q", in, got, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			res := validateCEL(t, tc.schema, tc.config)
+			if len(res.Warnings) != 1 {
+				t.Fatalf("expected 1 warning, got %+v", res)
+			}
+			if got := res.Warnings[0].Path; got != tc.want {
+				t.Errorf("path = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
-func TestLRUCache_EvictsLeastRecentlyUsed(t *testing.T) {
-	c := newLRUCache(2)
-	k := func(b byte) (key [32]byte) { key[0] = b; return }
-	a, b2, c3 := &entry{}, &entry{}, &entry{}
-	c.add(k(1), a)
-	c.add(k(2), b2)
-	if _, ok := c.get(k(1)); !ok { // 1 is now most recently used
-		t.Fatalf("expected key 1 to be cached")
-	}
-	c.add(k(3), c3) // evicts 2
-	if _, ok := c.get(k(2)); ok {
-		t.Fatalf("expected key 2 to be evicted")
-	}
-	if got, ok := c.get(k(1)); !ok || got != a {
-		t.Fatalf("expected key 1 to survive eviction")
-	}
-	if c.len() != 2 {
-		t.Fatalf("len = %d, want 2", c.len())
+func TestWarning_StringForTheRootObject(t *testing.T) {
+	if got := (Warning{Message: "invalid"}).String(); got != "invalid" {
+		t.Fatalf("String() = %q, want %q", got, "invalid")
 	}
 }
