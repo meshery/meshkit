@@ -940,6 +940,12 @@ func TestRandomAlphabetCharset(t *testing.T) {
 }
 
 func TestCombineErrorsSkipsNilEntries(t *testing.T) {
+	for _, errs := range [][]error{nil, {}} {
+		if err := CombineErrors(errs, ", "); err != nil {
+			t.Fatalf("expected nil for %#v, got %v", errs, err)
+		}
+	}
+
 	if err := CombineErrors([]error{nil, nil}, ", "); err != nil {
 		t.Fatalf("expected nil for a slice of only nil errors, got %v", err)
 	}
