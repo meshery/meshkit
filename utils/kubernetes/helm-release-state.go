@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"helm.sh/helm/v3/pkg/action"
@@ -25,6 +26,11 @@ const (
 	DefaultHelmMaxHistory = 10
 )
 
+// abandonedPendingInstallDescription is the start of the description recoverAbandonedRelease
+// writes on a pending-install revision it marks failed. planInstallOrUpgrade recognises it, so
+// that a reinstall which fails before Helm records a new revision is retried as an install.
+const abandonedPendingInstallDescription = "Marked failed by MeshKit: the pending-install operation was abandoned"
+
 // helmReleasePlan is what one ApplyHelmChart call does to a release.
 type helmReleasePlan struct {
 	action HelmChartAction
@@ -43,8 +49,15 @@ type helmReleasePlan struct {
 // configuration is bound to:
 //
 //   - none: install.
-//   - deployed, failed or superseded: upgrade. Helm upgrades a failed or superseded release from
-//     its last deployed revision, or from the failed one when none was ever deployed.
+//   - deployed or superseded: upgrade. Helm upgrades a superseded release from its last deployed
+//     revision, or from the superseded one when none was ever deployed.
+//   - failed: upgrade, as Helm upgrades a failed release, unless the failure is MeshKit's own
+//     recovery of an abandoned pending-install (see below) and no revision was ever deployed.
+//     Recovery marks that revision failed before the reinstall runs, and Helm's install can then
+//     return an error before it records a new revision (a values schema, template or resource
+//     ownership error, say), leaving the marked revision latest. Recognising it keeps the retry
+//     an install with Replace, so the install hooks still run; a plain failed release, which
+//     Helm itself recorded, is upgraded.
 //   - uninstalled, with its history kept: install with Replace, which Helm allows over an
 //     uninstalled release and which continues its revision numbers.
 //   - pending-install, pending-upgrade or pending-rollback for less than the pending timeout:
@@ -57,8 +70,10 @@ type helmReleasePlan struct {
 //     revision (a first install, or one over an uninstalled release) runs again with Replace,
 //     which Helm allows over a failed release: it adopts the resources the interrupted install
 //     created, and it runs the chart's install hooks and renders .Release.IsInstall as an
-//     install, which an upgrade would not. Neither path deletes anything, as uninstalling and
-//     reinstalling would, or takes a second operation, as rolling back and then upgrading would.
+//     install, which an upgrade would not. Recovery itself deletes nothing, as uninstalling and
+//     reinstalling would, and takes no second operation, as rolling back and then upgrading
+//     would; the upgrade that follows an interrupted upgrade or rollback still prunes resources
+//     the new chart no longer contains, as any Helm upgrade does.
 //     A dry run never changes the release record, so it returns ErrHelmReleasePending.
 //   - pending, with a negative PendingReleaseTimeout: ErrHelmReleasePending however old it is.
 //     Helm records no owner or heartbeat for an operation, so elapsed time is the only sign that
@@ -80,7 +95,18 @@ func planInstallOrUpgrade(actionConfig *action.Configuration, cfg ApplyHelmChart
 
 	status := latest.Info.Status
 	switch {
-	case status == release.StatusDeployed, status == release.StatusFailed, status == release.StatusSuperseded:
+	case status == release.StatusDeployed, status == release.StatusSuperseded:
+		return helmReleasePlan{action: UPGRADE}, nil
+	case status == release.StatusFailed:
+		if strings.HasPrefix(latest.Info.Description, abandonedPendingInstallDescription) {
+			deployed, err := hasDeployedRevision(actionConfig, cfg.ReleaseName)
+			if err != nil {
+				return helmReleasePlan{}, ErrHelmReleaseStorage(cfg.ReleaseName, cfg.Namespace, err)
+			}
+			if !deployed {
+				return helmReleasePlan{action: INSTALL, replace: true}, nil
+			}
+		}
 		return helmReleasePlan{action: UPGRADE}, nil
 	case status == release.StatusUninstalled:
 		return helmReleasePlan{action: INSTALL, replace: true}, nil

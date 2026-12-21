@@ -174,6 +174,50 @@ func TestPlanInstallOrUpgradeIgnoresOtherReleasesAndNamespaces(t *testing.T) {
 	}
 }
 
+// TestReinstallChoiceSurvivesAFailedReinstall covers the retry after recovery: the abandoned
+// pending-install revision is marked failed before the reinstall runs, and Helm's install can
+// then fail before it records a new revision. The next call must still install (with Replace),
+// not upgrade, or the install hooks never run. With a deployed revision in the history the same
+// marked revision is followed by an upgrade, as before.
+func TestReinstallChoiceSurvivesAFailedReinstall(t *testing.T) {
+	stale := 2 * DefaultPendingReleaseTimeout
+	cases := []struct {
+		name        string
+		revisions   []revision
+		wantAction  HelmChartAction
+		wantReplace bool
+	}{
+		{"no deployed revision", []revision{{release.StatusPendingInstall, stale}}, INSTALL, true},
+		{"deployed revision in history", []revision{{release.StatusDeployed, stale}, {release.StatusFailed, stale}, {release.StatusPendingInstall, stale}}, UPGRADE, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			actionConfig, s := memoryActionConfig()
+			seedRevisions(t, s, tc.revisions...)
+			cfg := ApplyHelmChartConfig{ReleaseName: "testchart", Namespace: "default",
+				Logger: func(format string, v ...interface{}) {}}
+
+			plan, err := planInstallOrUpgrade(actionConfig, cfg, time.Now())
+			if err != nil || plan.abandoned == nil {
+				t.Fatalf("first plan = %+v, %v, want an abandoned revision to recover", plan, err)
+			}
+			if err := recoverAbandonedRelease(actionConfig, cfg, plan); err != nil {
+				t.Fatalf("recoverAbandonedRelease() error = %v", err)
+			}
+			// The reinstall fails before Helm records a new revision, so the marked
+			// revision is still the latest when the caller retries.
+			retry, err := planInstallOrUpgrade(actionConfig, cfg, time.Now())
+			if err != nil {
+				t.Fatalf("retry plan error = %v", err)
+			}
+			if retry.action != tc.wantAction || retry.replace != tc.wantReplace || retry.abandoned != nil {
+				t.Fatalf("retry plan = {action %v, replace %v, abandoned %v}, want {action %v, replace %v, abandoned false}",
+					retry.action, retry.replace, retry.abandoned != nil, tc.wantAction, tc.wantReplace)
+			}
+		})
+	}
+}
+
 func TestPendingReleaseTimeoutIsConfigurable(t *testing.T) {
 	actionConfig, s := memoryActionConfig()
 	seedRevisions(t, s, revision{release.StatusPendingInstall, 2 * time.Minute})
@@ -602,11 +646,22 @@ func TestFetchHelmChartNeverLeavesAPartialChart(t *testing.T) {
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Fatalf("download directory holds %d entries, want only the chart", len(entries))
 	}
-	// The temporary file starts owner-only (os.CreateTemp, 0600); the cached
-	// chart must not stay that way, or another user sharing the download
-	// directory could not load it.
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
-		t.Fatalf("downloaded chart mode = %v (%v), want 0644", info.Mode().Perm(), err)
+	// The chart is downloaded into a temporary directory beside the target,
+	// so its mode is the one a direct download would get: 0666 before the
+	// umask, as os.Create makes it. A temporary file (os.CreateTemp, 0600)
+	// would keep another user sharing the download directory from loading
+	// it, and a fixed chmod would ignore a restrictive umask.
+	reference, err := os.Create(filepath.Join(t.TempDir(), "reference"))
+	if err != nil {
+		t.Fatalf("creating reference file: %v", err)
+	}
+	referenceInfo, err := reference.Stat()
+	_ = reference.Close()
+	if err != nil {
+		t.Fatalf("stating reference file: %v", err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != referenceInfo.Mode().Perm() {
+		t.Fatalf("downloaded chart mode = %v (%v), want %v, the mode os.Create gives under this umask", info.Mode().Perm(), err, referenceInfo.Mode().Perm())
 	}
 }
 

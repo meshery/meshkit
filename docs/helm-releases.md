@@ -16,7 +16,7 @@ to) decides what happens. Implementation: `planInstallOrUpgrade` and `recoverAba
 | Latest revision | Result |
 | --- | --- |
 | none | install |
-| `deployed`, `failed`, `superseded` | upgrade (Helm upgrades from the last deployed revision, or from the failed one when none was ever deployed) |
+| `deployed`, `failed`, `superseded` | upgrade (Helm upgrades from the last deployed revision, or from the failed or superseded one when none was ever deployed); except a `failed` revision MeshKit itself marked when recovering an abandoned `pending-install`, with no deployed revision: install with `Replace` again (below) |
 | `uninstalled` (history kept) | install with `Replace` |
 | `pending-install`, `pending-upgrade`, `pending-rollback`, started less than `PendingReleaseTimeout` ago | `ErrHelmReleasePending`; nothing changes |
 | `pending-upgrade` or `pending-rollback`, started longer ago | the revision is marked `failed` (description says it was abandoned), then the release is upgraded |
@@ -49,11 +49,19 @@ The alternatives considered:
   deployed revision runs again, with `Replace`, which Helm allows over a failed release: it
   adopts the resources the interrupted install created (they carry the release's ownership
   annotations), and, unlike an upgrade, runs the chart's install hooks and renders
-  `.Release.IsInstall` as true. Either way nothing is deleted, it takes one operation, and the
-  abandoned revision stays in `helm history`, failed, with a description saying why.
+  `.Release.IsInstall` as true. Recovery itself deletes nothing and it takes one operation, and the
+  abandoned revision stays in `helm history`, failed, with a description saying why; the upgrade
+  that follows an interrupted upgrade or rollback still prunes resources the new chart no longer
+  contains, as any Helm upgrade does.
 
 A release that is `failed` from the start (Helm itself recorded the failure) is still upgraded,
-as `helm upgrade --install` does.
+as `helm upgrade --install` does. The one exception keeps the reinstall choice across retries:
+recovery marks the abandoned `pending-install` revision `failed` before the reinstall runs, and
+Helm's install can return an error before it records a new revision (a values schema, template or
+resource ownership error), leaving the marked revision latest. Its description
+("Marked failed by MeshKit: the pending-install operation was abandoned...") is recognised, and
+with no deployed revision the next call installs with `Replace` again, so the install hooks still
+run instead of an upgrade quietly taking over.
 
 ### Residual risk: operations started elsewhere
 

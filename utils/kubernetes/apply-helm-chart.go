@@ -1,7 +1,6 @@
 package kubernetes
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -429,37 +428,26 @@ func fetchHelmChart(chartURL, downloadPath string) (string, error) {
 		return downloadPath, nil
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(downloadPath), "."+filename+".*.part")
+	// Download into a temporary directory beside the target, not a temporary
+	// file: os.CreateTemp makes its file owner-only (0600) whatever the umask,
+	// while the file DownloadFile creates in the directory gets the mode a
+	// direct download to the final path would have (0666 before the umask),
+	// so a chart cached by one user stays loadable by another exactly when
+	// the umask allows it. The rename stays on one filesystem, so it is atomic.
+	tmpDir, err := os.MkdirTemp(filepath.Dir(downloadPath), "."+filename+".*.part")
 	if err != nil {
 		return "", err
 	}
-	tmpPath := tmp.Name()
-	if err = tmp.Close(); err != nil {
-		return "", errors.Join(err, removeIfExists(tmpPath))
-	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	tmpPath := filepath.Join(tmpDir, filename)
 	if err = utils.DownloadFile(tmpPath, chartURL); err != nil {
-		return "", errors.Join(err, removeIfExists(tmpPath))
-	}
-	// os.CreateTemp makes the file owner-only (0600), and the rename would keep
-	// that mode. A chart cached by one user (for example through sudo, or in a
-	// shared download directory) must stay loadable by another, as it was when
-	// the download wrote the final path directly.
-	if err = os.Chmod(tmpPath, 0o644); err != nil {
-		return "", errors.Join(err, removeIfExists(tmpPath))
+		return "", err
 	}
 	if err = os.Rename(tmpPath, downloadPath); err != nil {
-		return "", errors.Join(err, removeIfExists(tmpPath))
+		return "", err
 	}
 
 	return downloadPath, nil
-}
-
-// removeIfExists removes path, and reports a failure other than path not existing.
-func removeIfExists(path string) error {
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
 }
 
 // checkIfInstallable validates if a chart can be installed
