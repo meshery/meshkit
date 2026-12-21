@@ -108,6 +108,7 @@ func TestTransformMapKeysNilAndEmptyLists(t *testing.T) {
 	input := map[string]interface{}{
 		"nil list":   []interface{}(nil),
 		"empty list": []interface{}{},
+		"nil map":    []interface{}{map[string]interface{}(nil)},
 	}
 	got := TransformMapKeys(input, func(s string) string { return strings.ReplaceAll(s, " ", "") })
 
@@ -118,5 +119,12 @@ func TestTransformMapKeysNilAndEmptyLists(t *testing.T) {
 	emptyList, ok := got["emptylist"].([]interface{})
 	if !ok || emptyList == nil || len(emptyList) != 0 {
 		t.Errorf("empty list: got %#v, want []interface{}{}", got["emptylist"])
+	}
+	nilMapList, ok := got["nilmap"].([]interface{})
+	if !ok || len(nilMapList) != 1 {
+		t.Fatalf("nil map: got %#v, want a list with one element", got["nilmap"])
+	}
+	if m, ok := nilMapList[0].(map[string]interface{}); !ok || m != nil {
+		t.Errorf("nil map in list: got %#v, want map[string]interface{}(nil)", nilMapList[0])
 	}
 }

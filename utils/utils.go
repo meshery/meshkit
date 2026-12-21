@@ -56,7 +56,8 @@ var (
 
 // transforms the keys of a Map recursively with the given transform function.
 // Maps nested inside []interface{} lists are transformed too; typed slices such
-// as []map[string]interface{} are returned unchanged. A nil list stays nil.
+// as []map[string]interface{} are returned unchanged. A nil list stays nil,
+// and a nil map inside a list stays nil.
 // The input is not modified.
 func TransformMapKeys(input map[string]interface{}, transformFunc func(string) string) map[string]interface{} {
 	output := make(map[string]interface{})
@@ -76,6 +77,10 @@ func transformMapKeysValue(v interface{}, transformFunc func(string) string) int
 		}
 		out := make([]interface{}, len(x))
 		for i, item := range x {
+			if m, ok := item.(map[string]interface{}); ok && m == nil {
+				out[i] = item
+				continue
+			}
 			out[i] = transformMapKeysValue(item, transformFunc)
 		}
 		return out
