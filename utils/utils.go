@@ -391,16 +391,20 @@ func GetRandomAlphabetsOfDigit(length int) (s string) {
 	return
 }
 
-// combineErrors merges a slice of error
-// into one error separated by the given separator
+// CombineErrors merges a slice of error
+// into one error separated by the given separator.
+// Nil entries are skipped; nil is returned if no non-nil error remains.
 func CombineErrors(errs []error, sep string) error {
-	if len(errs) == 0 {
-		return nil
-	}
-
 	var errString []string
 	for _, err := range errs {
+		if err == nil {
+			continue
+		}
 		errString = append(errString, err.Error())
+	}
+
+	if len(errString) == 0 {
+		return nil
 	}
 
 	return errors.New(strings.Join(errString, sep))
