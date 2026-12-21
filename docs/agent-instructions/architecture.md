@@ -145,7 +145,9 @@ Intentionally reusable across Meshery services and tools:
   GitHub); `registry/` holds spreadsheet-driven registry tooling; `files/` handles file
   identification, sanitization, and conversion; `utils/walker/` crawls remote repositories
   for import and is documented in [../git-walkers.md](../git-walkers.md); `config/`, `schema/`, `schemas/`,
-  `validator/`, `orchestration/`, and `encoding/` round out the shared surface.
+  `validator/`, `orchestration/`, and `encoding/` round out the shared surface. `schema/cel`
+  evaluates a CRD-derived component schema's CEL rules (`x-kubernetes-validations`) against a
+  configuration; its package doc covers the behavior.
 - `generators/github` downloads and unpacks each source into a directory of its own
   (`os.MkdirTemp`) and removes it before `GetPackage` returns; the package keeps its
   manifest in memory for `GenerateComponents`. Never work directly in the shared
