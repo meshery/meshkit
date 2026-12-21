@@ -440,6 +440,13 @@ func fetchHelmChart(chartURL, downloadPath string) (string, error) {
 	if err = utils.DownloadFile(tmpPath, chartURL); err != nil {
 		return "", errors.Join(err, removeIfExists(tmpPath))
 	}
+	// os.CreateTemp makes the file owner-only (0600), and the rename would keep
+	// that mode. A chart cached by one user (for example through sudo, or in a
+	// shared download directory) must stay loadable by another, as it was when
+	// the download wrote the final path directly.
+	if err = os.Chmod(tmpPath, 0o644); err != nil {
+		return "", errors.Join(err, removeIfExists(tmpPath))
+	}
 	if err = os.Rename(tmpPath, downloadPath); err != nil {
 		return "", errors.Join(err, removeIfExists(tmpPath))
 	}

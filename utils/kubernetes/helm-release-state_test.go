@@ -602,6 +602,12 @@ func TestFetchHelmChartNeverLeavesAPartialChart(t *testing.T) {
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Fatalf("download directory holds %d entries, want only the chart", len(entries))
 	}
+	// The temporary file starts owner-only (os.CreateTemp, 0600); the cached
+	// chart must not stay that way, or another user sharing the download
+	// directory could not load it.
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("downloaded chart mode = %v (%v), want 0644", info.Mode().Perm(), err)
+	}
 }
 
 func TestHelmReleaseErrorsAreValid(t *testing.T) {
