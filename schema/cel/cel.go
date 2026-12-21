@@ -41,10 +41,20 @@ type Result struct {
 	// Warnings holds one entry per rule the configuration violates, sorted by
 	// path.
 	Warnings []Warning
-	// NotEvaluated counts rule checks that could not run: rules that reference
-	// fields component schemas do not keep (such as status), and checks that
-	// ran out of evaluation cost budget. They are not reported as warnings,
-	// since they say nothing about the configuration.
+	// NotEvaluated counts rule checks that could not run, so they are not
+	// reported as warnings:
+	//   - rules that do not compile against the schema, such as rules that read
+	//     status, which component schemas do not keep;
+	//   - rules that fail at runtime: they read an optional field the
+	//     configuration leaves unset and the schema gives no default, divide by
+	//     zero, index past the end of a list, or get a value of the wrong type
+	//     (int-or-string fields). The API server rejects such a configuration,
+	//     but the unset field may be one Meshery sets later (such as
+	//     metadata.name), so these are not reported as warnings;
+	//   - checks stopped by the evaluation cost limits. Kubernetes stops
+	//     evaluating once the budget runs out, without reporting the rules it
+	//     skipped, so the count is then a lower bound.
+	// Any non-zero value means the configuration was not fully validated.
 	NotEvaluated int
 }
 
@@ -52,6 +62,30 @@ type Result struct {
 // that does not mention it has no rules, which is true of most component
 // schemas, so they skip conversion entirely.
 var rulesKeyword = []byte("x-kubernetes-validations")
+
+// mayHaveRules reports whether schemaBytes can declare CEL rules. JSON allows
+// escaped characters in keys, so "x-kubernetes-\u0076alidations" names the
+// same extension; a schema with escapes is checked key by key.
+func mayHaveRules(schemaBytes []byte) bool {
+	if bytes.Contains(schemaBytes, rulesKeyword) {
+		return true
+	}
+	if !bytes.Contains(schemaBytes, []byte(`\u`)) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(schemaBytes))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			// The end of the input, or malformed JSON, which is treated like
+			// a schema without the keyword.
+			return false
+		}
+		if s, ok := tok.(string); ok && s == string(rulesKeyword) {
+			return true
+		}
+	}
+}
 
 // Validate evaluates the CEL validation rules (x-kubernetes-validations)
 // declared in schemaBytes against config, with the Kubernetes API server's own
@@ -69,7 +103,7 @@ var rulesKeyword = []byte("x-kubernetes-validations")
 // milliseconds to about a second for the largest CRDs. It is safe for
 // concurrent use.
 func Validate(ctx context.Context, schemaBytes []byte, config map[string]interface{}) (Result, error) {
-	if !bytes.Contains(schemaBytes, rulesKeyword) {
+	if !mayHaveRules(schemaBytes) {
 		return Result{}, nil
 	}
 	s, err := structuralSchema(schemaBytes)
@@ -93,9 +127,11 @@ func Validate(ctx context.Context, schemaBytes []byte, config map[string]interfa
 	}
 
 	errs, _ := validator.Validate(ctx, nil, s, obj, nil, celconfig.RuntimeCELCostBudget)
+	messages := map[string]bool{}
+	ruleMessages(s, messages)
 	var res Result
 	for _, fe := range errs {
-		if !isRuleViolation(fe) {
+		if !isWarning(fe, messages) {
 			res.NotEvaluated++
 			continue
 		}
@@ -152,30 +188,55 @@ func toUnstructured(config map[string]interface{}) (interface{}, error) {
 	return obj, nil
 }
 
-// notEvaluatedDetails are fragments of the details the Kubernetes CEL
-// validator gives when it cannot evaluate a rule, as opposed to a rule the
-// value violates. See validateExpressions in
+// ruleMessages adds to messages the detail the Kubernetes CEL validator gives
+// for a violation of each rule in s and below it: the rule's message, or
+// "failed rule: <rule>" when it has none. See ruleMessageOrDefault in
 // k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/validation.go.
-var notEvaluatedDetails = []string{
-	"rule compile error",
-	"rule compiler initialization error",
-	"runtime cost could not be calculated",
-	"running out of cost budget",
-	"call cost exceeds limit",
-	"did not match a supported operator, function or macro signature",
-	" evaluating rule: ",
+func ruleMessages(s *structuralschema.Structural, messages map[string]bool) {
+	if s == nil {
+		return
+	}
+	for _, r := range s.XValidations {
+		if msg := strings.TrimSpace(r.Message); msg != "" {
+			messages[msg] = true
+		} else {
+			messages["failed rule: "+strings.TrimSpace(r.Rule)] = true
+		}
+	}
+	for name := range s.Properties {
+		prop := s.Properties[name]
+		ruleMessages(&prop, messages)
+	}
+	ruleMessages(s.Items, messages)
+	if s.AdditionalProperties != nil {
+		ruleMessages(s.AdditionalProperties.Structural, messages)
+	}
 }
 
-// isRuleViolation reports whether fe says that the value violates a rule,
-// rather than that a rule could not be evaluated.
-func isRuleViolation(fe *field.Error) bool {
+// isWarning reports whether fe says that the value violates a rule, rather
+// than that a rule could not be evaluated. messages holds the
+// details of the schema's rule violations (see ruleMessages), so a rule whose
+// own message resembles an evaluator diagnostic is still reported.
+//
+// The diagnostics are the ones validateExpressions in
+// k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/validation.go gives.
+func isWarning(fe *field.Error, messages map[string]bool) bool {
 	if fe == nil || fe.Type == field.ErrorTypeInternal {
 		return false
 	}
-	for _, d := range notEvaluatedDetails {
-		if strings.Contains(fe.Detail, d) {
-			return false
-		}
+	if fe.Type != field.ErrorTypeInvalid || messages[fe.Detail] {
+		return true
+	}
+	d := fe.Detail
+	switch {
+	case strings.HasPrefix(d, "rule compile error: "),
+		strings.HasPrefix(d, "rule compiler initialization error"),
+		strings.HasPrefix(d, "call cost exceeds limit for rule: "),
+		strings.Contains(d, "running out of cost budget"),
+		strings.Contains(d, "no further validation rules will be run"),
+		strings.Contains(d, " evaluating rule: "),
+		strings.Contains(d, "': call arguments did not match a supported operator, function or macro signature for rule: "):
+		return false
 	}
 	return true
 }

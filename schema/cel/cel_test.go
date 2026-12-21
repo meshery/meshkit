@@ -333,3 +333,81 @@ func TestWarning_StringForTheRootObject(t *testing.T) {
 		t.Fatalf("String() = %q, want %q", got, "invalid")
 	}
 }
+
+// A rule's own message decides nothing: a violated rule whose message looks
+// like an evaluator diagnostic is still reported.
+func TestValidate_ReportsRulesWhoseMessageLooksLikeADiagnostic(t *testing.T) {
+	for _, message := range []string{
+		"rule compile error",
+		"rule compile error: bad",
+		"x evaluating rule: y",
+		"validation failed due to running out of cost budget",
+	} {
+		t.Run(message, func(t *testing.T) {
+			schema := `{"type": "object", "properties": {"spec": {"type": "object",
+				"x-kubernetes-validations": [{"rule": "false", "message": "` + message + `"}]}}}`
+			res := validateCEL(t, schema, map[string]interface{}{"spec": map[string]interface{}{}})
+			if len(res.Warnings) != 1 || res.Warnings[0].Message != message || res.NotEvaluated != 0 {
+				t.Fatalf("expected the rule to be reported with its message, got %+v", res)
+			}
+		})
+	}
+}
+
+// ratioSchema has rules that fail at runtime on some configurations.
+const ratioSchema = `{
+	"type": "object",
+	"properties": {
+		"spec": {
+			"type": "object",
+			"properties": {
+				"numerator": {"type": "integer"},
+				"denominator": {"type": "integer"},
+				"minReplicas": {"type": "integer"},
+				"maxReplicas": {"type": "integer"},
+				"ports": {"type": "array", "maxItems": 10, "items": {"type": "integer"}}
+			},
+			"x-kubernetes-validations": [
+				{"rule": "!has(self.numerator) || self.numerator / self.denominator > 0", "message": "ratio must be positive"},
+				{"rule": "!has(self.ports) || self.ports[1] > 0", "message": "second port must be positive"},
+				{"rule": "!has(self.maxReplicas) || self.minReplicas <= self.maxReplicas", "message": "min exceeds max"}
+			]
+		}
+	}
+}`
+
+// A rule that fails at runtime is counted, not reported: an unset optional
+// field may be one Meshery sets later.
+func TestValidate_CountsRuntimeFailures(t *testing.T) {
+	for name, spec := range map[string]map[string]interface{}{
+		"unset optional field": {"maxReplicas": 3},
+		"division by zero":     {"numerator": 1, "denominator": 0},
+		"index out of range":   {"ports": []interface{}{80}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := validateCEL(t, ratioSchema, map[string]interface{}{"spec": spec})
+			if len(res.Warnings) != 0 || res.NotEvaluated != 1 {
+				t.Fatalf("expected the rule to be counted as not evaluated, got %+v", res)
+			}
+		})
+	}
+}
+
+// JSON allows escaped characters in keys, so an escaped spelling of
+// x-kubernetes-validations still declares rules.
+func TestValidate_FindsRulesUnderAnEscapedKey(t *testing.T) {
+	res := validateCEL(t, `{"type": "object",
+		"x-kubernetes-\u0076alidations": [{"rule": "false", "message": "invalid"}]}`, map[string]interface{}{})
+	if len(res.Warnings) != 1 || res.Warnings[0].Message != "invalid" {
+		t.Fatalf("expected the escaped rule to be reported, got %+v", res)
+	}
+}
+
+// Escapes alone do not make a schema without rules go through conversion, so
+// a schema that is not structural still gives an empty result.
+func TestValidate_EscapedSchemaWithoutRules(t *testing.T) {
+	res := validateCEL(t, `{"description": "a \u003c b", "type": "object", "properties": {"a": {}}}`, map[string]interface{}{"a": 1})
+	if len(res.Warnings) != 0 || res.NotEvaluated != 0 {
+		t.Fatalf("expected an empty result, got %+v", res)
+	}
+}
