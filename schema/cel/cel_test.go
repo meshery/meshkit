@@ -216,6 +216,24 @@ func TestValidate_TreatsNonNullableNullAsUnset(t *testing.T) {
 	}
 }
 
+// The API server always evaluates a new object, so a component without any
+// configuration is checked like an empty one.
+func TestValidate_EvaluatesAMissingConfigAsAnEmptyObject(t *testing.T) {
+	const schema = `{
+		"type": "object",
+		"properties": {"spec": {"type": "object"}},
+		"x-kubernetes-validations": [{"rule": "has(self.spec)", "message": "spec is required"}]
+	}`
+	for name, config := range map[string]map[string]interface{}{"nil": nil, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			res := validateCEL(t, schema, config)
+			if len(res.Warnings) != 1 || res.Warnings[0].Message != "spec is required" {
+				t.Fatalf("expected the root rule to be violated, got %+v", res)
+			}
+		})
+	}
+}
+
 func TestValidate_DuplicateReasonHasAMessage(t *testing.T) {
 	res := validateCEL(t, `{
 		"type": "object",

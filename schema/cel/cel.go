@@ -130,8 +130,12 @@ func structuralSchema(schemaBytes []byte) (*structuralschema.Structural, error) 
 
 // toUnstructured re-decodes config the way the API server decodes a request
 // body, so whole numbers become int64 rather than float64. CEL treats the two
-// as different types, and integer fields hold int64 on a real cluster.
+// as different types, and integer fields hold int64 on a real cluster. A nil
+// config is an empty object.
 func toUnstructured(config map[string]interface{}) (interface{}, error) {
+	if config == nil {
+		config = map[string]interface{}{}
+	}
 	b, err := json.Marshal(config)
 	if err != nil {
 		return nil, ErrCELConfig(fmt.Errorf("failed to encode the configuration: %w", err))
