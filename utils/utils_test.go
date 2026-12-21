@@ -103,3 +103,20 @@ func TestTransformMapKeysInsideLists(t *testing.T) {
 		t.Errorf("input was modified: %v", input)
 	}
 }
+
+func TestTransformMapKeysNilAndEmptyLists(t *testing.T) {
+	input := map[string]interface{}{
+		"nil list":   []interface{}(nil),
+		"empty list": []interface{}{},
+	}
+	got := TransformMapKeys(input, func(s string) string { return strings.ReplaceAll(s, " ", "") })
+
+	nilList, ok := got["nillist"].([]interface{})
+	if !ok || nilList != nil {
+		t.Errorf("nil list: got %#v, want []interface{}(nil)", got["nillist"])
+	}
+	emptyList, ok := got["emptylist"].([]interface{})
+	if !ok || emptyList == nil || len(emptyList) != 0 {
+		t.Errorf("empty list: got %#v, want []interface{}{}", got["emptylist"])
+	}
+}
