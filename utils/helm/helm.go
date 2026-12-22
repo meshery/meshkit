@@ -2,6 +2,7 @@ package helm
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
+	"helm.sh/helm/v3/pkg/release"
 )
 
 func extractSemVer(versionConstraint string) string {
@@ -28,7 +30,9 @@ func extractSemVer(versionConstraint string) string {
 	return ""
 }
 
-// DryRun a given helm chart to convert into k8s manifest
+// DryRunHelmChart renders a Helm chart as a Kubernetes manifest. It appends
+// only hooks whose events include pre-install or post-install, preserving
+// their annotations and the order Helm returns them in.
 func DryRunHelmChart(chart *chart.Chart, kubernetesVersion string) ([]byte, error) {
 	actconfig := new(action.Configuration)
 	act := action.NewInstall(actconfig)
@@ -57,12 +61,29 @@ func DryRunHelmChart(chart *chart.Chart, kubernetesVersion string) ([]byte, erro
 	if err != nil {
 		return nil, ErrDryRunHelmChart(err, chart.Name())
 	}
+
+	// Helm returns hooks separately from the rest of the manifest. They go last,
+	// as in `helm template`. Putting pre-install hooks first would move them ahead
+	// of the CRDs from crds/, which Helm installs before it runs any hook.
 	var manifests bytes.Buffer
-	_, err = manifests.Write([]byte(strings.TrimSpace(rel.Manifest)))
-	if err != nil {
-		return nil, ErrDryRunHelmChart(err, chart.Name())
+	fmt.Fprintln(&manifests, strings.TrimSpace(rel.Manifest))
+	for _, hook := range rel.Hooks {
+		if isInstallHook(hook) {
+			fmt.Fprintf(&manifests, "---\n# Source: %s\n%s\n", hook.Path, hook.Manifest)
+		}
 	}
-	return manifests.Bytes(), nil
+	return bytes.TrimSpace(manifests.Bytes()), nil
+}
+
+// isInstallHook reports whether `helm install` creates the hook. Hooks that
+// only run on upgrade, rollback, delete or test are not part of an install.
+func isInstallHook(hook *release.Hook) bool {
+	for _, event := range hook.Events {
+		if event == release.HookPreInstall || event == release.HookPostInstall {
+			return true
+		}
+	}
+	return false
 }
 
 // Takes in the directory and converts HelmCharts/multiple manifests into a single K8s manifest
