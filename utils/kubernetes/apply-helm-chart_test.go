@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -378,5 +379,44 @@ func TestApplyHelmChart_InMemoryUninstall(t *testing.T) {
 	_, err = memStorage.Get("testchart", 1)
 	if !errors.Is(err, driver.ErrReleaseNotFound) {
 		t.Fatalf("expected release to be purged (ErrReleaseNotFound), got %v", err)
+	}
+}
+
+func TestFetchHelmChart_CachesPerSource(t *testing.T) {
+	requests := map[string]int{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests[r.URL.Path]++
+		_, _ = w.Write([]byte("chart from " + r.URL.Path))
+	}))
+	t.Cleanup(ts.Close)
+
+	dir := t.TempDir()
+	// A file cached under the old, basename-only name does not record its source, so it must not be reused.
+	if err := os.WriteFile(filepath.Join(dir, "app-1.0.0.tgz"), []byte("chart from unknown source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sources := []string{"/repo-a/app-1.0.0.tgz", "/repo-b/app-1.0.0.tgz"}
+	// The second pass must be served from the cache.
+	for pass := 1; pass <= 2; pass++ {
+		for _, source := range sources {
+			path, err := fetchHelmChart(ts.URL+source, dir)
+			if err != nil {
+				t.Fatalf("pass %d: fetchHelmChart(%s) error = %v", pass, source, err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "chart from " + source; string(got) != want {
+				t.Errorf("pass %d: fetchHelmChart(%s) content = %q, want %q", pass, source, got, want)
+			}
+		}
+	}
+
+	for _, source := range sources {
+		if requests[source] != 1 {
+			t.Errorf("%s was downloaded %d times, want 1", source, requests[source])
+		}
 	}
 }

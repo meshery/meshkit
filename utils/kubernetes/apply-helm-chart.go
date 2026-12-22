@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"os"
@@ -381,8 +382,12 @@ func getHelmChartURL(cfg ApplyHelmChartConfig) (string, error) {
 //
 // if the chart is already present in the download location
 // then the download is skipped
+//
+// The file name starts with a hash of the full URL, so that two sources whose
+// URLs end in the same name do not share one cached chart. Files cached under
+// the bare name by older versions are ignored, as their source is unknown.
 func fetchHelmChart(chartURL, downloadPath string) (string, error) {
-	filename := filepath.Base(chartURL)
+	filename := fmt.Sprintf("%x-%s", sha256.Sum256([]byte(chartURL)), filepath.Base(chartURL))
 
 	// This allows the caller of the function to use the perfered location to download the helm chart, e.g. "~/.meshery/manifests"
 	if downloadPath == "" {
