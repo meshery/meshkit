@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"helm.sh/helm/v3/pkg/action"
@@ -383,9 +384,12 @@ func TestApplyHelmChart_InMemoryUninstall(t *testing.T) {
 }
 
 func TestFetchHelmChart_CachesPerSource(t *testing.T) {
+	var mu sync.Mutex
 	requests := map[string]int{}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		requests[r.URL.Path]++
+		mu.Unlock()
 		_, _ = w.Write([]byte("chart from " + r.URL.Path))
 	}))
 	t.Cleanup(ts.Close)
@@ -414,6 +418,8 @@ func TestFetchHelmChart_CachesPerSource(t *testing.T) {
 		}
 	}
 
+	mu.Lock()
+	defer mu.Unlock()
 	for _, source := range sources {
 		if requests[source] != 1 {
 			t.Errorf("%s was downloaded %d times, want 1", source, requests[source])
