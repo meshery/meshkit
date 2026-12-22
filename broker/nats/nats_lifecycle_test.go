@@ -426,6 +426,10 @@ func TestUnsubscribeDoesNotResurrectOnReconnect(t *testing.T) {
 		t.Fatalf("Unsubscribe test.reconn.stale: %v", err)
 	}
 
+	// Record reconnect count before shutdown so the loop waits for an actual
+	// reconnect rather than observing IsConnected() == true on the old socket.
+	reconnectsBefore := h.(*Nats).nc.Stats().Reconnects
+
 	// Shut down the first server and restart on the same port to trigger reconnect.
 	srv.Shutdown()
 	srv2, err := server.NewServer(&server.Options{
@@ -445,9 +449,10 @@ func TestUnsubscribeDoesNotResurrectOnReconnect(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(5 * time.Second)
-	for !h.IsConnected() {
+	for h.(*Nats).nc.Stats().Reconnects <= reconnectsBefore || !h.IsConnected() {
 		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for NATS client reconnect")
+			t.Fatalf("timed out waiting for NATS client reconnect (before=%d, after=%d, connected=%v)",
+				reconnectsBefore, h.(*Nats).nc.Stats().Reconnects, h.IsConnected())
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -561,6 +566,7 @@ func TestConcurrentUnsubscribeWaitsForTeardown(t *testing.T) {
 	if err := h.(*Nats).nc.Flush(); err != nil {
 		t.Fatalf("nc.Flush: %v", err)
 	}
+	time.Sleep(50 * time.Millisecond)
 
 	const callers = 4
 	start := make(chan struct{})
@@ -588,5 +594,19 @@ func TestConcurrentUnsubscribeWaitsForTeardown(t *testing.T) {
 	case msg := <-msgch:
 		t.Fatalf("unexpected delayed stale delivery after all concurrent Unsubscribe returns: %+v", msg)
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestSubscribeWithChannelAfterCloseReturnsError(t *testing.T) {
+	srv := runServer(t, false)
+	h, err := New(Options{URLS: []string{srv.ClientURL()}, ConnectionName: "test-sub-after-close"})
+	if err != nil {
+		t.Fatalf("nats.New: %v", err)
+	}
+	h.CloseConnection()
+
+	msgch := make(chan *broker.Message, 1)
+	if err := h.SubscribeWithChannel("test.after.close", "q", msgch); err == nil {
+		t.Fatal("expected SubscribeWithChannel to fail after CloseConnection")
 	}
 }
