@@ -93,6 +93,21 @@ func TestResolveSourceURI(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "empty model source_uri with no component source_uri",
+			comp: component.ComponentDefinition{
+				Metadata: component.ComponentDefinition_Metadata{},
+				Model: &modelv1beta2.ModelDefinition{
+					Metadata: &modelv1beta2.ModelDefinition_Metadata{
+						AdditionalProperties: map[string]interface{}{
+							"source_uri": "",
+						},
+					},
+				},
+			},
+			wantURI: "",
+			wantErr: false,
+		},
+		{
 			name: "neither component nor model has source_uri",
 			comp: component.ComponentDefinition{
 				Metadata: component.ComponentDefinition_Metadata{
