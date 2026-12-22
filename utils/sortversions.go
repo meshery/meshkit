@@ -54,9 +54,11 @@ func (d dottedStrings) Less(i, j int) bool {
 }
 
 // bareSegment returns the index of an empty last segment, or -1 if there is none.
+// A tag without any digit, such as "latest", is one empty segment and no pre-release
+// label, so it keeps sorting before the numbered versions.
 func bareSegment(segments []string) int {
 	last := len(segments) - 1
-	if segments[last] == "" {
+	if last > 0 && segments[last] == "" {
 		return last
 	}
 	return -1

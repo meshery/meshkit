@@ -88,6 +88,11 @@ var testcases = []TestCases{
 		PassedArray:   []string{"v1.0.0-rc", "v1.0.0-rc2147483648", "v1.0.0-rc4"},
 		ExpectedArray: []string{"v1.0.0-rc4", "v1.0.0-rc2147483648", "v1.0.0-rc"},
 	},
+	{
+		// A tag without digits is no pre-release label: it must not become the latest version.
+		PassedArray:   []string{"v1.1.0", "latest", "v1.0.0"},
+		ExpectedArray: []string{"latest", "v1.0.0", "v1.1.0"},
+	},
 }
 
 func TestSort(t *testing.T) {
