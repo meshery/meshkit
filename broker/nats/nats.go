@@ -420,6 +420,9 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 	if n.subs == nil {
 		return ErrQueueSubscribe(fmt.Errorf("nats subscription tracker is not initialized"))
 	}
+	n.subs.teardown.Lock()
+	defer n.subs.teardown.Unlock()
+
 	if n.closeMu != nil && n.closed != nil {
 		n.closeMu.Lock()
 		closed := n.closed.Load()
@@ -469,20 +472,13 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 		subCancel()
 		return ErrQueueSubscribe(err)
 	}
-	// Serialize closed check and registration with CloseConnection's teardown so
-	// a subscription cannot be registered after CloseConnection calls takeAll.
-	n.subs.teardown.Lock()
+	entry := subscription{sub: sub, cancel: subCancel, state: state}
 	if n.closed != nil && n.closed.Load() {
-		n.subs.teardown.Unlock()
-		subCancel()
-		_ = sub.Unsubscribe()
+		_ = entry.close()
 		return ErrQueueSubscribe(fmt.Errorf("nats connection is closed"))
 	}
-	added := n.subs.add(subject, sub, subCancel, state)
-	n.subs.teardown.Unlock()
-	if !added {
-		subCancel()
-		_ = sub.Unsubscribe()
+	if !n.subs.add(subject, sub, subCancel, state) {
+		_ = entry.close()
 		return ErrQueueSubscribe(fmt.Errorf("failed to track nats subscription"))
 	}
 	return nil

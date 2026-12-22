@@ -610,3 +610,64 @@ func TestSubscribeWithChannelAfterCloseReturnsError(t *testing.T) {
 		t.Fatal("expected SubscribeWithChannel to fail after CloseConnection")
 	}
 }
+
+func TestConcurrentSubscribeWithChannelAndCloseConnection(t *testing.T) {
+	srv := runServer(t, false)
+	h, err := New(Options{URLS: []string{srv.ClientURL()}, ConnectionName: "test-concurrent-sub-close"})
+	if err != nil {
+		t.Fatalf("nats.New: %v", err)
+	}
+	n := h.(*Nats)
+
+	const count = 16
+	subjects := make([]string, count)
+	channels := make([]chan *broker.Message, count)
+	start := make(chan struct{})
+	var subscribers sync.WaitGroup
+	for i := 0; i < count; i++ {
+		subjects[i] = fmt.Sprintf("test.concurrent.subscribe.close.%d", i)
+		channels[i] = make(chan *broker.Message)
+		subscribers.Add(1)
+		go func(subject string, msgch chan *broker.Message) {
+			defer subscribers.Done()
+			<-start
+			_ = h.SubscribeWithChannel(subject, "q", msgch)
+		}(subjects[i], channels[i])
+	}
+
+	publisherDone := make(chan struct{})
+	var publisher sync.WaitGroup
+	publisher.Add(1)
+	go func() {
+		defer publisher.Done()
+		<-start
+		for {
+			select {
+			case <-publisherDone:
+				return
+			default:
+			}
+			for _, subject := range subjects {
+				_ = h.Publish(subject, &broker.Message{Object: "stale"})
+			}
+		}
+	}()
+
+	close(start)
+	deadline := time.Now().Add(2 * time.Second)
+	for n.nc.NumSubscriptions() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	h.CloseConnection()
+	close(publisherDone)
+	publisher.Wait()
+	subscribers.Wait()
+
+	for i, msgch := range channels {
+		select {
+		case msg := <-msgch:
+			t.Fatalf("subject %d delivered stale message after CloseConnection: %+v", i, msg)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
