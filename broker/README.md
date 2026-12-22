@@ -234,3 +234,11 @@ terminated. Nothing in MeshKit reads the DLQ yet.
 | `ErrEnsureStream` | Alert | JetStream is present but the stream could not be created or updated (for example a conflicting config, or more `Replicas` than servers) | Report it, do not fall back silently |
 | `ErrPublishDurable` | Alert | JetStream is present but the publish failed or timed out | Retry with the same key, or report it |
 | `ErrSubscribeDurable` | Alert | JetStream is present but the consumer could not be created, for example an empty `durableName` or a `durableName` already used for another subject | Fix the name or the consumer configuration, then report it |
+
+## Tier-3 infrastructure discovery messages
+
+For adapter-delegated Tier-3 infrastructure detection (see `meshery/meshsync#577`), `broker` exports:
+
+- `InfraDetected` (`ObjectType = "infra-detected"`) for publishing delegated infrastructure lifecycle events in `Message.ObjectType`, using `Message.EventType` (`Add` for detected, `Delete` for removed) to distinguish state transitions.
+- `InfraDiscoveryRequestEntity` (`RequestEntity = "infra-discovery"`) for targeted discovery requests in `RequestObject.Entity`.
+- `DetectedInfraPayload` (`name`, `matchedCRDs`, `matchedLabels`, `clusterId`) as the typed JSON payload carried in `Message.Object` or `RequestObject.Payload`. Producers format `matchedLabels` entries as `key=value` and sort/deduplicate both `matchedCRDs` and `matchedLabels`.

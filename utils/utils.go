@@ -340,10 +340,13 @@ func MarshalAndUnmarshal[fromType any, toType any](val fromType) (unmarshalledva
 	return
 }
 
+// IsClosed reports whether ch is closed and drained. It attempts one
+// nonblocking receive. If a value is available, including from a waiting
+// sender, IsClosed consumes it and returns false.
 func IsClosed[K any](ch chan K) bool {
 	select {
-	case <-ch:
-		return true
+	case _, ok := <-ch:
+		return !ok
 	default:
 		return false
 	}

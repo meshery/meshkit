@@ -82,6 +82,12 @@ Intentionally reusable across Meshery services and tools:
   `RESTClientGetter` that keeps exec credential plugins working (client-go runs them),
   and provides canonical cluster identity resolution (`GetClusterID` and cached
   `(*Client).ClusterID` via the `kube-system` namespace UID).
+  When replacing an existing core-group Pod or PersistentVolumeClaim, `ApplyManifest` carries
+  forward the live node or volume binding if the manifest omits it. The live
+  resource version ties the replacement to the same read. Kubernetes validates
+  any explicitly supplied binding. When carrying a volume binding forward, or
+  when the manifest names the same volume as the live claim, `ApplyManifest` also
+  retains the volume controller's binding annotations that the manifest omits.
   Known cloud plugins (`aws eks get-token`, `aws-iam-authenticator`,
   `gke-gcloud-auth-plugin --use_application_default_credentials`) are instead replaced
   by in-process token minting in `utils/kubernetes/cloudauth`, the only package that
@@ -147,6 +153,23 @@ Intentionally reusable across Meshery services and tools:
   anything already there (a stray `Chart.yaml`, other programs' symlinks) would be read
   as part of the package (meshery/meshery#10504). `generators/github/temp_dir_test.go`
   checks that generation leaves the temp root as it found it.
+
+## Helm chart export
+
+[`converter/helm.go`](../../converter/helm.go) escapes every `{{` in the generated
+Kubernetes manifest so Helm reproduces the original text when it renders the chart.
+This preserves expressions embedded in Kubernetes configuration, such as Prometheus
+alert messages. It also leaves intentional Helm expressions such as `{{ .Values.x }}`
+as literal text. The exported chart supplies no values for those expressions.
+
+The converter writes a single `templates/manifest.yaml` when the escaped manifest
+fits within Helm's per-file limit. Larger manifests are split between YAML documents
+into numbered template files. Measuring after escaping accounts for the extra bytes
+in the templates Helm reads.
+
+[`converter/tests/helm_render_test.go`](../../converter/tests/helm_render_test.go) renders
+the packaged chart and checks the resulting manifest, including when escaping makes
+a multi-resource design large enough to split.
 
 ## Executable entrypoints (`cmd/`)
 
