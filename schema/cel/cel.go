@@ -127,11 +127,11 @@ func Validate(ctx context.Context, schemaBytes []byte, config map[string]interfa
 	}
 
 	errs, _ := validator.Validate(ctx, nil, s, obj, nil, celconfig.RuntimeCELCostBudget)
-	messages := map[string]bool{}
-	ruleMessages(s, messages)
+	details := &ruleDetails{violations: map[string]bool{}}
+	collectRuleDetails(s, details)
 	var res Result
 	for _, fe := range errs {
-		if !isWarning(fe, messages) {
+		if !isWarning(fe, details) {
 			res.NotEvaluated++
 			continue
 		}
@@ -188,55 +188,76 @@ func toUnstructured(config map[string]interface{}) (interface{}, error) {
 	return obj, nil
 }
 
-// ruleMessages adds to messages the detail the Kubernetes CEL validator gives
-// for a violation of each rule in s and below it: the rule's message, or
-// "failed rule: <rule>" when it has none. See ruleMessageOrDefault in
+// ruleDetails holds the details the Kubernetes CEL validator gives for the
+// rules in a schema: the detail of a violation of each rule, and the endings
+// of the details of the diagnostics that name a rule. See validateExpressions,
+// ruleMessageOrDefault and ruleErrorString in
 // k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/validation.go.
-func ruleMessages(s *structuralschema.Structural, messages map[string]bool) {
+type ruleDetails struct {
+	violations         map[string]bool
+	diagnosticSuffixes []string
+}
+
+// collectRuleDetails adds to d the details for each rule in s and below it.
+func collectRuleDetails(s *structuralschema.Structural, d *ruleDetails) {
 	if s == nil {
 		return
 	}
 	for _, r := range s.XValidations {
-		if msg := strings.TrimSpace(r.Message); msg != "" {
-			messages[msg] = true
+		name := strings.TrimSpace(r.Rule)
+		if r.Message != "" {
+			name = strings.TrimSpace(r.Message)
+			d.violations[name] = true
 		} else {
-			messages["failed rule: "+strings.TrimSpace(r.Rule)] = true
+			d.violations["failed rule: "+name] = true
 		}
+		d.diagnosticSuffixes = append(d.diagnosticSuffixes,
+			" evaluating rule: "+name,
+			"': call arguments did not match a supported operator, function or macro signature for rule: "+name,
+			"': no further validation rules will be run due to call cost exceeds limit for rule: "+name,
+		)
 	}
 	for name := range s.Properties {
 		prop := s.Properties[name]
-		ruleMessages(&prop, messages)
+		collectRuleDetails(&prop, d)
 	}
-	ruleMessages(s.Items, messages)
+	collectRuleDetails(s.Items, d)
 	if s.AdditionalProperties != nil {
-		ruleMessages(s.AdditionalProperties.Structural, messages)
+		collectRuleDetails(s.AdditionalProperties.Structural, d)
 	}
 }
 
+// diagnosticPrefixes start the details of the validator's diagnostics that do
+// not end with the rule they concern.
+var diagnosticPrefixes = []string{
+	"rule compile error: ",
+	"rule compiler initialization error: ",
+	"runtime cost could not be calculated for validation rule: ",
+	"validation failed due to running out of cost budget, no further validation rules will be run",
+	"messageExpression evaluation failed due to running out of cost budget, no further validation rules will be run",
+	"no further validation rules will be run due to call cost exceeds limit for messageExpression: ",
+}
+
 // isWarning reports whether fe says that the value violates a rule, rather
-// than that a rule could not be evaluated. messages holds the
-// details of the schema's rule violations (see ruleMessages), so a rule whose
-// own message resembles an evaluator diagnostic is still reported.
-//
-// The diagnostics are the ones validateExpressions in
-// k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/validation.go gives.
-func isWarning(fe *field.Error, messages map[string]bool) bool {
+// than that a rule could not be evaluated. A detail that is a declared rule
+// violation is a warning even if it resembles a diagnostic; otherwise a
+// detail is a diagnostic only if it has the validator's form for one.
+func isWarning(fe *field.Error, d *ruleDetails) bool {
 	if fe == nil || fe.Type == field.ErrorTypeInternal {
 		return false
 	}
-	if fe.Type != field.ErrorTypeInvalid || messages[fe.Detail] {
+	if fe.Type != field.ErrorTypeInvalid || d.violations[fe.Detail] {
 		return true
 	}
-	d := fe.Detail
-	switch {
-	case strings.HasPrefix(d, "rule compile error: "),
-		strings.HasPrefix(d, "rule compiler initialization error"),
-		strings.HasPrefix(d, "call cost exceeds limit for rule: "),
-		strings.Contains(d, "running out of cost budget"),
-		strings.Contains(d, "no further validation rules will be run"),
-		strings.Contains(d, " evaluating rule: "),
-		strings.Contains(d, "': call arguments did not match a supported operator, function or macro signature for rule: "):
-		return false
+	for _, prefix := range diagnosticPrefixes {
+		if strings.HasPrefix(fe.Detail, prefix) {
+			return false
+		}
+	}
+	for _, suffix := range d.diagnosticSuffixes {
+		if strings.HasSuffix(fe.Detail, suffix) {
+			return false
+		}
 	}
 	return true
 }

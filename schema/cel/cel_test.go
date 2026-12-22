@@ -354,6 +354,26 @@ func TestValidate_ReportsRulesWhoseMessageLooksLikeADiagnostic(t *testing.T) {
 	}
 }
 
+// A messageExpression's text is not declared in the schema, so only text in
+// the validator's form for a diagnostic is counted as one.
+func TestValidate_ReportsMessageExpressionsThatLookLikeADiagnostic(t *testing.T) {
+	for _, message := range []string{
+		"replicas exceed budget, no further validation rules will be run",
+		"replicas running out of cost budget",
+		"no such key evaluating rule: other",
+		"'x': call arguments did not match a supported operator, function or macro signature for rule: other",
+	} {
+		t.Run(message, func(t *testing.T) {
+			schema := `{"type": "object", "properties": {"spec": {"type": "object",
+				"x-kubernetes-validations": [{"rule": "false", "messageExpression": "\"` + message + `\""}]}}}`
+			res := validateCEL(t, schema, map[string]interface{}{"spec": map[string]interface{}{}})
+			if len(res.Warnings) != 1 || res.Warnings[0].Message != message || res.NotEvaluated != 0 {
+				t.Fatalf("expected the rule to be reported with its message, got %+v", res)
+			}
+		})
+	}
+}
+
 // ratioSchema has rules that fail at runtime on some configurations.
 const ratioSchema = `{
 	"type": "object",
