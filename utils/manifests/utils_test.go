@@ -74,6 +74,14 @@ func TestFormatToReadableString(t *testing.T) {
 			expectedOutput: "EC2 Node Class",
 		},
 		{
+			input:          "EC2Ip",
+			expectedOutput: "EC2 Ip",
+		},
+		{
+			input:          "EC2IpAddress",
+			expectedOutput: "EC2 Ip Address",
+		},
+		{
 			input:          "S3Bucket",
 			expectedOutput: "S3 Bucket",
 		},
