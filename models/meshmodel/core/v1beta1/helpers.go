@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/meshery/meshkit/utils"
 	"github.com/meshery/schemas/models/v1beta3/component"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -17,9 +16,11 @@ func resolveSourceURI(comp component.ComponentDefinition) (string, error) {
 	// 1. Check Component Metadata
 	if comp.Metadata.AdditionalProperties != nil {
 		if raw, ok := comp.Metadata.AdditionalProperties["source_uri"]; ok && raw != nil {
-			str, err := utils.Cast[string](raw)
-			if err != nil {
-				return "", fmt.Errorf("invalid component source_uri type: %w", err)
+			// utils.Cast rejects "" as nil, so an empty value would error
+			// here instead of falling back like "   " does.
+			str, ok := raw.(string)
+			if !ok {
+				return "", fmt.Errorf("invalid component source_uri type: %T", raw)
 			}
 			trimmed := strings.TrimSpace(str)
 			if trimmed != "" {
@@ -31,9 +32,11 @@ func resolveSourceURI(comp component.ComponentDefinition) (string, error) {
 	// 2. Fall back to Model Metadata
 	if comp.Model != nil && comp.Model.Metadata != nil && comp.Model.Metadata.AdditionalProperties != nil {
 		if raw, ok := comp.Model.Metadata.AdditionalProperties["source_uri"]; ok && raw != nil {
-			str, err := utils.Cast[string](raw)
-			if err != nil {
-				return "", fmt.Errorf("invalid model source_uri type: %w", err)
+			// utils.Cast rejects "" as nil, so an empty value would error
+			// here instead of falling back like "   " does.
+			str, ok := raw.(string)
+			if !ok {
+				return "", fmt.Errorf("invalid model source_uri type: %T", raw)
 			}
 			trimmed := strings.TrimSpace(str)
 			if trimmed != "" {
