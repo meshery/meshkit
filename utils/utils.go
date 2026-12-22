@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/logger"
 	"github.com/meshery/meshkit/models/meshmodel/entity"
 	log "github.com/sirupsen/logrus"
@@ -233,10 +235,32 @@ func ReadLocalFile(location string) (string, error) {
 	return string(data), nil
 }
 
-// Gets the latest stable release tags from github for a given org name and repo name(in that org) in sorted order
+// releaseTagLookupTimeout bounds a lookup whose context carries no deadline.
+const releaseTagLookupTimeout = 30 * time.Second
+
+// Gets the latest stable release tags from github for a given org name and repo name(in that org) in sorted order.
+// It delegates to GetLatestReleaseTagsSortedContext with a background context, so it is also bound by the 30 second limit.
 func GetLatestReleaseTagsSorted(org string, repo string) ([]string, error) {
-	url := "https://github.com/" + org + "/" + repo + "/releases"
-	resp, err := http.Get(url)
+	return GetLatestReleaseTagsSortedContext(context.Background(), org, repo)
+}
+
+// GetLatestReleaseTagsSortedContext is GetLatestReleaseTagsSorted bound to ctx.
+// A ctx without a deadline gets a 30 second limit.
+func GetLatestReleaseTagsSortedContext(ctx context.Context, org string, repo string) ([]string, error) {
+	return getReleaseTagsSorted(ctx, "https://github.com/"+org+"/"+repo+"/releases")
+}
+
+func getReleaseTagsSorted(ctx context.Context, url string) ([]string, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, releaseTagLookupTimeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, ErrGettingLatestReleaseTag(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, ErrGettingLatestReleaseTag(err)
 	}
@@ -393,10 +417,6 @@ func WriteYamlToFile[K any](outputPath string, data K) (err error) {
 	}
 	defer func() { _ = file.Close() }()
 
-	encoder := yaml.NewEncoder(file)
-	encoder.SetIndent(2)
-
-	defer func() { _ = encoder.Close() }()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			switch value := recovered.(type) {
@@ -408,7 +428,7 @@ func WriteYamlToFile[K any](outputPath string, data K) (err error) {
 		}
 	}()
 
-	if err := encoder.Encode(data); err != nil {
+	if err := yamlwrite.Encode(file, data, 2); err != nil {
 		return ErrMarshal(err)
 	}
 

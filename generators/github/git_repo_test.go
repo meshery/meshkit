@@ -152,7 +152,7 @@ func walkAndGenerateKinds(t *testing.T, base string) ([]string, string) {
 		Repo("charts").
 		Root("").
 		RegisterFileInterceptor(fileInterceptor(sink, t.TempDir())).
-		RegisterDirInterceptor(dirInterceptor(sink)).
+		RegisterDirInterceptor(dirInterceptor(sink, false)).
 		Walk()
 	if err != nil {
 		t.Fatalf("Walk: %v", err)

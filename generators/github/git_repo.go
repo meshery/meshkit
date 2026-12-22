@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -20,6 +21,9 @@ type GitRepo struct {
 	// <git://github.com/owner/repo/branch/versiontag/root(path to the directory/file)>
 	URL         *url.URL
 	PackageName string
+	Recursive   bool
+	MaxDepth    int
+	Extensions  []string
 }
 
 // Assumpations: 1. Always a K8s manifest
@@ -54,9 +58,20 @@ func (gr GitRepo) GetContent() (models.Package, error) {
 		Owner(owner).
 		Repo(repo).
 		Branch(branch).
-		Root(root).
+		MaxDepth(gr.MaxDepth).
+		AllowedExtensions(gr.Extensions).
 		RegisterFileInterceptor(fileInterceptor(sink, workDir)).
-		RegisterDirInterceptor(dirInterceptor(sink))
+		RegisterDirInterceptor(dirInterceptor(sink, gr.Recursive))
+
+	effectiveRoot := root
+	if gr.Recursive {
+		if !strings.HasSuffix(effectiveRoot, "/**") {
+			effectiveRoot += "/**"
+		}
+	} else {
+		effectiveRoot = strings.TrimSuffix(effectiveRoot, "/**")
+	}
+	gw = gw.Root(effectiveRoot)
 
 	if version != "" {
 		gw = gw.ReferenceName(fmt.Sprintf("refs/tags/%s", version))
@@ -155,12 +170,30 @@ func fileInterceptor(sink *manifestSink, workDir string) walker.FileInterceptor 
 	}
 }
 
-// When passing a directory to extract charts and the format introspector is provided as file/dir interceptor i.e. ConvertToK8sManifest ensure the Recurese is off. It is required othweise we will process the dir as well as process the file in that dir separately.
-// Add more calrifying commment and entry inside docs.
-func dirInterceptor(sink *manifestSink) walker.DirInterceptor {
+// dirInterceptor converts every directory it is handed into Kubernetes manifests.
+//
+// A Helm chart must be processed once, as a directory. When the walk is
+// recursive, the walker would otherwise descend into the chart a second time and
+// hand Chart.yaml, values.yaml and every file under templates/ to the file
+// interceptor: each of them re-loads the same chart and duplicates its output,
+// and Go template syntax is not valid YAML, so it aborts the walk. Reporting the
+// processed chart directory with filepath.SkipDir stops that descent. The flag is
+// false for a non-recursive walk, where the walker never visits the chart's
+// contents anyway and filepath.SkipDir would be a misuse of the error channel.
+//
+// The conversion goes through sink, so a chart's output reaches the shared
+// manifest whole even when several directories are converted at once.
+func dirInterceptor(sink *manifestSink, skipProcessedCharts bool) walker.DirInterceptor {
 	return func(d walker.Directory) error {
-		return sink.collect(func(w io.Writer) error {
+		err := sink.collect(func(w io.Writer) error {
 			return helm.ConvertToK8sManifest(d.Path, "", w)
 		})
+		if err != nil {
+			return err
+		}
+		if skipProcessedCharts && helm.IsHelmChart(d.Path) {
+			return filepath.SkipDir
+		}
+		return nil
 	}
 }
