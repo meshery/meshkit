@@ -199,10 +199,22 @@ func TestManifestSinkAppendsEachConversionWhole(t *testing.T) {
 	if len(lines) != workers {
 		t.Fatalf("got %d pieces, want %d:\n%s", len(lines), workers, out.String())
 	}
+	// Each worker writes its own letter, so a whole piece is one letter repeated, and every
+	// worker's letter must appear in exactly one piece: a piece that replaced another
+	// worker's would otherwise pass the shape check.
+	seen := make(map[byte]bool, workers)
 	for _, line := range lines {
 		if len(line) != writes || strings.Count(line, line[:1]) != writes {
 			t.Errorf("piece %q was interleaved with another conversion", line)
+			continue
 		}
+		if seen[line[0]] {
+			t.Errorf("piece %q repeats another conversion's output", line)
+		}
+		seen[line[0]] = true
+	}
+	if len(seen) != workers {
+		t.Errorf("got %d distinct conversions, want %d", len(seen), workers)
 	}
 }
 
