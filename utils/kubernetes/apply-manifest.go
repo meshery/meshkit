@@ -431,7 +431,11 @@ func deleteObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 	if err != nil {
 		return nil, err
 	}
-	return restHelper.Delete(namespace, name)
+
+	// Without a policy the API server deletes a Job or a ReplicationController but keeps its pods running.
+	background := metav1.DeletePropagationBackground
+
+	return restHelper.DeleteWithOptions(namespace, name, &metav1.DeleteOptions{PropagationPolicy: &background})
 }
 
 func createNamespaceIfNotExist(ctx context.Context, kubeClientset kubernetes.Interface, namespace string) error {
