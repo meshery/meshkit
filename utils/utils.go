@@ -422,12 +422,6 @@ func MergeMaps(mergeInto, toMerge map[string]interface{}) map[string]interface{}
 }
 
 func WriteYamlToFile[K any](outputPath string, data K) (err error) {
-	file, err := os.Create(outputPath)
-	if err != nil {
-		return ErrCreateFile(err, outputPath)
-	}
-	defer func() { _ = file.Close() }()
-
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			switch value := recovered.(type) {
@@ -439,8 +433,21 @@ func WriteYamlToFile[K any](outputPath string, data K) (err error) {
 		}
 	}()
 
-	if err := yamlwrite.Encode(file, data, 2); err != nil {
+	// The document is encoded before the file is created, so one that cannot be
+	// encoded leaves an existing file as it was instead of emptying it.
+	var document bytes.Buffer
+	if err := yamlwrite.Encode(&document, data, 2); err != nil {
 		return ErrMarshal(err)
+	}
+
+	file, err := os.Create(outputPath)
+	if err != nil {
+		return ErrCreateFile(err, outputPath)
+	}
+	defer func() { _ = file.Close() }()
+
+	if _, err := file.Write(document.Bytes()); err != nil {
+		return ErrWriteFile(err, outputPath)
 	}
 
 	return nil
