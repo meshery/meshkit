@@ -650,3 +650,104 @@ func TestParseAPILifecycleCatalogAllowsFutureLifecycleVersions(t *testing.T) {
 		t.Errorf("FutureWidget at 1.34 with deprecatedIn 1.35 = %q, want %q", got, APILifecycleCurrent)
 	}
 }
+
+func TestCheckDeprecatedAPIsMissingAPIVersion(t *testing.T) {
+	tests := []struct {
+		name     string
+		manifest string
+		wantDoc  string
+	}{
+		{
+			name:     "JSON omitting apiVersion",
+			manifest: `{"kind":"ConfigMap","metadata":{"name":"cm"}}`,
+			wantDoc:  "document 1",
+		},
+		{
+			name:     "YAML omitting apiVersion in second document",
+			manifest: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ok\n---\nkind: ConfigMap\nmetadata:\n  name: missing-api-version\n",
+			wantDoc:  "document 2",
+		},
+		{
+			name:     "malformed apiVersion with empty version",
+			manifest: `{"apiVersion":"example.com/","kind":"Widget","metadata":{"name":"bad"}}`,
+			wantDoc:  "document 1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := CheckDeprecatedAPIs([]byte(tt.manifest), "1.22")
+			if err == nil {
+				t.Fatalf("CheckDeprecatedAPIs() = nil, want ErrDecodeManifestLifecycle")
+			}
+			if gotCode := errors.GetCode(err); gotCode != ErrDecodeManifestLifecycleCode {
+				t.Errorf("error code = %q, want %q", gotCode, ErrDecodeManifestLifecycleCode)
+			}
+			if !strings.Contains(err.Error(), tt.wantDoc) {
+				t.Errorf("error %q should name %s", err.Error(), tt.wantDoc)
+			}
+		})
+	}
+}
+
+func TestCheckDeprecatedAPIsListExpansion(t *testing.T) {
+	manifest := strings.Join([]string{
+		"apiVersion: v1",
+		"kind: ConfigMap",
+		"metadata:",
+		"  name: before-list",
+		"  namespace: default",
+		"---",
+		`{"apiVersion":"v1","kind":"List","items":[` +
+			`{"apiVersion":"extensions/v1beta1","kind":"Ingress","metadata":{"name":"legacy","namespace":"web"}},` +
+			`{"apiVersion":"example.com/v1","kind":"CustomThing","metadata":{"name":"custom","namespace":"apps"}},` +
+			`{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"batch/v1beta1","kind":"CronJob","metadata":{"name":"nested-job","namespace":"ops"}}]}]}`,
+		"---",
+		`{"apiVersion":"v1","kind":"List","items":[]}`,
+		"---",
+		`{"apiVersion":"example.com/v1","kind":"CustomContainer","metadata":{"name":"not-k8s-list"},"items":[{"foo":"bar"}]}`,
+	}, "\n")
+
+	report, err := CheckDeprecatedAPIs([]byte(manifest), "1.22")
+	if err != nil {
+		t.Fatalf("CheckDeprecatedAPIs() unexpected error: %v", err)
+	}
+	if len(report.Findings) != 5 {
+		t.Fatalf("len(Findings) = %d, want 5: %+v", len(report.Findings), report.Findings)
+	}
+
+	want := []struct {
+		docIdx    int
+		apiVer    string
+		kind      string
+		name      string
+		namespace string
+		status    APILifecycleStatus
+	}{
+		{1, "v1", "ConfigMap", "before-list", "default", APILifecycleCurrent},
+		{2, "extensions/v1beta1", "Ingress", "legacy", "web", APILifecycleRemoved},
+		{2, "example.com/v1", "CustomThing", "custom", "apps", APILifecycleUnchecked},
+		{2, "batch/v1beta1", "CronJob", "nested-job", "ops", APILifecycleDeprecated},
+		{4, "example.com/v1", "CustomContainer", "not-k8s-list", "", APILifecycleUnchecked},
+	}
+	for i, w := range want {
+		got := report.Findings[i]
+		if got.DocumentIndex != w.docIdx || got.APIVersion != w.apiVer || got.Kind != w.kind ||
+			got.Name != w.name || got.Namespace != w.namespace || got.Status != w.status {
+			t.Errorf("Findings[%d] = %+v, want %+v", i, got, w)
+		}
+	}
+
+	// An invalid item inside a List returns ErrDecodeManifestLifecycle naming the containing document.
+	badList := `{"apiVersion":"v1","kind":"List","items":[{"kind":"ConfigMap","metadata":{"name":"no-apiversion"}}]}`
+	_, err = CheckDeprecatedAPIs([]byte(badList), "1.22")
+	if err == nil {
+		t.Fatal("expected error for list item missing apiVersion")
+	}
+	if gotCode := errors.GetCode(err); gotCode != ErrDecodeManifestLifecycleCode {
+		t.Errorf("error code = %q, want %q", gotCode, ErrDecodeManifestLifecycleCode)
+	}
+	if !strings.Contains(err.Error(), "document 1") || !strings.Contains(err.Error(), "list item 1") {
+		t.Errorf("error %q should name document 1 and list item 1", err.Error())
+	}
+}

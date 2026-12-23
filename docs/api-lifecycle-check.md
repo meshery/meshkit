@@ -28,8 +28,9 @@ Manifests are split with the existing `splitManifests` helper and filtered with 
 - Multi-document YAML streams handle plain `---`, `--- # comment`, trailing spaces, CRLF line endings, and inline `--- {...}` documents.
 - Single JSON objects are decoded through the same serializer.
 - Empty and comment-only documents are skipped.
+- Kubernetes `List` documents (such as `v1 List` and built-in `*List` resources recognized by `scheme.Scheme`) expand `items` and classify each contained resource while preserving the containing `DocumentIndex` and each item's identity.
 - `APILifecycleFinding.DocumentIndex` is the 1-based index of non-empty documents (matching `ApplyManifest`).
-- Decode failures return `ErrDecodeManifestLifecycle` naming the 1-based document index.
+- Decode failures and documents missing `apiVersion` or `kind` return `ErrDecodeManifestLifecycle` naming the 1-based document index.
 
 ## Status Semantics
 

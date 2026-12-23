@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/scheme"
 )
@@ -288,36 +289,74 @@ func CheckDeprecatedAPIs(contents []byte, targetVersion string) (*APILifecycleRe
 			return nil, ErrDecodeManifestLifecycle(documentIndex, err)
 		}
 
-		gvk := obj.GetObjectKind().GroupVersionKind()
-		apiVersion, _ := gvk.ToAPIVersionAndKind()
-
-		entry, inCatalog := catalog.index[gvk]
-		status := classifyGVK(gvk, targetMinor, entry, inCatalog)
-
-		finding := APILifecycleFinding{
-			DocumentIndex: documentIndex,
-			APIVersion:    apiVersion,
-			Group:         gvk.Group,
-			Version:       gvk.Version,
-			Kind:          gvk.Kind,
-			Name:          obj.GetName(),
-			Namespace:     obj.GetNamespace(),
-			Status:        status,
+		findings, err := collectObjectFindings(obj, documentIndex, targetMinor, catalog)
+		if err != nil {
+			return nil, ErrDecodeManifestLifecycle(documentIndex, err)
 		}
-		if inCatalog && (status == APILifecycleDeprecated || status == APILifecycleRemoved) {
-			finding.DeprecatedIn = entry.item.DeprecatedIn
-			finding.RemovedIn = entry.item.RemovedIn
-			finding.Guidance = entry.item.Guidance
-			finding.SourceRef = entry.item.SourceRef
-			if entry.item.Replacement != nil {
-				repl := *entry.item.Replacement
-				finding.Replacement = &repl
-			}
-		}
-		report.Findings = append(report.Findings, finding)
+		report.Findings = append(report.Findings, findings...)
 	}
 
 	return report, nil
+}
+
+func collectObjectFindings(obj *unstructured.Unstructured, documentIndex, targetMinor int, catalog *apiLifecycleCatalog) ([]APILifecycleFinding, error) {
+	gvk := obj.GetObjectKind().GroupVersionKind()
+	if gvk.Version == "" || gvk.Kind == "" {
+		return nil, fmt.Errorf("missing required apiVersion or kind")
+	}
+
+	if isKubernetesList(gvk, obj) {
+		rawItems, ok := obj.Object["items"].([]interface{})
+		if !ok {
+			return nil, nil
+		}
+		findings := make([]APILifecycleFinding, 0, len(rawItems))
+		for i, rawItem := range rawItems {
+			itemMap, ok := rawItem.(map[string]interface{})
+			if !ok {
+				return nil, fmt.Errorf("list item %d is not a Kubernetes object", i+1)
+			}
+			itemFindings, err := collectObjectFindings(&unstructured.Unstructured{Object: itemMap}, documentIndex, targetMinor, catalog)
+			if err != nil {
+				return nil, fmt.Errorf("list item %d: %w", i+1, err)
+			}
+			findings = append(findings, itemFindings...)
+		}
+		return findings, nil
+	}
+
+	apiVersion, _ := gvk.ToAPIVersionAndKind()
+	entry, inCatalog := catalog.index[gvk]
+	status := classifyGVK(gvk, targetMinor, entry, inCatalog)
+
+	finding := APILifecycleFinding{
+		DocumentIndex: documentIndex,
+		APIVersion:    apiVersion,
+		Group:         gvk.Group,
+		Version:       gvk.Version,
+		Kind:          gvk.Kind,
+		Name:          obj.GetName(),
+		Namespace:     obj.GetNamespace(),
+		Status:        status,
+	}
+	if inCatalog && (status == APILifecycleDeprecated || status == APILifecycleRemoved) {
+		finding.DeprecatedIn = entry.item.DeprecatedIn
+		finding.RemovedIn = entry.item.RemovedIn
+		finding.Guidance = entry.item.Guidance
+		finding.SourceRef = entry.item.SourceRef
+		if entry.item.Replacement != nil {
+			repl := *entry.item.Replacement
+			finding.Replacement = &repl
+		}
+	}
+	return []APILifecycleFinding{finding}, nil
+}
+
+func isKubernetesList(gvk schema.GroupVersionKind, obj *unstructured.Unstructured) bool {
+	if !obj.IsList() {
+		return false
+	}
+	return (gvk.Group == "" && gvk.Kind == "List") || (strings.HasSuffix(gvk.Kind, "List") && scheme.Scheme.Recognizes(gvk))
 }
 
 func classifyGVK(gvk schema.GroupVersionKind, targetMinor int, entry indexedCatalogEntry, inCatalog bool) APILifecycleStatus {
