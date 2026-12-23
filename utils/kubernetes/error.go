@@ -38,6 +38,9 @@ var (
 	ErrInvalidAPIServer                   = errors.New(ErrInvalidAPIServerCode, errors.Alert, []string{"Invalid API Server URL"}, []string{}, []string{}, []string{})
 	ErrRestConfigFromKubeConfigCode       = "meshkit-11205"
 	ErrGetClusterIDCode                   = "meshkit-11353"
+	ErrInvalidTargetKubeVersionCode       = "meshkit-11375"
+	ErrDecodeManifestLifecycleCode        = "meshkit-11376"
+	ErrAPILifecycleCatalogCode            = "meshkit-11377"
 )
 
 func ErrApplyManifest(err error) error {
@@ -269,6 +272,58 @@ func ErrGetClusterID(err error) error {
 		} else {
 			e.LongDescription = append(e.LongDescription, err.Error())
 		}
+	}
+	return e
+}
+
+// ErrInvalidTargetKubeVersion returns a structured error when the target
+// Kubernetes version passed to CheckDeprecatedAPIs is invalid or outside the
+// embedded lifecycle catalogue's supported range.
+func ErrInvalidTargetKubeVersion(target, minVersion, maxVersion string) error {
+	e := errors.New(
+		ErrInvalidTargetKubeVersionCode,
+		errors.Alert,
+		[]string{"Invalid or unsupported target Kubernetes version"},
+		[]string{"The target Kubernetes version must be a supported major.minor release within the embedded lifecycle catalogue range"},
+		[]string{"The target version string is empty, malformed, includes a prerelease or build suffix, or falls outside the supported version range."},
+		[]string{"Provide an explicit Kubernetes version in major.minor or major.minor.patch format (with optional leading 'v') within the catalogue's supported range."},
+	)
+	e.LongDescription = append(e.LongDescription, fmt.Sprintf("received target version %q; supported range is %s to %s", target, minVersion, maxVersion))
+	return e
+}
+
+// ErrDecodeManifestLifecycle returns a structured error when a non-empty
+// manifest document cannot be decoded while checking API lifecycles.
+func ErrDecodeManifestLifecycle(documentIndex int, err error) error {
+	e := errors.New(
+		ErrDecodeManifestLifecycleCode,
+		errors.Alert,
+		[]string{"Failed to decode manifest document for API lifecycle check"},
+		[]string{"A non-empty YAML or JSON document in the manifest stream could not be decoded into a Kubernetes resource"},
+		[]string{"The document may contain invalid YAML/JSON syntax or be missing required apiVersion or kind fields."},
+		[]string{"Fix the syntax and ensure every non-empty document specifies valid apiVersion and kind fields, then retry the check."},
+	)
+	if err != nil {
+		e.LongDescription = append(e.LongDescription, fmt.Sprintf("document %d: %s", documentIndex, err.Error()))
+	} else {
+		e.LongDescription = append(e.LongDescription, fmt.Sprintf("document %d", documentIndex))
+	}
+	return e
+}
+
+// ErrAPILifecycleCatalog returns a structured error when the embedded API
+// lifecycle catalogue fails to load or fails integrity validation.
+func ErrAPILifecycleCatalog(err error) error {
+	e := errors.New(
+		ErrAPILifecycleCatalogCode,
+		errors.Alert,
+		[]string{"Failed to load Kubernetes API lifecycle catalogue"},
+		[]string{"The embedded Kubernetes API lifecycle catalogue could not be parsed or failed integrity validation"},
+		[]string{"The checked-in api_lifecycle_catalog.json file may be malformed or violate catalogue invariants."},
+		[]string{"Validate and fix utils/kubernetes/api_lifecycle_catalog.json and rerun the API lifecycle catalogue integrity tests."},
+	)
+	if err != nil {
+		e.LongDescription = append(e.LongDescription, err.Error())
 	}
 	return e
 }
