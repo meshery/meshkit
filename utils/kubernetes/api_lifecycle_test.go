@@ -202,7 +202,78 @@ func TestCheckDeprecatedAPIsRepresentativeEntries(t *testing.T) {
 		wantStatus      APILifecycleStatus
 		wantReplacement *APIGVK
 		wantGuidance    bool
+		wantDeprecated  string
+		wantRemoved     string
+		wantSourceRef   string
 	}{
+		{
+			name:            "storage.k8s.io/v1beta1 VolumeAttributesClass deprecated at target 1.34",
+			apiVersion:      "storage.k8s.io/v1beta1",
+			kind:            "VolumeAttributesClass",
+			targetVersion:   "1.34",
+			wantStatus:      APILifecycleDeprecated,
+			wantReplacement: &APIGVK{Group: "storage.k8s.io", Version: "v1", Kind: "VolumeAttributesClass"},
+			wantGuidance:    true,
+			wantDeprecated:  "1.34",
+			wantRemoved:     "1.37",
+			wantSourceRef:   "https://github.com/kubernetes/api/blob/v0.34.3/storage/v1beta1/zz_generated.prerelease-lifecycle.go",
+		},
+		{
+			name:            "storage.k8s.io/v1alpha1 VolumeAttributesClass deprecated at target 1.34",
+			apiVersion:      "storage.k8s.io/v1alpha1",
+			kind:            "VolumeAttributesClass",
+			targetVersion:   "1.34",
+			wantStatus:      APILifecycleDeprecated,
+			wantReplacement: &APIGVK{Group: "storage.k8s.io", Version: "v1", Kind: "VolumeAttributesClass"},
+			wantGuidance:    true,
+			wantDeprecated:  "1.32",
+			wantRemoved:     "1.35",
+			wantSourceRef:   "https://github.com/kubernetes/api/blob/v0.34.3/storage/v1alpha1/zz_generated.prerelease-lifecycle.go",
+		},
+		{
+			name:           "networking.k8s.io/v1beta1 IPAddress deprecated at target 1.34",
+			apiVersion:     "networking.k8s.io/v1beta1",
+			kind:           "IPAddress",
+			targetVersion:  "1.34",
+			wantStatus:     APILifecycleDeprecated,
+			wantGuidance:   true,
+			wantDeprecated: "1.34",
+			wantRemoved:    "1.37",
+			wantSourceRef:  "https://github.com/kubernetes/api/blob/v0.34.3/networking/v1beta1/zz_generated.prerelease-lifecycle.go",
+		},
+		{
+			name:           "networking.k8s.io/v1beta1 ServiceCIDR deprecated at target 1.34",
+			apiVersion:     "networking.k8s.io/v1beta1",
+			kind:           "ServiceCIDR",
+			targetVersion:  "1.34",
+			wantStatus:     APILifecycleDeprecated,
+			wantGuidance:   true,
+			wantDeprecated: "1.34",
+			wantRemoved:    "1.37",
+			wantSourceRef:  "https://github.com/kubernetes/api/blob/v0.34.3/networking/v1beta1/zz_generated.prerelease-lifecycle.go",
+		},
+		{
+			name:           "certificates.k8s.io/v1alpha1 ClusterTrustBundle deprecated at target 1.34",
+			apiVersion:     "certificates.k8s.io/v1alpha1",
+			kind:           "ClusterTrustBundle",
+			targetVersion:  "1.34",
+			wantStatus:     APILifecycleDeprecated,
+			wantGuidance:   true,
+			wantDeprecated: "1.34",
+			wantRemoved:    "1.37",
+			wantSourceRef:  "https://github.com/kubernetes/api/blob/v0.34.3/certificates/v1alpha1/zz_generated.prerelease-lifecycle.go",
+		},
+		{
+			name:           "storagemigration.k8s.io/v1alpha1 StorageVersionMigration deprecated at target 1.34",
+			apiVersion:     "storagemigration.k8s.io/v1alpha1",
+			kind:           "StorageVersionMigration",
+			targetVersion:  "1.34",
+			wantStatus:     APILifecycleDeprecated,
+			wantGuidance:   true,
+			wantDeprecated: "1.33",
+			wantRemoved:    "1.36",
+			wantSourceRef:  "https://github.com/kubernetes/api/blob/v0.34.3/storagemigration/v1alpha1/zz_generated.prerelease-lifecycle.go",
+		},
 		{
 			name:          "PodSecurityPolicy deprecated in 1.24",
 			apiVersion:    "policy/v1beta1",
@@ -398,6 +469,15 @@ func TestCheckDeprecatedAPIsRepresentativeEntries(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got.Replacement, tt.wantReplacement) {
 				t.Errorf("Replacement = %+v, want %+v", got.Replacement, tt.wantReplacement)
+			}
+			if tt.wantDeprecated != "" && got.DeprecatedIn != tt.wantDeprecated {
+				t.Errorf("DeprecatedIn = %q, want %q", got.DeprecatedIn, tt.wantDeprecated)
+			}
+			if tt.wantRemoved != "" && got.RemovedIn != tt.wantRemoved {
+				t.Errorf("RemovedIn = %q, want %q", got.RemovedIn, tt.wantRemoved)
+			}
+			if tt.wantSourceRef != "" && got.SourceRef != tt.wantSourceRef {
+				t.Errorf("SourceRef = %q, want %q", got.SourceRef, tt.wantSourceRef)
 			}
 			if tt.wantGuidance && got.Guidance == "" {
 				t.Error("Guidance is empty, want non-empty")

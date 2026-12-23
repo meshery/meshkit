@@ -914,6 +914,70 @@
       "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/admissionregistration/v1beta1/zz_generated.prerelease-lifecycle.go"
     },
     {
+      "group": "storage.k8s.io",
+      "version": "v1alpha1",
+      "kind": "VolumeAttributesClass",
+      "deprecatedIn": "1.32",
+      "removedIn": "1.35",
+      "replacement": {
+        "group": "storage.k8s.io",
+        "version": "v1",
+        "kind": "VolumeAttributesClass"
+      },
+      "guidance": "Migrate manifests to storage.k8s.io/v1 VolumeAttributesClass.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/storage/v1alpha1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "storagemigration.k8s.io",
+      "version": "v1alpha1",
+      "kind": "StorageVersionMigration",
+      "deprecatedIn": "1.33",
+      "removedIn": "1.36",
+      "guidance": "Upstream v0.34.3 lifecycle metadata marks this API deprecated in v1.33 and removed in v1.36. Review usage before v1.36; that metadata declares no replacement GVK.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/storagemigration/v1alpha1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "storage.k8s.io",
+      "version": "v1beta1",
+      "kind": "VolumeAttributesClass",
+      "deprecatedIn": "1.34",
+      "removedIn": "1.37",
+      "replacement": {
+        "group": "storage.k8s.io",
+        "version": "v1",
+        "kind": "VolumeAttributesClass"
+      },
+      "guidance": "Migrate manifests to storage.k8s.io/v1 VolumeAttributesClass.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/storage/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "networking.k8s.io",
+      "version": "v1beta1",
+      "kind": "IPAddress",
+      "deprecatedIn": "1.34",
+      "removedIn": "1.37",
+      "guidance": "Upstream v0.34.3 lifecycle metadata marks this API deprecated in v1.34 and removed in v1.37. Review usage before v1.37; that metadata declares no replacement GVK.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/networking/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "networking.k8s.io",
+      "version": "v1beta1",
+      "kind": "ServiceCIDR",
+      "deprecatedIn": "1.34",
+      "removedIn": "1.37",
+      "guidance": "Upstream v0.34.3 lifecycle metadata marks this API deprecated in v1.34 and removed in v1.37. Review usage before v1.37; that metadata declares no replacement GVK.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/networking/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "certificates.k8s.io",
+      "version": "v1alpha1",
+      "kind": "ClusterTrustBundle",
+      "deprecatedIn": "1.34",
+      "removedIn": "1.37",
+      "guidance": "Upstream v0.34.3 lifecycle metadata marks this API deprecated in v1.34 and removed in v1.37. Review usage before v1.37; that metadata declares no replacement GVK.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/certificates/v1alpha1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
       "group": "",
       "version": "v1",
       "kind": "Endpoints",

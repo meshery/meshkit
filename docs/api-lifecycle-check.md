@@ -56,6 +56,19 @@ When `status` is `deprecated` or `removed`, findings include `deprecatedIn` / `r
 
 The checked-in catalogue lives at [api_lifecycle_catalog.json](../utils/kubernetes/api_lifecycle_catalog.json) and is embedded into the package via `//go:embed`.
 
+The catalogue includes APIs deprecated within the supported range even when their recorded removal is later than `maxVersion`. The following entries follow the pinned `k8s.io/api v0.34.3` generated lifecycle metadata:
+
+| API | Deprecated | Recorded removal | Declared replacement |
+| --- | --- | --- | --- |
+| `storage.k8s.io/v1beta1 VolumeAttributesClass` | 1.34 | 1.37 | `storage.k8s.io/v1 VolumeAttributesClass` |
+| `storage.k8s.io/v1alpha1 VolumeAttributesClass` | 1.32 | 1.35 | `storage.k8s.io/v1 VolumeAttributesClass` |
+| `networking.k8s.io/v1beta1 IPAddress` | 1.34 | 1.37 | Not declared in pinned metadata |
+| `networking.k8s.io/v1beta1 ServiceCIDR` | 1.34 | 1.37 | Not declared in pinned metadata |
+| `certificates.k8s.io/v1alpha1 ClusterTrustBundle` | 1.34 | 1.37 | Not declared in pinned metadata |
+| `storagemigration.k8s.io/v1alpha1 StorageVersionMigration` | 1.33 | 1.36 | Not declared in pinned metadata |
+
+Each entry links to its upstream metadata in `sourceRef`. A missing replacement means the pinned metadata does not declare one; it does not assert that no newer API exists. Generated future lifecycle dates describe this snapshot and do not independently verify future server behavior. Targets beyond 1.34 remain unsupported.
+
 Top-level fields:
 
 | Field | Description |
