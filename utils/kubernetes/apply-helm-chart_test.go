@@ -426,3 +426,30 @@ func TestFetchHelmChart_CachesPerSource(t *testing.T) {
 		}
 	}
 }
+
+// The query can select the chart, so it is part of the cache key. It must not
+// reach the file name, which has to stay short, end in .tgz and hold no token.
+func TestFetchHelmChart_URLWithQuery(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("chart for " + r.URL.RawQuery))
+	}))
+	t.Cleanup(ts.Close)
+
+	dir := t.TempDir()
+	for _, query := range []string{"version=1", "version=2", "token=" + strings.Repeat("s3cret", 50)} {
+		path, err := fetchHelmChart(ts.URL+"/app.tgz?"+query, dir)
+		if err != nil {
+			t.Fatalf("fetchHelmChart(?%s) error = %v", query, err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "chart for " + query; string(got) != want {
+			t.Errorf("content = %q, want %q", got, want)
+		}
+		if name := filepath.Base(path); filepath.Ext(name) != ".tgz" || strings.ContainsAny(name, "?=") || len(name) > 100 {
+			t.Errorf("file name = %q, want a short name ending in .tgz without the query", name)
+		}
+	}
+}
