@@ -9,8 +9,11 @@ import (
 	"strings"
 	"sync"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
 )
 
@@ -23,6 +26,12 @@ var (
 	defaultAPILifecycleOnce    sync.Once
 	defaultAPILifecycleCatalog *apiLifecycleCatalog
 	defaultAPILifecycleErr     error
+	apiLifecycleScheme         = func() *runtime.Scheme {
+		builtins := runtime.NewScheme()
+		metav1.AddToGroupVersion(builtins, schema.GroupVersion{Version: "v1"})
+		utilruntime.Must(scheme.AddToScheme(builtins))
+		return builtins
+	}()
 )
 
 // APILifecycleStatus describes the lifecycle state of a Kubernetes API version
@@ -255,7 +264,7 @@ func parseTargetKubeVersion(raw string, catalog *apiLifecycleCatalog) (int, stri
 //
 // Classification matches strictly by full GroupVersionKind (never Kind alone):
 // catalogue entries take precedence, followed by built-in APIs recognized by
-// k8s.io/client-go/kubernetes/scheme.Scheme (reflecting k8s.io/api v0.34.3).
+// a private scheme of client-go built-in types (reflecting k8s.io/api v0.34.3).
 // Unrecognized APIs (including CRDs and custom groups) are reported as
 // APILifecycleUnchecked.
 func CheckDeprecatedAPIs(contents []byte, targetVersion string) (*APILifecycleReport, error) {
@@ -316,7 +325,12 @@ func collectObjectFindings(obj *unstructured.Unstructured, documentIndex, target
 			if !ok {
 				return nil, fmt.Errorf("list item %d is not a Kubernetes object", i+1)
 			}
-			itemFindings, err := collectObjectFindings(&unstructured.Unstructured{Object: itemMap}, documentIndex, targetMinor, catalog)
+			item := &unstructured.Unstructured{Object: itemMap}
+			if gvk.Kind != "List" && item.GetAPIVersion() == "" && item.GetKind() == "" {
+				item.SetAPIVersion(obj.GetAPIVersion())
+				item.SetKind(strings.TrimSuffix(gvk.Kind, "List"))
+			}
+			itemFindings, err := collectObjectFindings(item, documentIndex, targetMinor, catalog)
 			if err != nil {
 				return nil, fmt.Errorf("list item %d: %w", i+1, err)
 			}
@@ -356,7 +370,7 @@ func isKubernetesList(gvk schema.GroupVersionKind, obj *unstructured.Unstructure
 	if !obj.IsList() {
 		return false
 	}
-	return (gvk.Group == "" && gvk.Kind == "List") || (strings.HasSuffix(gvk.Kind, "List") && scheme.Scheme.Recognizes(gvk))
+	return (gvk.Group == "" && gvk.Kind == "List") || (strings.HasSuffix(gvk.Kind, "List") && apiLifecycleScheme.Recognizes(gvk))
 }
 
 func classifyGVK(gvk schema.GroupVersionKind, targetMinor int, entry indexedCatalogEntry, inCatalog bool) APILifecycleStatus {
@@ -369,7 +383,7 @@ func classifyGVK(gvk schema.GroupVersionKind, targetMinor int, entry indexedCata
 		}
 		return APILifecycleCurrent
 	}
-	if scheme.Scheme.Recognizes(gvk) {
+	if apiLifecycleScheme.Recognizes(gvk) {
 		return APILifecycleCurrent
 	}
 	return APILifecycleUnchecked

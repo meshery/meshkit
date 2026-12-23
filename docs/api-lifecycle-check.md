@@ -28,7 +28,8 @@ Manifests are split with the existing `splitManifests` helper and filtered with 
 - Multi-document YAML streams handle plain `---`, `--- # comment`, trailing spaces, CRLF line endings, and inline `--- {...}` documents.
 - Single JSON objects are decoded through the same serializer.
 - Empty and comment-only documents are skipped.
-- Kubernetes `List` documents (such as `v1 List` and built-in `*List` resources recognized by `scheme.Scheme`) expand `items` and classify each contained resource while preserving the containing `DocumentIndex` and each item's identity.
+- Kubernetes `List` documents (such as `v1 List` and built-in `*List` resources recognized by the checker's private built-in scheme) expand `items` and classify each contained resource while preserving the containing `DocumentIndex` and each item's identity.
+- For recognized typed lists (for example, `v1 PodList`), items omitting both `apiVersion` and `kind` inherit the wrapper's API version and the kind without the `List` suffix. Explicit item types are preserved. Generic `v1 List` items and partially specified item types must supply both fields.
 - `APILifecycleFinding.DocumentIndex` is the 1-based index of non-empty documents (matching `ApplyManifest`).
 - Decode failures and documents missing `apiVersion` or `kind` return `ErrDecodeManifestLifecycle` naming the 1-based document index.
 
@@ -40,12 +41,14 @@ Resources are classified strictly by full `GroupVersionKind` (never by `Kind` al
    - `removed` when `removedIn` is set and `targetVersion >= removedIn`
    - `deprecated` when `deprecatedIn` is set and `targetVersion >= deprecatedIn`
    - `current` otherwise
-2. Otherwise, if `k8s.io/client-go/kubernetes/scheme.Scheme.Recognizes(gvk)` is true:
+2. Otherwise, if the checker's private built-in scheme recognizes the GVK:
    - `current`
 3. Otherwise:
    - `unchecked`
 
-> **Note:** The fallback `scheme.Scheme.Recognizes(gvk)` check reflects the `k8s.io/api` version pinned in `go.mod` (`v0.34.3`). It covers built-in core Kubernetes API groups compiled into `k8s.io/client-go/kubernetes/scheme`, does not assert which Kubernetes release introduced an API version (for example, `networking.k8s.io/v1 Ingress`, introduced in `1.19`, reports `current` at target `1.18`), and does not include CRDs, custom API groups, or out-of-tree extension/aggregator schemes (those are reported as `unchecked`).
+> **Note:** The fallback recognition check uses a private scheme initialized with client-go's built-in registrations and reflects the `k8s.io/api` version pinned in `go.mod` (`v0.34.3`). It covers built-in core Kubernetes API groups compiled into `k8s.io/client-go/kubernetes/scheme`, does not assert which Kubernetes release introduced an API version (for example, `networking.k8s.io/v1 Ingress`, introduced in `1.19`, reports `current` at target `1.18`), and does not include CRDs, custom API groups, or out-of-tree extension/aggregator schemes (those are reported as `unchecked`).
+
+Registrations made by the consuming application in the global `scheme.Scheme` do not affect classification or list expansion.
 
 When `status` is `deprecated` or `removed`, findings include `deprecatedIn` / `removedIn`, `replacement` (when a direct replacement GVK exists), `guidance`, and `sourceRef`. Current and unchecked findings omit those fields.
 
