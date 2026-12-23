@@ -86,7 +86,8 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 // when archiveFile ends in .gz or .tgz.
 // It returns an error naming the entry if the archive holds anything but regular files and
 // directories: a symlink, a hard link, a device, a pipe or any other special entry. A pax
-// global header, which describes the archive (git archive writes one), is skipped.
+// global header (git archive writes one) and a GNU volume label describe the archive and
+// are skipped.
 //
 // Entries are written as they are read, so when ExtractTar returns an error, outputDir may
 // hold the entries that came before the failing one. The caller owns outputDir and should
@@ -127,8 +128,9 @@ func extractTar(reader io.Reader, gzipped bool, outputDir string) error {
 			return err
 		}
 
-		// A pax global header holds metadata about the archive, not a file.
-		if header.Typeflag == tar.TypeXGlobalHeader {
+		// A pax global header and a GNU volume label hold metadata about the
+		// archive, not a file. The archive/tar package has no constant for 'V'.
+		if header.Typeflag == tar.TypeXGlobalHeader || header.Typeflag == 'V' {
 			continue
 		}
 

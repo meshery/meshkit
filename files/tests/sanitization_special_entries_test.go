@@ -32,7 +32,7 @@ func TestExtractTarRefusesSpecialEntries(t *testing.T) {
 		{"character device", tar.TypeChar},
 		{"block device", tar.TypeBlock},
 		{"named pipe", tar.TypeFifo},
-		{"entry type that is unknown", 'V'},
+		{"entry type that is unknown", 'Z'},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,6 +157,29 @@ func TestExtractTarSkipsPaxGlobalHeader(t *testing.T) {
 	_, statErr := os.Lstat(filepath.Join(outputDir, "pax_global_header"))
 	assert.ErrorIs(t, statErr, fs.ErrNotExist)
 	got, readErr := os.ReadFile(filepath.Join(outputDir, "repo-0123456", "model.yaml"))
+	assert.NoError(t, readErr)
+	assert.Equal(t, "kind: Model", string(got))
+}
+
+// GNU tar writes a volume label as an entry of type 'V' for `tar --label`. It names the
+// archive, so it is neither refused nor written as a file.
+func TestExtractTarSkipsGNUVolumeLabel(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	assert.NoError(t, tw.WriteHeader(&tar.Header{Name: "backup-label", Typeflag: 'V', Mode: 0o644}))
+	content := []byte("kind: Model")
+	assert.NoError(t, tw.WriteHeader(&tar.Header{Name: "model.yaml", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(content))}))
+	_, err := tw.Write(content)
+	assert.NoError(t, err)
+	assert.NoError(t, tw.Close())
+	outputDir := t.TempDir()
+
+	err = files.ExtractTar(bytes.NewReader(buf.Bytes()), "model.tar", outputDir)
+
+	assert.NoError(t, err)
+	_, statErr := os.Lstat(filepath.Join(outputDir, "backup-label"))
+	assert.ErrorIs(t, statErr, fs.ErrNotExist)
+	got, readErr := os.ReadFile(filepath.Join(outputDir, "model.yaml"))
 	assert.NoError(t, readErr)
 	assert.Equal(t, "kind: Model", string(got))
 }
