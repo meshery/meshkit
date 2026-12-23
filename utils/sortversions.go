@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -8,22 +9,27 @@ import (
 
 type dottedStrings []string
 
+// bareLabel matches a tag that ends in a pre-release label with no number
+// after it, such as "-rc", ".beta" or "-rc-draft". The label must be a word
+// of its own: "src", "Src" and "rclone" hold an "rc" but no label.
+var bareLabel = regexp.MustCompile(`(^|[^a-zA-Z])(alpha|beta|rc)([^a-zA-Z0-9][^0-9]*)?$`)
+
 func (d dottedStrings) Less(i, j int) bool {
 	si := cleanup(d[i])
 	sj := cleanup(d[j])
 	siarr := strings.Split(si, ".")
 	sjarr := strings.Split(sj, ".")
-	// A tag with no version number at its start, such as "latest" ("") or
-	// "nightly-rc" (".2."), is no version, so it sorts before every tag that has
-	// one and is never taken as the newest release.
-	if versionI, versionJ := siarr[0] != "", sjarr[0] != ""; versionI != versionJ {
+	// A tag without a digit, such as "latest" or "nightly-rc", is no version,
+	// so it sorts before every tag that has one and is never taken as the
+	// newest release. "chart.v2.0.0" has a version, though no digit starts it.
+	if versionI, versionJ := hasDigit(d[i]), hasDigit(d[j]); versionI != versionJ {
 		return versionJ
 	}
 	// A pre-release label with no number leaves an empty last segment ("rc"
 	// becomes "1.0.0.2."). It ranks after every number, so a bare label sorts
 	// after all its numbered forms, as "alpha" already sorts after "alpha.1".
-	bareI := bareSegment(siarr)
-	bareJ := bareSegment(sjarr)
+	bareI := bareSegment(d[i], siarr)
+	bareJ := bareSegment(d[j], sjarr)
 	diff := len(siarr) - len(sjarr)
 
 	//Making boths strings the same length
@@ -59,16 +65,22 @@ func (d dottedStrings) Less(i, j int) bool {
 	return false
 }
 
-// bareSegment returns the index of an empty last segment, or -1 if there is none.
-// Only a label behind a version can be bare: a tag with no version, such as
-// "latest" or "nightly-rc", has no bare label, so two such tags keep the order
-// their digits give them.
-func bareSegment(segments []string) int {
+// bareSegment returns the index of the empty last segment that a bare
+// pre-release label leaves, or -1 if there is none. Only a label behind a
+// version can be bare: a tag with no version, such as "nightly-rc", has no bare
+// label, so two such tags keep the order their digits give them. A word that is
+// no label, as in "v1.0.0.dev", also leaves an empty last segment; it is read
+// as 0, as before, so the tag stays below its release.
+func bareSegment(tag string, segments []string) int {
 	last := len(segments) - 1
-	if last > 0 && segments[0] != "" && segments[last] == "" {
+	if last > 0 && segments[last] == "" && hasDigit(tag) && bareLabel.MatchString(tag) {
 		return last
 	}
 	return -1
+}
+
+func hasDigit(s string) bool {
+	return strings.ContainsAny(s, "0123456789")
 }
 
 func (d dottedStrings) Len() int {
@@ -105,7 +117,7 @@ func cleanup(s string) string {
 // - numeric digits
 // - alpha, beta, rc, stable
 // For the same version, stable is preferred over edge
-// A tag with no version number, such as latest, sorts before every version.
+// A tag without a digit, such as latest, sorts before every version.
 func SortDottedStringsByDigits(s []string) []string {
 	s1 := dottedStrings(s)
 	sort.Sort(s1)

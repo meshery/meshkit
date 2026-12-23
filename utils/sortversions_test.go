@@ -107,6 +107,38 @@ var testcases = []TestCases{
 		PassedArray:   []string{"v0.2.4", "rc", "v0.1.0"},
 		ExpectedArray: []string{"rc", "v0.1.0", "v0.2.4"},
 	},
+	{
+		// A tag with a digit is a version even if no digit starts it, so "latest" still sorts first.
+		PassedArray:   []string{"chart.v2.0.0", "latest", "v0.1.0"},
+		ExpectedArray: []string{"latest", "v0.1.0", "chart.v2.0.0"},
+	},
+	{
+		PassedArray:   []string{"beta-2.0.0", "latest"},
+		ExpectedArray: []string{"latest", "beta-2.0.0"},
+	},
+	{
+		// A word that is no pre-release label is no bare label: these stay below the release and below rc1.
+		PassedArray:   []string{"v1.0.0", "v1.0.0.dev"},
+		ExpectedArray: []string{"v1.0.0.dev", "v1.0.0"},
+	},
+	{
+		// Nor is an "rc" with a letter just before or after it.
+		PassedArray:   []string{"v1.0.0-rc1", "v1.0.0-src"},
+		ExpectedArray: []string{"v1.0.0-src", "v1.0.0-rc1"},
+	},
+	{
+		PassedArray:   []string{"v1.0.0-rc1", "v1.0.0-Src"},
+		ExpectedArray: []string{"v1.0.0-Src", "v1.0.0-rc1"},
+	},
+	{
+		PassedArray:   []string{"v1.0.0-rc1", "v1.0.0-rclone"},
+		ExpectedArray: []string{"v1.0.0-rclone", "v1.0.0-rc1"},
+	},
+	{
+		// A label with a number after it is not bare, even if a word follows.
+		PassedArray:   []string{"v1.0.0-rc1", "v1.0.0-rc1.dev"},
+		ExpectedArray: []string{"v1.0.0-rc1.dev", "v1.0.0-rc1"},
+	},
 }
 
 func TestSort(t *testing.T) {
