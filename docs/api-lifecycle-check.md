@@ -44,7 +44,7 @@ Resources are classified strictly by full `GroupVersionKind` (never by `Kind` al
 3. Otherwise:
    - `unchecked`
 
-> **Note:** The fallback `scheme.Scheme.Recognizes(gvk)` check reflects the `k8s.io/api` version pinned in `go.mod` (`v0.34.3`). It covers built-in core Kubernetes API groups compiled into `k8s.io/client-go/kubernetes/scheme`, does not assert which Kubernetes release introduced an API version, and does not include CRDs, custom API groups, or out-of-tree extension/aggregator schemes (those are reported as `unchecked`).
+> **Note:** The fallback `scheme.Scheme.Recognizes(gvk)` check reflects the `k8s.io/api` version pinned in `go.mod` (`v0.34.3`). It covers built-in core Kubernetes API groups compiled into `k8s.io/client-go/kubernetes/scheme`, does not assert which Kubernetes release introduced an API version (for example, `networking.k8s.io/v1 Ingress`, introduced in `1.19`, reports `current` at target `1.18`), and does not include CRDs, custom API groups, or out-of-tree extension/aggregator schemes (those are reported as `unchecked`).
 
 When `status` is `deprecated` or `removed`, findings include `deprecatedIn` / `removedIn`, `replacement` (when a direct replacement GVK exists), `guidance`, and `sourceRef`. Current and unchecked findings omit those fields.
 
@@ -69,8 +69,8 @@ Each entry supports:
 | `group` | No | API group (`""` for core `v1`). |
 | `version` | Yes | API version (for example `v1beta1`). |
 | `kind` | Yes | Resource kind (for example `Ingress`). |
-| `deprecatedIn` | Conditional | `1.<minor>` release where the GVK was deprecated. At least one of `deprecatedIn` or `removedIn` is required. |
-| `removedIn` | Conditional | `1.<minor>` release where the GVK stopped being served. Must be `>= deprecatedIn` when both are set. |
+| `deprecatedIn` | Conditional | `1.<minor>` release where the GVK was deprecated. At least one of `deprecatedIn` or `removedIn` is required. May be newer than `maxVersion` when upstream has already announced a future deprecation. |
+| `removedIn` | Conditional | `1.<minor>` release where the GVK stopped being served. Must be `>= deprecatedIn` when both are set. May be newer than `maxVersion` when upstream has already announced a future removal. |
 | `replacement` | No | Replacement `APIGVK` (`group`, `version`, `kind`). Omitted when there is no direct API replacement (such as `policy/v1beta1 PodSecurityPolicy`). |
 | `guidance` | No | Short migration note summarizing notable schema or behavior changes. |
 | `sourceRef` | Yes | Direct reference URL (typically an anchor in the Kubernetes Deprecated API Migration Guide). |

@@ -29,8 +29,12 @@ var (
 type APILifecycleStatus string
 
 const (
-	// APILifecycleCurrent indicates the API version is recognized as built-in
-	// and is neither deprecated nor removed in the target release.
+	// APILifecycleCurrent indicates the API version is neither deprecated nor
+	// removed in the catalogue for the target release and is recognized by the
+	// pinned Kubernetes scheme (k8s.io/api v0.34.3). It does not verify that
+	// the API already existed in the target release (for example,
+	// networking.k8s.io/v1 Ingress, introduced in 1.19, reports current at
+	// target 1.18).
 	APILifecycleCurrent APILifecycleStatus = "current"
 	// APILifecycleDeprecated indicates the API version is deprecated but still
 	// served in the target release.
@@ -145,7 +149,7 @@ func parseAPILifecycleCatalog(raw []byte) (*apiLifecycleCatalog, error) {
 
 	index := make(map[schema.GroupVersionKind]indexedCatalogEntry, len(file.Entries))
 	for i, item := range file.Entries {
-		entry, err := validateCatalogEntry(item, maxMinor)
+		entry, err := validateCatalogEntry(item)
 		if err != nil {
 			return nil, fmt.Errorf("entry %d (%s/%s %s): %w", i, item.Group, item.Version, item.Kind, err)
 		}
@@ -167,7 +171,7 @@ func parseAPILifecycleCatalog(raw []byte) (*apiLifecycleCatalog, error) {
 	}, nil
 }
 
-func validateCatalogEntry(item apiLifecycleCatalogItem, maxMinor int) (indexedCatalogEntry, error) {
+func validateCatalogEntry(item apiLifecycleCatalogItem) (indexedCatalogEntry, error) {
 	if strings.TrimSpace(item.Version) == "" || strings.TrimSpace(item.Kind) == "" {
 		return indexedCatalogEntry{}, fmt.Errorf("version and kind must not be empty")
 	}
@@ -186,9 +190,6 @@ func validateCatalogEntry(item apiLifecycleCatalogItem, maxMinor int) (indexedCa
 		if err != nil {
 			return indexedCatalogEntry{}, fmt.Errorf("invalid deprecatedIn %q: %w", item.DeprecatedIn, err)
 		}
-		if minor > maxMinor {
-			return indexedCatalogEntry{}, fmt.Errorf("deprecatedIn %q exceeds maxVersion minor %d", item.DeprecatedIn, maxMinor)
-		}
 		entry.hasDeprecated = true
 		entry.deprecatedMinor = minor
 	}
@@ -196,9 +197,6 @@ func validateCatalogEntry(item apiLifecycleCatalogItem, maxMinor int) (indexedCa
 		minor, err := parseCatalogMinor(item.RemovedIn)
 		if err != nil {
 			return indexedCatalogEntry{}, fmt.Errorf("invalid removedIn %q: %w", item.RemovedIn, err)
-		}
-		if minor > maxMinor {
-			return indexedCatalogEntry{}, fmt.Errorf("removedIn %q exceeds maxVersion minor %d", item.RemovedIn, maxMinor)
 		}
 		entry.hasRemoved = true
 		entry.removedMinor = minor

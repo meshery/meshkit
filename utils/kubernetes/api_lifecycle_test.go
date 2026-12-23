@@ -112,6 +112,24 @@ metadata:
 			wantKind:      "Ingress",
 		},
 		{
+			// Pins the documented scheme-fallback limitation: scheme.Scheme
+			// reflects k8s.io/api v0.34.3 and does not track API introduction
+			// releases, so networking.k8s.io/v1 Ingress (introduced in 1.19)
+			// reports current at pre-introduction target 1.18.
+			name: "networking.k8s.io/v1 Ingress at pre-introduction target 1.18 reports current",
+			manifest: `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: pre-intro-ingress
+  namespace: web
+`,
+			targetVersion: "1.18",
+			wantStatus:    APILifecycleCurrent,
+			wantGroup:     "networking.k8s.io",
+			wantVersion:   "v1",
+			wantKind:      "Ingress",
+		},
+		{
 			name: "custom resource with kind Ingress is unchecked",
 			manifest: `apiVersion: example.com/v1
 kind: Ingress
@@ -581,5 +599,54 @@ func TestParseAPILifecycleCatalogRejectsInvalidData(t *testing.T) {
 				t.Fatalf("parseAPILifecycleCatalog(%s) = nil, want error", tt.name)
 			}
 		})
+	}
+}
+
+func TestParseAPILifecycleCatalogAllowsFutureLifecycleVersions(t *testing.T) {
+	raw := []byte(`{
+		"catalogVersion": "test-future",
+		"minVersion": "1.16",
+		"maxVersion": "1.34",
+		"entries": [
+			{
+				"group": "",
+				"version": "v1",
+				"kind": "Endpoints",
+				"deprecatedIn": "1.33",
+				"removedIn": "1.36",
+				"sourceRef": "https://kubernetes.io/blog/2025/04/24/endpoints-deprecation/"
+			},
+			{
+				"group": "example.k8s.io",
+				"version": "v1beta1",
+				"kind": "FutureWidget",
+				"deprecatedIn": "1.35",
+				"removedIn": "1.37",
+				"sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/"
+			}
+		]
+	}`)
+
+	catalog, err := parseAPILifecycleCatalog(raw)
+	if err != nil {
+		t.Fatalf("parseAPILifecycleCatalog() rejected future lifecycle versions: %v", err)
+	}
+
+	endpointsGVK := schema.GroupVersionKind{Group: "", Version: "v1", Kind: "Endpoints"}
+	endpointsEntry, ok := catalog.index[endpointsGVK]
+	if !ok {
+		t.Fatalf("missing indexed entry for %s", endpointsGVK)
+	}
+	if got := classifyGVK(endpointsGVK, 34, endpointsEntry, true); got != APILifecycleDeprecated {
+		t.Errorf("Endpoints at 1.34 with removedIn 1.36 = %q, want %q", got, APILifecycleDeprecated)
+	}
+
+	widgetGVK := schema.GroupVersionKind{Group: "example.k8s.io", Version: "v1beta1", Kind: "FutureWidget"}
+	widgetEntry, ok := catalog.index[widgetGVK]
+	if !ok {
+		t.Fatalf("missing indexed entry for %s", widgetGVK)
+	}
+	if got := classifyGVK(widgetGVK, 34, widgetEntry, true); got != APILifecycleCurrent {
+		t.Errorf("FutureWidget at 1.34 with deprecatedIn 1.35 = %q, want %q", got, APILifecycleCurrent)
 	}
 }
