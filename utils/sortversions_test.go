@@ -117,6 +117,25 @@ var testcases = []TestCases{
 		ExpectedArray: []string{"latest", "beta-2.0.0"},
 	},
 	{
+		// A dot before the first digit is read like a hyphen: "chart.v2.0.0" is 2.0.0, not 0.2.0.0.
+		PassedArray:   []string{"v3.0.0", "chart.v2.0.0", "v1.0.0"},
+		ExpectedArray: []string{"v1.0.0", "chart.v2.0.0", "v3.0.0"},
+	},
+	{
+		PassedArray:   []string{"v.1.0.0", "v0.9.0"},
+		ExpectedArray: []string{"v0.9.0", "v.1.0.0"},
+	},
+	{
+		// The same after a leading "stable", which keeps its rank above the plain tag.
+		PassedArray:   []string{"stable.v1.0.0", "v1.0.0", "v0.9.0"},
+		ExpectedArray: []string{"v0.9.0", "v1.0.0", "stable.v1.0.0"},
+	},
+	{
+		// A prefix that holds a rank word is read as before, with its dots: 0.4.0.1.0 here.
+		PassedArray:   []string{"v0.10.0", "unstable.0.1.0"},
+		ExpectedArray: []string{"unstable.0.1.0", "v0.10.0"},
+	},
+	{
 		// A word that is no pre-release label is no bare label: these stay below the release and below rc1.
 		PassedArray:   []string{"v1.0.0", "v1.0.0.dev"},
 		ExpectedArray: []string{"v1.0.0.dev", "v1.0.0"},

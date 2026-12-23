@@ -14,6 +14,9 @@ type dottedStrings []string
 // of its own: "src", "Src" and "rclone" hold an "rc" but no label.
 var bareLabel = regexp.MustCompile(`(^|[^a-zA-Z])(alpha|beta|rc)([^a-zA-Z0-9][^0-9]*)?$`)
 
+// rankWord matches the words that cleanup replaces with a rank number.
+var rankWord = regexp.MustCompile(`alpha|beta|rc|stable`)
+
 func (d dottedStrings) Less(i, j int) bool {
 	si := cleanup(d[i])
 	sj := cleanup(d[j])
@@ -94,6 +97,15 @@ func cleanup(s string) string {
 		s = strings.TrimPrefix(s, "stable")
 		s += "stable"
 	}
+	// A dot before the first digit separates no version numbers: in
+	// "chart.v2.0.0" it left an empty first segment, read as major 0. It is
+	// read like the hyphen in "chart-v2.0.0" instead. A prefix that still holds
+	// a rank word here (a leading "stable" has moved to the end) keeps its
+	// dots: in "unstable.0.1.0" the dot keeps the 4 of "stable" apart from the
+	// version.
+	if first := strings.IndexAny(s, "0123456789"); first > 0 && !rankWord.MatchString(s[:first]) {
+		s = strings.ReplaceAll(s[:first], ".", "-") + s[first:]
+	}
 	// Keep the number after a pre-release label in its own segment, so that
 	// "rc1" becomes ".2.1" and not ".21", which would rank above the release.
 	s = strings.ReplaceAll(s, "alpha", ".0.")
@@ -118,6 +130,8 @@ func cleanup(s string) string {
 // - alpha, beta, rc, stable
 // For the same version, stable is preferred over edge
 // A tag without a digit, such as latest, sorts before every version.
+// A dot before the first digit, as in chart.v2.0.0, is read like a hyphen, unless
+// alpha, beta, rc or a stable that does not start the tag stands before that digit.
 func SortDottedStringsByDigits(s []string) []string {
 	s1 := dottedStrings(s)
 	sort.Sort(s1)
