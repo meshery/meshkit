@@ -13,6 +13,12 @@ func (d dottedStrings) Less(i, j int) bool {
 	sj := cleanup(d[j])
 	siarr := strings.Split(si, ".")
 	sjarr := strings.Split(sj, ".")
+	// A tag with no version number at its start, such as "latest" ("") or
+	// "nightly-rc" (".2."), is no version, so it sorts before every tag that has
+	// one and is never taken as the newest release.
+	if versionI, versionJ := siarr[0] != "", sjarr[0] != ""; versionI != versionJ {
+		return versionJ
+	}
 	// A pre-release label with no number leaves an empty last segment ("rc"
 	// becomes "1.0.0.2."). It ranks after every number, so a bare label sorts
 	// after all its numbered forms, as "alpha" already sorts after "alpha.1".
@@ -54,11 +60,12 @@ func (d dottedStrings) Less(i, j int) bool {
 }
 
 // bareSegment returns the index of an empty last segment, or -1 if there is none.
-// A tag without any digit, such as "latest", is one empty segment and no pre-release
-// label, so it keeps sorting before the numbered versions.
+// Only a label behind a version can be bare: a tag with no version, such as
+// "latest" or "nightly-rc", has no bare label, so two such tags keep the order
+// their digits give them.
 func bareSegment(segments []string) int {
 	last := len(segments) - 1
-	if last > 0 && segments[last] == "" {
+	if last > 0 && segments[0] != "" && segments[last] == "" {
 		return last
 	}
 	return -1
@@ -98,6 +105,7 @@ func cleanup(s string) string {
 // - numeric digits
 // - alpha, beta, rc, stable
 // For the same version, stable is preferred over edge
+// A tag with no version number, such as latest, sorts before every version.
 func SortDottedStringsByDigits(s []string) []string {
 	s1 := dottedStrings(s)
 	sort.Sort(s1)

@@ -89,9 +89,23 @@ var testcases = []TestCases{
 		ExpectedArray: []string{"v1.0.0-rc4", "v1.0.0-rc2147483648", "v1.0.0-rc"},
 	},
 	{
-		// A tag without digits is no pre-release label: it must not become the latest version.
+		// A tag with no version sorts first, so it never becomes the latest version.
 		PassedArray:   []string{"v1.1.0", "latest", "v1.0.0"},
 		ExpectedArray: []string{"latest", "v1.0.0", "v1.1.0"},
+	},
+	{
+		// The same holds below v0.4: "latest" used to rank above v0.1.0.
+		PassedArray:   []string{"v0.1.0", "latest"},
+		ExpectedArray: []string{"latest", "v0.1.0"},
+	},
+	{
+		// A label with no version before it is no bare pre-release: "nightly-rc" and "rc" are not the newest tags.
+		PassedArray:   []string{"v0.2.4", "nightly-rc", "v0.2.3"},
+		ExpectedArray: []string{"nightly-rc", "v0.2.3", "v0.2.4"},
+	},
+	{
+		PassedArray:   []string{"v0.2.4", "rc", "v0.1.0"},
+		ExpectedArray: []string{"rc", "v0.1.0", "v0.2.4"},
 	},
 }
 
