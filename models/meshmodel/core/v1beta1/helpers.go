@@ -10,8 +10,8 @@ import (
 )
 
 // resolveSourceURI extracts source_uri from component metadata first, falling back
-// to model metadata if component metadata is missing or does not contain source_uri.
-// Returns an empty string and nil error if neither contains source_uri.
+// to model metadata if the component source_uri is missing, nil, empty or blank.
+// Returns an empty string and nil error if neither has a usable source_uri.
 func resolveSourceURI(comp component.ComponentDefinition) (string, error) {
 	uri, err := sourceURIFrom(comp.Metadata.AdditionalProperties, "component")
 	if err != nil || uri != "" {
