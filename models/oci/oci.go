@@ -104,7 +104,14 @@ func createLayer(path string, layerType LayerType, opts layerOptions) (gcrv1.Lay
 			return nil, err
 		}
 		// The temp directory is removed when createLayer returns, so retain the
-		// archive in memory and give each caller a fresh reader over those bytes.
+		// gzipped archive produced by ociClient.Build in memory and give each
+		// caller a fresh reader over those bytes. Because client.Build always
+		// outputs gzip, go-containerregistry reuses the opener directly for
+		// Compressed() (no re-gzipping per call) and decompresses on demand for
+		// Uncompressed(), keeping a single in-memory copy like the previous
+		// WithCompressedCaching buffer. BuildImage has no layer size cap, so
+		// callers building very large layers should weigh a persistent temp
+		// file with explicit cleanup if needed.
 		archive, err := os.ReadFile(tmpFile)
 		if err != nil {
 			return nil, err

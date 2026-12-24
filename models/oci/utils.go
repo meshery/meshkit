@@ -20,13 +20,13 @@ import (
 )
 
 func CreateTempOCIContentDir() (tempDir string, err error) {
-	wd := utils.GetHome()
+	wd := utils.GetHome()	
 	wd = filepath.Join(wd, ".meshery", "content")
-
+	
 	if err := os.MkdirAll(wd, 0755); err != nil {
 		return "", err
 	}
-
+	
 	tempDir, err = os.MkdirTemp(wd, "oci")
 	if err != nil {
 		return "", err
@@ -63,6 +63,10 @@ func UnCompressOCIArtifact(source, destination string) error {
 		return ErrGettingLayer(err)
 	}
 
+	return uncompressFirstLayer(layers, destination)
+}
+
+func uncompressFirstLayer(layers []gcrv1.Layer, destination string) error {
 	if len(layers) == 0 {
 		return ErrGettingLayer(fmt.Errorf("image contains no layers"))
 	}

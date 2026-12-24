@@ -2,12 +2,15 @@ package oci
 
 import (
 	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	gcrv1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/meshery/meshkit/errors"
@@ -140,4 +143,83 @@ func TestUnCompressOCIArtifactEmptyImage(t *testing.T) {
 	if !strings.Contains(err.Error(), "no layers") {
 		t.Fatalf("expected error containing %q, got %v", "no layers", err)
 	}
+}
+
+type countingReadCloser struct {
+	io.Reader
+	closes int
+}
+
+func (c *countingReadCloser) Close() error {
+	c.closes++
+	return nil
+}
+
+type stubLayer struct {
+	gcrv1.Layer
+	rc io.ReadCloser
+}
+
+func (s stubLayer) Compressed() (io.ReadCloser, error) {
+	return s.rc, nil
+}
+
+func buildGzipTar(t *testing.T, name, content string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	if err := tw.WriteHeader(&tar.Header{
+		Name: name,
+		Mode: 0o600,
+		Size: int64(len(content)),
+	}); err != nil {
+		t.Fatalf("writing tar header: %v", err)
+	}
+	if _, err := tw.Write([]byte(content)); err != nil {
+		t.Fatalf("writing tar payload: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("closing tar writer: %v", err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatalf("closing gzip writer: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestUncompressFirstLayerClosesBlob(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		const wantContent = "close-check payload\n"
+		blob := &countingReadCloser{Reader: bytes.NewReader(buildGzipTar(t, "ok.txt", wantContent))}
+		destDir := t.TempDir()
+
+		if err := uncompressFirstLayer([]gcrv1.Layer{stubLayer{rc: blob}}, destDir); err != nil {
+			t.Fatalf("uncompressFirstLayer failed: %v", err)
+		}
+		if blob.closes != 1 {
+			t.Fatalf("expected blob.Close() called once, got %d", blob.closes)
+		}
+		got, err := os.ReadFile(filepath.Join(destDir, "ok.txt"))
+		if err != nil {
+			t.Fatalf("reading extracted ok.txt: %v", err)
+		}
+		if string(got) != wantContent {
+			t.Fatalf("extracted ok.txt = %q, want %q", string(got), wantContent)
+		}
+	})
+
+	t.Run("untar_error", func(t *testing.T) {
+		blob := &countingReadCloser{Reader: strings.NewReader("not a valid gzip tar")}
+		err := uncompressFirstLayer([]gcrv1.Layer{stubLayer{rc: blob}}, t.TempDir())
+		if err == nil {
+			t.Fatal("expected error for invalid archive, got nil")
+		}
+		if gotCode := errors.GetCode(err); gotCode != ErrUnTaringLayerCode {
+			t.Fatalf("got error code %q, want %q (err: %v)", gotCode, ErrUnTaringLayerCode, err)
+		}
+		if blob.closes != 1 {
+			t.Fatalf("expected blob.Close() called once on error, got %d", blob.closes)
+		}
+	})
 }
