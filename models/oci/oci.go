@@ -103,6 +103,8 @@ func createLayer(path string, layerType LayerType, opts layerOptions) (gcrv1.Lay
 		if err := ociClient.Build(tmpFile, path, opts.ignorePaths); err != nil {
 			return nil, err
 		}
+		// The temp directory is removed when createLayer returns, so retain the
+		// archive in memory and give each caller a fresh reader over those bytes.
 		archive, err := os.ReadFile(tmpFile)
 		if err != nil {
 			return nil, err
