@@ -1,8 +1,10 @@
 package oci
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -101,7 +103,17 @@ func createLayer(path string, layerType LayerType, opts layerOptions) (gcrv1.Lay
 		if err := ociClient.Build(tmpFile, path, opts.ignorePaths); err != nil {
 			return nil, err
 		}
-		return tarball.LayerFromFile(tmpFile, tarball.WithMediaType(ociMediaType), tarball.WithCompressedCaching)
+		archive, err := os.ReadFile(tmpFile)
+		if err != nil {
+			return nil, err
+		}
+		opener := func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(archive)), nil
+		}
+		return tarball.LayerFromOpener(
+			opener,
+			tarball.WithMediaType(ociMediaType),
+		)
 	case LayerTypeStatic:
 		var ociMediaType = getLayerMediaType(opts.mediaTypeExt)
 		content, err := os.ReadFile(path)
