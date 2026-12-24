@@ -1,6 +1,10 @@
 package artifacthub
 
-import "testing"
+import (
+	"testing"
+
+	_component "github.com/meshery/schemas/models/v1beta3/component"
+)
 
 // A package's version is used both as the model's version and as the name of
 // the version directory the model is generated into (registry.createVersioned
@@ -27,5 +31,30 @@ func TestAhPackageGetVersionNormalizesEmbeddedVersion(t *testing.T) {
 				t.Errorf("GetVersion() = %q, want %q (from raw version %q)", got, tc.want, tc.version)
 			}
 		})
+	}
+}
+
+// GenerateComponents writes GetVersion() into comp.Model.Version, the same value
+// that names the version directory. applyModelMetadata carries that assignment,
+// so this pins it: a generated component's model version must be the normalized
+// version, not the raw package version, or the two would drift apart again.
+func TestApplyModelMetadataNormalizesModelVersion(t *testing.T) {
+	pkg := AhPackage{
+		Name:     "k6-operator",
+		ChartUrl: "https://example.test/charts/helm-k6-operator-3.13.1.tgz",
+		Version:  "release-v1.7.6-rc1",
+	}
+
+	comp := _component.ComponentDefinition{}
+	pkg.applyModelMetadata(&comp)
+
+	if comp.Model == nil {
+		t.Fatal("applyModelMetadata left comp.Model nil")
+	}
+	if got, want := comp.Model.Version, "v1.7.6-rc1"; got != want {
+		t.Errorf("comp.Model.Version = %q, want %q (normalized from %q)", got, want, pkg.Version)
+	}
+	if got, want := comp.Model.Version, pkg.GetVersion(); got != want {
+		t.Errorf("comp.Model.Version = %q, want GetVersion() = %q", got, want)
 	}
 }

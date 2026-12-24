@@ -72,26 +72,33 @@ func (pkg AhPackage) GenerateComponents(group string) ([]_component.ComponentDef
 		if err != nil {
 			continue
 		}
-		if comp.Model == nil {
-			comp.Model = &model.ModelDefinition{}
-		}
-		if comp.Model.Metadata == nil {
-			comp.Model.Metadata = &model.ModelDefinition_Metadata{}
-		}
-
-		if comp.Model.Metadata.AdditionalProperties == nil {
-			comp.Model.Metadata.AdditionalProperties = make(map[string]interface{})
-		}
-		comp.Model.Metadata.AdditionalProperties["source_uri"] = pkg.ChartUrl
-		comp.Model.Version = pkg.GetVersion()
-		comp.Model.Name = pkg.Name
-		comp.Model.Category = category.CategoryDefinition{
-			Name: "",
-		}
-		comp.Model.DisplayName = manifests.FormatToReadableString(comp.Model.Name)
+		pkg.applyModelMetadata(&comp)
 		components = append(components, comp)
 	}
 	return components, nil
+}
+
+// applyModelMetadata sets the package-derived fields on a generated component's
+// model. It keeps comp.Model.Version in step with GetVersion() (and so with the
+// version directory name), so the model version and its directory cannot drift
+// apart if the raw package version is ever written back here by mistake.
+func (pkg AhPackage) applyModelMetadata(comp *_component.ComponentDefinition) {
+	if comp.Model == nil {
+		comp.Model = &model.ModelDefinition{}
+	}
+	if comp.Model.Metadata == nil {
+		comp.Model.Metadata = &model.ModelDefinition_Metadata{}
+	}
+	if comp.Model.Metadata.AdditionalProperties == nil {
+		comp.Model.Metadata.AdditionalProperties = make(map[string]interface{})
+	}
+	comp.Model.Metadata.AdditionalProperties["source_uri"] = pkg.ChartUrl
+	comp.Model.Version = pkg.GetVersion()
+	comp.Model.Name = pkg.Name
+	comp.Model.Category = category.CategoryDefinition{
+		Name: "",
+	}
+	comp.Model.DisplayName = manifests.FormatToReadableString(comp.Model.Name)
 }
 
 // function that will take the AhPackage as input and give the helm chart url for that package
