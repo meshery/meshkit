@@ -27,6 +27,17 @@ const messageExpressionSchema = `{
 	}
 }`
 
+// labelsSchema reports every label, so each key becomes a warning path.
+const labelsSchema = `{
+	"type": "object",
+	"properties": {
+		"labels": {
+			"type": "object",
+			"additionalProperties": {"type": "string", "x-kubernetes-validations": [{"rule": "false", "message": "invalid"}]}
+		}
+	}
+}`
+
 // FuzzValidate checks that Validate never panics on any schema or
 // configuration, and that every result keeps the guarantees Result documents.
 func FuzzValidate(f *testing.F) {
@@ -34,6 +45,10 @@ func FuzzValidate(f *testing.F) {
 		{noRulesSchema, `{"serviceName": "web", "port": 80}`},
 		{pdbSchema, `{"spec": {"pdb": {"minAvailable": 1, "maxUnavailable": 1}}}`},
 		{pdbSchema, `{"spec": {"replicas": 11, "pdb": {"minAvailable": 1}}}`},
+		// Two warnings on different paths, so the order of warnings is checked.
+		{pdbSchema, `{"spec": {"replicas": 20, "pdb": {"minAvailable": 1, "maxUnavailable": 1}}}`},
+		// Keys with "~" and "/", which a JSON pointer must escape.
+		{labelsSchema, `{"labels": {"a~b": "x", "app/x": "y"}}`},
 		{statusSchema, `{"spec": {"size": 3}}`},
 		{backendSchema, `{"ref": {"name": "svc"}}`},
 		{backendSchema, `{"ref": {"kind": "Service", "name": "svc", "port": 8080}}`},
