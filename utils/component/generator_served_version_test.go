@@ -168,6 +168,17 @@ func TestGenerateUsesThePreferredVersion(t *testing.T) {
 			versions: []string{crdVersion("v1beta1", served), crdVersion("v1", served+"    deprecated: true\n")},
 			want:     "v1",
 		},
+		{
+			name:     "first version has no name",
+			versions: []string{crdVersion("", served), crdVersion("v1beta1", served)},
+			want:     "v1beta1",
+		},
+		{
+			// a name that is not like v1 sorts after an empty one
+			name:     "last version has no name",
+			versions: []string{crdVersion("stable", served), crdVersion("", served)},
+			want:     "stable",
+		},
 	}
 
 	head, _, _ := strings.Cut(retiredFirstVersionCRD, "  - name: ")
@@ -184,5 +195,12 @@ func TestGenerateUsesThePreferredVersion(t *testing.T) {
 				t.Errorf("component schema is not the one of %s:\n%s", tt.want, comp.Component.Schema)
 			}
 		})
+	}
+}
+
+func TestGenerateReportsAMissingVersionName(t *testing.T) {
+	head, _, _ := strings.Cut(retiredFirstVersionCRD, "  - name: ")
+	if _, err := Generate(head + crdVersion("", "    served: true\n")); err == nil {
+		t.Error("Generate returned no error for a CRD whose only version has no name")
 	}
 }

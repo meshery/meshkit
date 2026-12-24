@@ -92,9 +92,10 @@ func preferredVersionIndex(crd cue.Value) int {
 		if err == nil && !served {
 			continue
 		}
-		// a missing name is reported by Generate if this entry is used
+		// An entry without a name is never picked over one with a name. If no
+		// served entry has a name, Generate returns an error for it.
 		name, _ := versions.Value().LookupPath(cue.ParsePath("name")).String()
-		if preferred == -1 || version.CompareKubeAwareVersionStrings(name, preferredName) > 0 {
+		if preferred == -1 || (name != "" && (preferredName == "" || version.CompareKubeAwareVersionStrings(name, preferredName) > 0)) {
 			preferred, preferredName = index, name
 		}
 	}
