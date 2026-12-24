@@ -189,3 +189,76 @@ func TestBroadcaster_OperationsAfterCloseDoNotBlock(t *testing.T) {
 		t.Fatal("Register/Unregister/Submit blocked after Close()")
 	}
 }
+
+func TestBroadcaster_StalledSubscriberDoesNotBlockOthers(t *testing.T) {
+	b := NewBroadcaster(4)
+	defer func() { _ = b.Close() }()
+
+	stalled := make(chan BroadcastMessage)
+	healthy := make(chan BroadcastMessage, 1)
+	b.Register(stalled)
+	b.Register(healthy)
+
+	want := newTestMessage(t, "sync", nil)
+	b.Submit(want)
+
+	select {
+	case got := <-healthy:
+		if got.Id != want.Id {
+			t.Errorf("healthy subscriber got %v, want %v", got.Id, want.Id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("healthy subscriber never received the message")
+	}
+
+	// Register and Unregister share the goroutine that broadcasts.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.Register(make(chan BroadcastMessage, 1))
+		b.Unregister(stalled)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Register/Unregister blocked behind the stalled subscriber")
+	}
+}
+
+func TestBroadcaster_FullSubscriberMissesMessages(t *testing.T) {
+	const numMessages = 3
+
+	b := NewBroadcaster(numMessages)
+	defer func() { _ = b.Close() }()
+
+	full := make(chan BroadcastMessage, 1)
+	buffered := make(chan BroadcastMessage, numMessages)
+	b.Register(full)
+	b.Register(buffered)
+
+	for i := 0; i < numMessages; i++ {
+		b.Submit(newTestMessage(t, "burst", i))
+	}
+
+	for i := 0; i < numMessages; i++ {
+		select {
+		case got := <-buffered:
+			if got.Data != i {
+				t.Errorf("buffered subscriber got message %v, want %d", got.Data, i)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("buffered subscriber received only %d/%d messages", i, numMessages)
+		}
+	}
+
+	// Register returns only once the last broadcast has finished.
+	b.Register(make(chan BroadcastMessage, 1))
+	if got := <-full; got.Data != 0 {
+		t.Errorf("full subscriber got message %v, want 0", got.Data)
+	}
+	select {
+	case got := <-full:
+		t.Errorf("full subscriber unexpectedly received message %v", got.Data)
+	default:
+	}
+}
