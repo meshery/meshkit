@@ -34,8 +34,12 @@ type AhPackage struct {
 	Version           string `yaml:"version"`
 }
 
+// GetVersion normalizes the package version the same way the GitHub generator
+// does, so the version directory and model.version carry the version the name
+// embeds (for example release-v1.7.6-rc1 -> v1.7.6-rc1, helm-k6-operator-3.13.1
+// -> 3.13.1) rather than a release tag or chart file name.
 func (pkg AhPackage) GetVersion() string {
-	return pkg.Version
+	return utils.NormalizeVersion(pkg.Version)
 }
 
 func (pkg AhPackage) GetSourceURL() string {
@@ -79,7 +83,7 @@ func (pkg AhPackage) GenerateComponents(group string) ([]_component.ComponentDef
 			comp.Model.Metadata.AdditionalProperties = make(map[string]interface{})
 		}
 		comp.Model.Metadata.AdditionalProperties["source_uri"] = pkg.ChartUrl
-		comp.Model.Version = pkg.Version
+		comp.Model.Version = pkg.GetVersion()
 		comp.Model.Name = pkg.Name
 		comp.Model.Category = category.CategoryDefinition{
 			Name: "",
