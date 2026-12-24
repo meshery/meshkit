@@ -1115,11 +1115,6 @@ func ParseKubeStatusErr(err *kubeerror.StatusError) (shortDescription, longDescr
 			probableCause = append(probableCause, pc)
 			remedy = append(remedy, rem)
 		}
-	} else {
-		// If no specific causes are provided, add the general reason-based guidance
-		pc, rem := handleStatusReason(status.Reason)
-		probableCause = append(probableCause, pc)
-		remedy = append(remedy, rem)
 	}
 
 	return
