@@ -78,9 +78,27 @@ func FuzzValidate(f *testing.F) {
 			t.Fatalf("warnings are not sorted by path: %+v", res.Warnings)
 		}
 		for _, w := range res.Warnings {
-			if w.Path != "" && !strings.HasPrefix(w.Path, "/") {
+			if !isJSONPointer(w.Path) {
 				t.Fatalf("warning path %q is not a JSON pointer", w.Path)
 			}
 		}
 	})
+}
+
+// isJSONPointer reports whether p is an RFC 6901 JSON pointer: empty for the
+// whole document, otherwise "/" followed by reference tokens in which "~" only
+// appears escaped, as "~0" or "~1".
+func isJSONPointer(p string) bool {
+	if p == "" {
+		return true
+	}
+	if p[0] != '/' {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] == '~' && (i+1 == len(p) || (p[i+1] != '0' && p[i+1] != '1')) {
+			return false
+		}
+	}
+	return true
 }

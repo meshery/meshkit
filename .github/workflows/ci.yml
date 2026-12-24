@@ -61,7 +61,15 @@ jobs:
           go-version-file: 'go.mod'
           cache: true
           cache-dependency-path: go.sum
-      # A short run on every change; inputs that fail are saved under
-      # schema/cel/testdata/fuzz and should be committed with the fix.
+      # A short run on every change. Go saves a failing input under
+      # schema/cel/testdata/fuzz; it is uploaded so it can be downloaded,
+      # committed with the fix and replayed with go test -run=FuzzValidate/<name>.
       - name: Fuzz CEL validation
         run: go test -run='^$' -fuzz=FuzzValidate -fuzztime=60s ./schema/cel
+      - name: Upload failing fuzz inputs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fuzz-failing-inputs
+          path: schema/cel/testdata/fuzz
+          if-no-files-found: ignore
