@@ -378,7 +378,11 @@ func writeToWriter(w io.Writer, data []byte) error {
 		return err
 	}
 
-	_, err := w.Write([]byte("\n"))
+	if bytes.HasSuffix(trimmedData, []byte("\n---")) || bytes.Equal(trimmedData, []byte("---")) {
+		_, err := w.Write([]byte("\n"))
+		return err
+	}
+	_, err := w.Write([]byte("\n---\n"))
 	return err
 }
 
