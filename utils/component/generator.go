@@ -12,6 +12,7 @@ import (
 	"github.com/meshery/schemas/models/v1beta3"
 	"github.com/meshery/schemas/models/v1beta3/component"
 	"github.com/sirupsen/logrus"
+	"k8s.io/apimachinery/pkg/version"
 )
 
 const ComponentMetaNameKey = "name"
@@ -71,23 +72,33 @@ func (c CuePathConfig) forVersion(index int) CuePathConfig {
 	return c
 }
 
-// servedVersionIndex returns the index of the first entry of spec.versions the
-// API server serves. A CRD can keep a retired version at the head of the list
-// with "served: false" (longhorn's v1beta1 next to v1beta2), and no resource of
-// that version can be created. An entry that does not say whether it is served
-// counts as served, and the first entry is used when none is served.
-func servedVersionIndex(crd cue.Value) int {
+// preferredVersionIndex returns the index of the entry of spec.versions that
+// Kubernetes prefers: the served version with the highest priority (v2, v1,
+// v1beta2, v1beta1, v1alpha1), whatever the order of the list. kubectl and the
+// API server's discovery use the same one. Many CRDs list the oldest version
+// first, so taking the first entry gives an old or deprecated version.
+//
+// An entry that does not say whether it is served counts as served, and the
+// first entry is used when none is served. As in Kubernetes, neither
+// "deprecated" nor "storage" changes the choice.
+func preferredVersionIndex(crd cue.Value) int {
 	versions, err := crd.LookupPath(cue.ParsePath("spec.versions")).List()
 	if err != nil {
 		return 0
 	}
+	preferred, preferredName := -1, ""
 	for index := 0; versions.Next(); index++ {
 		served, err := versions.Value().LookupPath(cue.ParsePath("served")).Bool()
-		if err != nil || served {
-			return index
+		if err == nil && !served {
+			continue
+		}
+		// a missing name is reported by Generate if this entry is used
+		name, _ := versions.Value().LookupPath(cue.ParsePath("name")).String()
+		if preferred == -1 || version.CompareKubeAwareVersionStrings(name, preferredName) > 0 {
+			preferred, preferredName = index, name
 		}
 	}
-	return 0
+	return max(preferred, 0)
 }
 
 func IncludeComponentBasedOnGroup(resource string, groupFilter string) (bool, error) {
@@ -121,7 +132,7 @@ func Generate(resource string) (component.ComponentDefinition, error) {
 		return cmp, err
 	}
 
-	versionIndex := servedVersionIndex(crdCue)
+	versionIndex := preferredVersionIndex(crdCue)
 
 	var schema string
 	for _, cfg := range Configs {
