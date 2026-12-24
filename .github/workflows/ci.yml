@@ -54,7 +54,8 @@ jobs:
     name: fuzz
     needs: [tidy]
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Leaves room for the upload below after the fuzz step's own cap.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -66,9 +67,12 @@ jobs:
       # schema/cel/testdata/fuzz; it is uploaded so it can be downloaded,
       # committed with the fix and replayed with go test -run=FuzzValidate/<name>.
       - name: Fuzz CEL validation
-        run: go test -run='^$' -fuzz=FuzzValidate -fuzztime=60s ./schema/cel
+        # A step that times out fails rather than cancelling the job, so a
+        # hang still reaches the upload step.
+        timeout-minutes: 6
+        run: go test -run='^$' -fuzz=FuzzValidate -fuzztime=60s -fuzzminimizetime=10s ./schema/cel
       - name: Upload failing fuzz inputs
-        if: failure()
+        if: ${{ !success() }}
         uses: actions/upload-artifact@v6
         with:
           name: fuzz-failing-inputs
