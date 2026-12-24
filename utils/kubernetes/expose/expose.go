@@ -115,6 +115,8 @@ func Expose(
 		Logger:    config.Log,
 	}
 	createdSvc, err := tr.Visit(func(info Object, err error) (*v1.Service, error) {
+		// Copied, so the namespace of one resource is not used for the next.
+		config := config
 		if config.Namespace == "" {
 			config.Namespace = info.GetNamespace()
 		}
