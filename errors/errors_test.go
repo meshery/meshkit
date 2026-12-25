@@ -98,3 +98,19 @@ func TestGettersPreferErrorV2WhenBothMatch(t *testing.T) {
 	assert.Equal(t, "v2 cause", GetCause(err))
 	assert.Equal(t, "v2 remedy", GetRemedy(err))
 }
+
+func TestNilReceiversDoNotPanic(t *testing.T) {
+	var nilErr *Error
+	var nilErrV2 *ErrorV2
+
+	assert.Equal(t, "Unknown error", nilErr.Error())
+	assert.Equal(t, "Unknown error", nilErrV2.Error())
+
+	var asErr error = nilErr
+	var asErrV2 error = nilErrV2
+	assert.Equal(t, "Unknown error", asErr.Error())
+	assert.Equal(t, "Unknown error", asErrV2.Error())
+
+	v2 := nilErr.ErrorV2(map[string]string{"key": "val"})
+	assert.Equal(t, ErrorV2{AdditionalInfo: map[string]string{"key": "val"}}, v2)
+}

@@ -102,6 +102,9 @@ func NewV2(code string, severity Severity, sdescription []string, ldescription [
 }
 
 func (e *Error) Error() string {
+	if e == nil {
+		return "Unknown error"
+	}
 	var parts []string
 
 	// Add long description as the primary message
@@ -134,6 +137,9 @@ func (e *Error) Error() string {
 }
 
 func (e *ErrorV2) Error() string {
+	if e == nil {
+		return "Unknown error"
+	}
 	var parts []string
 
 	// Add long description as the primary message
@@ -171,6 +177,9 @@ func (e *ErrorV2) Error() string {
 }
 
 func (e *Error) ErrorV2(additionalInfo interface{}) ErrorV2 {
+	if e == nil {
+		return ErrorV2{AdditionalInfo: additionalInfo}
+	}
 	return ErrorV2{Code: e.Code, Severity: e.Severity, ShortDescription: e.ShortDescription, LongDescription: e.LongDescription, ProbableCause: e.ProbableCause, SuggestedRemediation: e.SuggestedRemediation, AdditionalInfo: additionalInfo}
 }
 
