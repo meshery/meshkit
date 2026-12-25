@@ -261,10 +261,11 @@ func GetLDescription(err error) string {
 	return strings.Join(NoneString, "")
 }
 
+// Is reports whether err is a non-nil *Error and returns it.
+// Typed-nil *Error values return (nil, false).
 func Is(err error) (*Error, bool) {
-	if err != nil {
-		er, ok := err.(*Error)
-		return er, ok
+	if er, ok := err.(*Error); ok && er != nil {
+		return er, true
 	}
 	return nil, false
 }
