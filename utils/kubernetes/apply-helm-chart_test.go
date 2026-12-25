@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"helm.sh/helm/v3/pkg/action"
@@ -21,7 +22,15 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
+	"k8s.io/cli-runtime/pkg/resource"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 )
 
 func TestWithHelmSQLConnectionStringRestoresExistingValue(t *testing.T) {
@@ -86,6 +95,10 @@ func TestCreateHelmActionConfigDoesNotSetSQLConnectionStringForNonSQLDriver(t *t
 }
 
 func createTestChartArchive(t *testing.T, chartName, version string) []byte {
+	return createTestChartArchiveWithConfigMap(t, chartName, version, true)
+}
+
+func createTestChartArchiveWithConfigMap(t *testing.T, chartName, version string, includeConfigMap bool) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
@@ -99,7 +112,12 @@ func createTestChartArchive(t *testing.T, chartName, version string) []byte {
 		body string
 	}{
 		{name: chartName + "/Chart.yaml", body: chartYAML},
-		{name: chartName + "/templates/configmap.yaml", body: cmYAML},
+	}
+	if includeConfigMap {
+		files = append(files, struct {
+			name string
+			body string
+		}{name: chartName + "/templates/configmap.yaml", body: cmYAML})
 	}
 
 	for _, file := range files {
@@ -124,6 +142,250 @@ func createTestChartArchive(t *testing.T, chartName, version string) []byte {
 	}
 
 	return buf.Bytes()
+}
+
+type upgradeTestKubeClient struct {
+	kubefake.PrintingKubeClient
+	restClient resource.RESTClient
+	keepPolicy bool
+}
+
+func (c *upgradeTestKubeClient) Build(reader io.Reader, _ bool) (kube.ResourceList, error) {
+	manifest, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.Contains(string(manifest), "kind: ConfigMap") {
+		return nil, nil
+	}
+
+	annotations := map[string]interface{}{}
+	if c.keepPolicy {
+		annotations[kube.ResourcePolicyAnno] = kube.KeepPolicy
+	}
+	metadata := map[string]interface{}{
+		"name":      "test-cm",
+		"namespace": "default",
+	}
+	if len(annotations) > 0 {
+		metadata["annotations"] = annotations
+	}
+
+	return kube.ResourceList{{
+		Name:      "test-cm",
+		Namespace: "default",
+		Client:    c.restClient,
+		Mapping: &meta.RESTMapping{
+			GroupVersionKind: schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"},
+			Resource:         schema.GroupVersionResource{Version: "v1", Resource: "configmaps"},
+			Scope:            meta.RESTScopeNamespace,
+		},
+		Object: &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "v1",
+			"kind":       "ConfigMap",
+			"metadata":   metadata,
+		}},
+	}}, nil
+}
+
+func (c *upgradeTestKubeClient) Update(original, target kube.ResourceList, _ bool) (*kube.Result, error) {
+	for _, info := range original.Difference(target) {
+		objectMeta, err := meta.Accessor(info.Object)
+		if err == nil && objectMeta.GetAnnotations()[kube.ResourcePolicyAnno] == kube.KeepPolicy {
+			continue
+		}
+		_, _ = resource.NewHelper(info.Client, info.Mapping).DeleteWithOptions(info.Namespace, info.Name, &metav1.DeleteOptions{})
+	}
+	return &kube.Result{}, nil
+}
+
+func (c *upgradeTestKubeClient) Get(resources kube.ResourceList, _ bool) (map[string][]runtime.Object, error) {
+	return make(map[string][]runtime.Object), nil
+}
+
+type upgradeTestAPI struct {
+	mu                sync.Mutex
+	resourcePresent   bool
+	deleteForbidden   bool
+	getForbidden      bool
+	keepPolicy        bool
+	deletionTimestamp string
+	deleteRequests    int
+}
+
+func (api *upgradeTestAPI) snapshot() (bool, int) {
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	return api.resourcePresent, api.deleteRequests
+}
+
+func TestApplyHelmChart_InMemoryUpgradeForbiddenDelete(t *testing.T) {
+	api := &upgradeTestAPI{resourcePresent: true, deleteForbidden: true}
+	err := applyInMemoryUpgradeRemovingConfigMap(t, api)
+	if err == nil {
+		t.Fatal("ApplyHelmChart() error = nil, want forbidden DELETE failure for surviving ConfigMap test-cm")
+	}
+	if !strings.Contains(err.Error(), "test-cm") {
+		t.Fatalf("ApplyHelmChart() error = %v, want it to identify surviving ConfigMap test-cm", err)
+	}
+	if present, deletes := api.snapshot(); !present || deletes != 1 {
+		t.Fatalf("fake API state after forbidden DELETE = present %t, DELETE requests %d; want true and 1", present, deletes)
+	}
+}
+
+func TestApplyHelmChart_InMemoryUpgradeSuccessfulDelete(t *testing.T) {
+	api := &upgradeTestAPI{resourcePresent: true}
+	if err := applyInMemoryUpgradeRemovingConfigMap(t, api); err != nil {
+		t.Fatalf("ApplyHelmChart() upgrade with successful DELETE returned error: %v", err)
+	}
+	if present, deletes := api.snapshot(); present || deletes != 1 {
+		t.Fatalf("fake API state after successful DELETE = present %t, DELETE requests %d; want false and 1", present, deletes)
+	}
+}
+
+func TestApplyHelmChart_InMemoryUpgradeKeepPolicy(t *testing.T) {
+	api := &upgradeTestAPI{resourcePresent: true, keepPolicy: true}
+	if err := applyInMemoryUpgradeRemovingConfigMap(t, api); err != nil {
+		t.Fatalf("ApplyHelmChart() upgrade removing a keep-policy resource returned error: %v", err)
+	}
+	if present, deletes := api.snapshot(); !present || deletes != 0 {
+		t.Fatalf("fake API state after keep-policy upgrade = present %t, DELETE requests %d; want true and 0", present, deletes)
+	}
+}
+
+func TestApplyHelmChart_InMemoryUpgradeTerminatingResource(t *testing.T) {
+	api := &upgradeTestAPI{
+		resourcePresent:   true,
+		deleteForbidden:   true,
+		deletionTimestamp: "2026-12-24T00:00:00Z",
+	}
+	if err := applyInMemoryUpgradeRemovingConfigMap(t, api); err != nil {
+		t.Fatalf("ApplyHelmChart() upgrade with a terminating resource returned error: %v", err)
+	}
+}
+
+func TestApplyHelmChart_InMemoryUpgradeLookupForbidden(t *testing.T) {
+	api := &upgradeTestAPI{resourcePresent: true, deleteForbidden: true, getForbidden: true}
+	err := applyInMemoryUpgradeRemovingConfigMap(t, api)
+	if err == nil {
+		t.Fatal("ApplyHelmChart() error = nil, want error when deletion status cannot be verified")
+	}
+	if !strings.Contains(err.Error(), "unable to verify deletion") || !strings.Contains(err.Error(), "test-cm") {
+		t.Fatalf("ApplyHelmChart() error = %v, want a verification error identifying test-cm", err)
+	}
+}
+
+func applyInMemoryUpgradeRemovingConfigMap(t *testing.T, testAPI *upgradeTestAPI) error {
+	t.Helper()
+
+	memDriver := driver.NewMemory()
+	memDriver.SetNamespace("default")
+	memStorage := storage.Init(memDriver)
+	manifest := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: test-cm\n  namespace: default\n"
+	if testAPI.keepPolicy {
+		manifest += "  annotations:\n    helm.sh/resource-policy: keep\n"
+	}
+	existingRel := &release.Release{
+		Name:      "testchart",
+		Namespace: "default",
+		Version:   1,
+		Manifest:  manifest,
+		Info: &release.Info{
+			Status: release.StatusDeployed,
+		},
+		Chart: &chart.Chart{
+			Metadata: &chart.Metadata{
+				Name:    "testchart",
+				Version: "0.1.0",
+				Type:    "application",
+			},
+		},
+	}
+	if err := memStorage.Create(existingRel); err != nil {
+		t.Fatalf("failed to seed existing release: %v", err)
+	}
+
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		testAPI.mu.Lock()
+		defer testAPI.mu.Unlock()
+		switch r.Method {
+		case http.MethodDelete:
+			testAPI.deleteRequests++
+			if testAPI.deleteForbidden {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","message":"configmaps \"test-cm\" is forbidden: cannot delete","code":403}`)
+				return
+			}
+			testAPI.resourcePresent = false
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Success","code":200}`)
+		case http.MethodGet:
+			if testAPI.getForbidden {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","message":"configmaps \"test-cm\" is forbidden: cannot get","code":403}`)
+				return
+			}
+			if !testAPI.resourcePresent {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","message":"configmaps \"test-cm\" not found","code":404}`)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			object := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"test-cm","namespace":"default"`
+			if testAPI.deletionTimestamp != "" {
+				object += `,"deletionTimestamp":"` + testAPI.deletionTimestamp + `"`
+			}
+			_, _ = io.WriteString(w, object+`}}`)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(apiServer.Close)
+
+	apiClient, err := rest.RESTClientFor(&rest.Config{
+		Host:    apiServer.URL,
+		APIPath: "/api",
+		ContentConfig: rest.ContentConfig{
+			GroupVersion:         &schema.GroupVersion{Version: "v1"},
+			NegotiatedSerializer: scheme.Codecs.WithoutConversion(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("failed to create fake Kubernetes API client: %v", err)
+	}
+	kubeClient := &upgradeTestKubeClient{
+		PrintingKubeClient: kubefake.PrintingKubeClient{Out: io.Discard},
+		restClient:         apiClient,
+		keepPolicy:         testAPI.keepPolicy,
+	}
+	actionConfig := &action.Configuration{
+		Releases:     memStorage,
+		KubeClient:   kubeClient,
+		Capabilities: chartutil.DefaultCapabilities,
+		Log:          func(format string, v ...interface{}) {},
+	}
+
+	orig := newHelmActionConfig
+	t.Cleanup(func() { newHelmActionConfig = orig })
+	newHelmActionConfig = func(c *Client, cfg ApplyHelmChartConfig, getter genericclioptions.RESTClientGetter) (*action.Configuration, error) {
+		return actionConfig, nil
+	}
+
+	chartData := createTestChartArchiveWithConfigMap(t, "testchart", "0.2.0", false)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(chartData)
+	}))
+	t.Cleanup(ts.Close)
+
+	client := &Client{}
+	return client.ApplyHelmChart(ApplyHelmChartConfig{
+		URL:              ts.URL + "/testchart-0.2.0.tgz",
+		DownloadLocation: t.TempDir(),
+		Action:           UPGRADE,
+		Namespace:        "default",
+	})
 }
 
 func TestSetKubeClientNamespace(t *testing.T) {

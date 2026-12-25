@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -15,8 +16,13 @@ import (
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/getter"
 	"helm.sh/helm/v3/pkg/kube"
+	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/repo"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
+	"k8s.io/cli-runtime/pkg/resource"
 )
 
 // HelmDriver is the type for helm drivers
@@ -285,8 +291,27 @@ func (c *Client) ApplyHelmChart(cfg ApplyHelmChartConfig) error {
 		}
 	}
 
+	var previousManifest string
+	if cfg.Action == UPGRADE {
+		previousRelease, err := action.NewGet(actionConfig).Run(helmChart.Name())
+		if err != nil {
+			return ErrApplyHelmChart(err)
+		}
+		previousManifest = previousRelease.Manifest
+	}
+
 	if err := generateAction(actionConfig, cfg)(helmChart); err != nil {
 		return ErrApplyHelmChart(err)
+	}
+
+	if cfg.Action == UPGRADE && !cfg.DryRun {
+		upgradedRelease, err := action.NewGet(actionConfig).Run(helmChart.Name())
+		if err != nil {
+			return ErrApplyHelmChart(fmt.Errorf("Helm release upgrade completed, but unable to read the upgraded release for deletion verification: %w", err))
+		}
+		if err := verifyHelmUpgradeDeletions(actionConfig.KubeClient, previousManifest, upgradedRelease.Manifest, cfg.Namespace); err != nil {
+			return ErrApplyHelmChart(err)
+		}
 	}
 
 	return nil
@@ -521,6 +546,118 @@ func generateAction(actionConfig *action.Configuration, cfg ApplyHelmChartConfig
 			return nil
 		}
 	}
+}
+
+type helmResourceIdentity struct {
+	groupVersion schema.GroupVersion
+	kind         string
+	namespace    string
+	name         string
+}
+
+func verifyHelmUpgradeDeletions(kubeClient kube.Interface, previousManifest, upgradedManifest, namespace string) error {
+	previousResources, err := kubeClient.Build(strings.NewReader(previousManifest), false)
+	if err != nil {
+		return fmt.Errorf("Helm release upgrade completed, but unable to inspect the previous release manifest: %w", err)
+	}
+	upgradedResources, err := kubeClient.Build(strings.NewReader(upgradedManifest), false)
+	if err != nil {
+		return fmt.Errorf("Helm release upgrade completed, but unable to inspect the upgraded release manifest: %w", err)
+	}
+
+	upgradedIdentities := make(map[helmResourceIdentity]struct{}, len(upgradedResources))
+	for _, info := range upgradedResources {
+		identity, err := getHelmResourceIdentity(info, namespace)
+		if err != nil {
+			return fmt.Errorf("Helm release upgrade completed, but unable to identify an upgraded resource: %w", err)
+		}
+		upgradedIdentities[identity] = struct{}{}
+	}
+
+	var survivors []string
+	var lookupErrors []string
+	for _, info := range previousResources {
+		skip, err := shouldSkipHelmDeletionCheck(info)
+		if err != nil {
+			return fmt.Errorf("Helm release upgrade completed, but unable to inspect a previous resource: %w", err)
+		}
+		if skip {
+			continue
+		}
+
+		identity, err := getHelmResourceIdentity(info, namespace)
+		if err != nil {
+			return fmt.Errorf("Helm release upgrade completed, but unable to identify a previous resource: %w", err)
+		}
+		if _, stillInRelease := upgradedIdentities[identity]; stillInRelease {
+			continue
+		}
+
+		identifier := formatHelmResourceIdentity(identity)
+		if err := info.Get(); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			lookupErrors = append(lookupErrors, fmt.Sprintf("%s: %v", identifier, err))
+			continue
+		}
+
+		objectMeta, err := meta.Accessor(info.Object)
+		if err != nil {
+			lookupErrors = append(lookupErrors, fmt.Sprintf("%s: unable to inspect resource metadata: %v", identifier, err))
+			continue
+		}
+		if objectMeta.GetDeletionTimestamp() != nil {
+			continue
+		}
+		survivors = append(survivors, identifier)
+	}
+
+	if len(lookupErrors) > 0 {
+		sort.Strings(lookupErrors)
+		return fmt.Errorf("Helm release upgrade completed, but unable to verify deletion of previous resources: %s", strings.Join(lookupErrors, "; "))
+	}
+	if len(survivors) > 0 {
+		sort.Strings(survivors)
+		return fmt.Errorf("Helm release upgrade completed, but these removed resources remain and may not have been deleted: %s", strings.Join(survivors, ", "))
+	}
+	return nil
+}
+
+func shouldSkipHelmDeletionCheck(info *resource.Info) (bool, error) {
+	objectMeta, err := meta.Accessor(info.Object)
+	if err != nil {
+		return false, err
+	}
+	annotations := objectMeta.GetAnnotations()
+	return annotations[kube.ResourcePolicyAnno] == kube.KeepPolicy || annotations[release.HookAnnotation] != "", nil
+}
+
+func getHelmResourceIdentity(info *resource.Info, defaultNamespace string) (helmResourceIdentity, error) {
+	if info == nil || info.Mapping == nil {
+		return helmResourceIdentity{}, fmt.Errorf("resource has no REST mapping")
+	}
+	gvk := info.Mapping.GroupVersionKind
+	resourceNamespace := info.Namespace
+	if !info.Namespaced() {
+		resourceNamespace = ""
+	} else if resourceNamespace == "" {
+		resourceNamespace = defaultNamespace
+	}
+	return helmResourceIdentity{
+		groupVersion: gvk.GroupVersion(),
+		kind:         gvk.Kind,
+		namespace:    resourceNamespace,
+		name:         info.Name,
+	}, nil
+}
+
+func formatHelmResourceIdentity(identity helmResourceIdentity) string {
+	namespace := identity.namespace
+	if namespace == "" {
+		namespace = "<cluster>"
+	}
+	return fmt.Sprintf("%s/%s %s/%s", identity.groupVersion.String(), identity.kind, namespace, identity.name)
 }
 
 // createHelmPathFromHelmChartLocation takes in the HelmChartLocation and returns the
