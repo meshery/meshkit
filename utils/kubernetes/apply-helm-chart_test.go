@@ -146,8 +146,9 @@ func createTestChartArchiveWithConfigMap(t *testing.T, chartName, version string
 
 type upgradeTestKubeClient struct {
 	kubefake.PrintingKubeClient
-	restClient resource.RESTClient
-	keepPolicy bool
+	restClient       resource.RESTClient
+	storedKeepPolicy bool
+	resourceNames    []string
 }
 
 func (c *upgradeTestKubeClient) Build(reader io.Reader, _ bool) (kube.ResourceList, error) {
@@ -159,44 +160,70 @@ func (c *upgradeTestKubeClient) Build(reader io.Reader, _ bool) (kube.ResourceLi
 		return nil, nil
 	}
 
+	resourceNames := c.resourceNames
+	if len(resourceNames) == 0 {
+		resourceNames = []string{"test-cm"}
+	}
 	annotations := map[string]interface{}{}
-	if c.keepPolicy {
+	if c.storedKeepPolicy {
 		annotations[kube.ResourcePolicyAnno] = kube.KeepPolicy
 	}
-	metadata := map[string]interface{}{
-		"name":      "test-cm",
-		"namespace": "default",
-	}
-	if len(annotations) > 0 {
-		metadata["annotations"] = annotations
-	}
 
-	return kube.ResourceList{{
-		Name:      "test-cm",
-		Namespace: "default",
-		Client:    c.restClient,
-		Mapping: &meta.RESTMapping{
-			GroupVersionKind: schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"},
-			Resource:         schema.GroupVersionResource{Version: "v1", Resource: "configmaps"},
-			Scope:            meta.RESTScopeNamespace,
-		},
-		Object: &unstructured.Unstructured{Object: map[string]interface{}{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata":   metadata,
-		}},
-	}}, nil
+	resources := make(kube.ResourceList, 0, len(resourceNames))
+	for _, name := range resourceNames {
+		metadata := map[string]interface{}{
+			"name":      name,
+			"namespace": "default",
+		}
+		if len(annotations) > 0 {
+			metadata["annotations"] = annotations
+		}
+		resources = append(resources, &resource.Info{
+			Name:      name,
+			Namespace: "default",
+			Client:    c.restClient,
+			Mapping: &meta.RESTMapping{
+				GroupVersionKind: schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"},
+				Resource:         schema.GroupVersionResource{Version: "v1", Resource: "configmaps"},
+				Scope:            meta.RESTScopeNamespace,
+			},
+			Object: &unstructured.Unstructured{Object: map[string]interface{}{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata":   metadata,
+			}},
+		})
+	}
+	return resources, nil
 }
 
 func (c *upgradeTestKubeClient) Update(original, target kube.ResourceList, _ bool) (*kube.Result, error) {
-	for _, info := range original.Difference(target) {
-		objectMeta, err := meta.Accessor(info.Object)
-		if err == nil && objectMeta.GetAnnotations()[kube.ResourcePolicyAnno] == kube.KeepPolicy {
+	_, _ = c.Delete(original.Difference(target))
+	return &kube.Result{}, nil
+}
+
+func (c *upgradeTestKubeClient) Delete(resources kube.ResourceList) (*kube.Result, []error) {
+	result := &kube.Result{}
+	var errs []error
+	for _, info := range resources {
+		if err := info.Get(); err == nil {
+			objectMeta, err := meta.Accessor(info.Object)
+			if err == nil && objectMeta.GetAnnotations()[kube.ResourcePolicyAnno] == kube.KeepPolicy {
+				continue
+			}
+		}
+
+		_, err := resource.NewHelper(info.Client, info.Mapping).DeleteWithOptions(info.Namespace, info.Name, &metav1.DeleteOptions{})
+		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		_, _ = resource.NewHelper(info.Client, info.Mapping).DeleteWithOptions(info.Namespace, info.Name, &metav1.DeleteOptions{})
+		result.Deleted = append(result.Deleted, info)
 	}
-	return &kube.Result{}, nil
+	if len(errs) > 0 {
+		return result, errs
+	}
+	return result, nil
 }
 
 func (c *upgradeTestKubeClient) Get(resources kube.ResourceList, _ bool) (map[string][]runtime.Object, error) {
@@ -209,6 +236,10 @@ type upgradeTestAPI struct {
 	deleteForbidden   bool
 	getForbidden      bool
 	keepPolicy        bool
+	storedKeepPolicy  bool
+	getForbiddenName  string
+	survivorName      string
+	resourceNames     []string
 	deletionTimestamp string
 	deleteRequests    int
 }
@@ -249,7 +280,59 @@ func TestApplyHelmChart_InMemoryUpgradeKeepPolicy(t *testing.T) {
 		t.Fatalf("ApplyHelmChart() upgrade removing a keep-policy resource returned error: %v", err)
 	}
 	if present, deletes := api.snapshot(); !present || deletes != 0 {
-		t.Fatalf("fake API state after keep-policy upgrade = present %t, DELETE requests %d; want true and 0", present, deletes)
+		t.Fatalf("fake API state after live keep-policy upgrade = present %t, DELETE requests %d; want true and 0", present, deletes)
+	}
+}
+
+func TestApplyHelmChart_InMemoryUpgradeStoredKeepPolicyDoesNotOverrideLiveObject(t *testing.T) {
+	api := &upgradeTestAPI{resourcePresent: true, storedKeepPolicy: true, deleteForbidden: true}
+	err := applyInMemoryUpgradeRemovingConfigMap(t, api)
+	if err == nil || !strings.Contains(err.Error(), "these removed resources remain") {
+		t.Fatalf("ApplyHelmChart() error = %v, want survivor error when stored keep annotation is absent from live object", err)
+	}
+	if present, deletes := api.snapshot(); !present || deletes != 1 {
+		t.Fatalf("fake API state after stored keep-policy upgrade = present %t, DELETE requests %d; want true and 1", present, deletes)
+	}
+}
+
+func TestApplyHelmChart_InMemoryUpgradeCustomReleaseName(t *testing.T) {
+	api := &upgradeTestAPI{resourcePresent: true, deleteForbidden: true}
+	err := applyInMemoryUpgradeWithOptions(t, api, "custom-release", false, true)
+	if err == nil || !strings.Contains(err.Error(), "test-cm") {
+		t.Fatalf("ApplyHelmChart() error = %v, want deletion verification error for custom release", err)
+	}
+}
+
+func TestApplyHelmChart_InMemoryUpgradeDryRunSkipsPreviousReleaseRead(t *testing.T) {
+	err := applyInMemoryUpgradeWithOptions(t, &upgradeTestAPI{}, "testchart", true, false)
+	if err == nil || !strings.Contains(err.Error(), "has no deployed releases") {
+		t.Fatalf("ApplyHelmChart() error = %v, want Helm upgrade error after skipping pre-upgrade release read", err)
+	}
+	if strings.Contains(err.Error(), "release: not found") {
+		t.Fatalf("ApplyHelmChart() error = %v, indicates the pre-upgrade release read was not skipped", err)
+	}
+}
+
+func TestApplyHelmChart_InMemoryUpgradeCombinesLookupErrorsAndSurvivors(t *testing.T) {
+	api := &upgradeTestAPI{
+		resourcePresent:  true,
+		getForbiddenName: "lookup-cm",
+		survivorName:     "survivor-cm",
+		resourceNames:    []string{"lookup-cm", "survivor-cm"},
+	}
+	err := applyInMemoryUpgradeRemovingConfigMap(t, api)
+	if err == nil {
+		t.Fatal("ApplyHelmChart() error = nil, want combined lookup and survivor error")
+	}
+	for _, expected := range []string{
+		"unable to verify deletion of previous resources:",
+		"lookup-cm",
+		"these removed resources remain and may not have been deleted:",
+		"survivor-cm",
+	} {
+		if !strings.Contains(err.Error(), expected) {
+			t.Errorf("ApplyHelmChart() error = %v, want it to contain %q", err, expected)
+		}
 	}
 }
 
@@ -276,20 +359,34 @@ func TestApplyHelmChart_InMemoryUpgradeLookupForbidden(t *testing.T) {
 }
 
 func applyInMemoryUpgradeRemovingConfigMap(t *testing.T, testAPI *upgradeTestAPI) error {
+	return applyInMemoryUpgradeWithOptions(t, testAPI, "testchart", false, true)
+}
+
+func applyInMemoryUpgradeWithOptions(t *testing.T, testAPI *upgradeTestAPI, releaseName string, dryRun, seedRelease bool) error {
 	t.Helper()
 
 	memDriver := driver.NewMemory()
 	memDriver.SetNamespace("default")
 	memStorage := storage.Init(memDriver)
-	manifest := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: test-cm\n  namespace: default\n"
-	if testAPI.keepPolicy {
-		manifest += "  annotations:\n    helm.sh/resource-policy: keep\n"
+	resourceNames := testAPI.resourceNames
+	if len(resourceNames) == 0 {
+		resourceNames = []string{"test-cm"}
+	}
+	var manifest strings.Builder
+	for _, name := range resourceNames {
+		manifest.WriteString("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ")
+		manifest.WriteString(name)
+		manifest.WriteString("\n  namespace: default\n")
+		if testAPI.storedKeepPolicy {
+			manifest.WriteString("  annotations:\n    helm.sh/resource-policy: keep\n")
+		}
+		manifest.WriteString("---\n")
 	}
 	existingRel := &release.Release{
-		Name:      "testchart",
+		Name:      releaseName,
 		Namespace: "default",
 		Version:   1,
-		Manifest:  manifest,
+		Manifest:  manifest.String(),
 		Info: &release.Info{
 			Status: release.StatusDeployed,
 		},
@@ -301,8 +398,10 @@ func applyInMemoryUpgradeRemovingConfigMap(t *testing.T, testAPI *upgradeTestAPI
 			},
 		},
 	}
-	if err := memStorage.Create(existingRel); err != nil {
-		t.Fatalf("failed to seed existing release: %v", err)
+	if seedRelease {
+		if err := memStorage.Create(existingRel); err != nil {
+			t.Fatalf("failed to seed existing release: %v", err)
+		}
 	}
 
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -317,24 +416,31 @@ func applyInMemoryUpgradeRemovingConfigMap(t *testing.T, testAPI *upgradeTestAPI
 				_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","message":"configmaps \"test-cm\" is forbidden: cannot delete","code":403}`)
 				return
 			}
-			testAPI.resourcePresent = false
+			resourceName := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+			if resourceName != testAPI.survivorName {
+				testAPI.resourcePresent = false
+			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Success","code":200}`)
 		case http.MethodGet:
-			if testAPI.getForbidden {
+			resourceName := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+			if testAPI.getForbidden || resourceName == testAPI.getForbiddenName {
 				w.WriteHeader(http.StatusForbidden)
-				_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","message":"configmaps \"test-cm\" is forbidden: cannot get","code":403}`)
+				_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","message":"configmaps \"`+resourceName+`\" is forbidden: cannot get","code":403}`)
 				return
 			}
-			if !testAPI.resourcePresent {
+			if !testAPI.resourcePresent && resourceName != testAPI.survivorName {
 				w.WriteHeader(http.StatusNotFound)
-				_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","message":"configmaps \"test-cm\" not found","code":404}`)
+				_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","message":"configmaps \"`+resourceName+`\" not found","code":404}`)
 				return
 			}
 			w.WriteHeader(http.StatusOK)
-			object := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"test-cm","namespace":"default"`
-			if testAPI.deletionTimestamp != "" {
+			object := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"` + resourceName + `","namespace":"default"`
+			if testAPI.deletionTimestamp != "" && resourceName == "test-cm" {
 				object += `,"deletionTimestamp":"` + testAPI.deletionTimestamp + `"`
+			}
+			if testAPI.keepPolicy {
+				object += `,"annotations":{"helm.sh/resource-policy":"keep"}`
 			}
 			_, _ = io.WriteString(w, object+`}}`)
 		default:
@@ -357,7 +463,8 @@ func applyInMemoryUpgradeRemovingConfigMap(t *testing.T, testAPI *upgradeTestAPI
 	kubeClient := &upgradeTestKubeClient{
 		PrintingKubeClient: kubefake.PrintingKubeClient{Out: io.Discard},
 		restClient:         apiClient,
-		keepPolicy:         testAPI.keepPolicy,
+		storedKeepPolicy:   testAPI.storedKeepPolicy,
+		resourceNames:      resourceNames,
 	}
 	actionConfig := &action.Configuration{
 		Releases:     memStorage,
@@ -384,8 +491,122 @@ func applyInMemoryUpgradeRemovingConfigMap(t *testing.T, testAPI *upgradeTestAPI
 		URL:              ts.URL + "/testchart-0.2.0.tgz",
 		DownloadLocation: t.TempDir(),
 		Action:           UPGRADE,
+		ReleaseName:      releaseName,
 		Namespace:        "default",
+		DryRun:           dryRun,
 	})
+}
+
+func TestGetPreviousReleaseForUpgradeUsesDeployedBaseline(t *testing.T) {
+	for _, latestStatus := range []release.Status{release.StatusFailed, release.StatusSuperseded} {
+		t.Run(string(latestStatus), func(t *testing.T) {
+			memStorage := storage.Init(driver.NewMemory())
+			deployed := &release.Release{
+				Name: "testchart", Namespace: "default", Version: 1,
+				Manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: adapter\n",
+				Info:     &release.Info{Status: release.StatusDeployed},
+			}
+			latest := &release.Release{
+				Name: "testchart", Namespace: "default", Version: 2,
+				Manifest: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: replacement\n",
+				Info:     &release.Info{Status: latestStatus},
+			}
+			if err := memStorage.Create(deployed); err != nil {
+				t.Fatal(err)
+			}
+			if err := memStorage.Create(latest); err != nil {
+				t.Fatal(err)
+			}
+
+			actionConfig := &action.Configuration{
+				Releases:   memStorage,
+				KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard},
+			}
+			previous, err := getPreviousReleaseForUpgrade(actionConfig, "testchart")
+			if err != nil {
+				t.Fatalf("getPreviousReleaseForUpgrade() error = %v", err)
+			}
+			if previous == nil || previous.Version != 1 {
+				t.Fatalf("previous release = %#v, want deployed revision 1", previous)
+			}
+			if !strings.Contains(previous.Manifest, "kind: Deployment") {
+				t.Fatalf("previous manifest = %q, want deployed Deployment manifest", previous.Manifest)
+			}
+		})
+	}
+}
+
+func TestGetPreviousReleaseForUpgradeFallsBackToLatestFailedRelease(t *testing.T) {
+	memStorage := storage.Init(driver.NewMemory())
+	failed := &release.Release{
+		Name: "testchart", Namespace: "default", Version: 1,
+		Manifest: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: only-release\n",
+		Info:     &release.Info{Status: release.StatusFailed},
+	}
+	if err := memStorage.Create(failed); err != nil {
+		t.Fatal(err)
+	}
+
+	previous, err := getPreviousReleaseForUpgrade(&action.Configuration{
+		Releases:   memStorage,
+		KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard},
+	}, "testchart")
+	if err != nil {
+		t.Fatalf("getPreviousReleaseForUpgrade() error = %v", err)
+	}
+	if previous == nil || previous.Version != 1 {
+		t.Fatalf("previous release = %#v, want latest failed revision 1", previous)
+	}
+}
+
+func TestHelmResourceIdentityIgnoresAPIVersion(t *testing.T) {
+	previous := &resource.Info{
+		Name:      "sample",
+		Namespace: "default",
+		Mapping: &meta.RESTMapping{
+			GroupVersionKind: schema.GroupVersionKind{Group: "example.com", Version: "v1beta1", Kind: "Widget"},
+			Scope:            meta.RESTScopeNamespace,
+		},
+	}
+	upgraded := &resource.Info{
+		Name:      "sample",
+		Namespace: "default",
+		Mapping: &meta.RESTMapping{
+			GroupVersionKind: schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "Widget"},
+			Scope:            meta.RESTScopeNamespace,
+		},
+	}
+	previousIdentity, err := getHelmResourceIdentity(previous, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgradedIdentity, err := getHelmResourceIdentity(upgraded, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if previousIdentity != upgradedIdentity {
+		t.Fatalf("identities differ across API versions: previous=%#v upgraded=%#v", previousIdentity, upgradedIdentity)
+	}
+}
+
+func TestHelmResourceIdentityIncludesGroup(t *testing.T) {
+	previous, err := getHelmResourceIdentity(&resource.Info{
+		Name: "sample", Namespace: "default",
+		Mapping: &meta.RESTMapping{GroupVersionKind: schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Widget"}, Scope: meta.RESTScopeNamespace},
+	}, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := getHelmResourceIdentity(&resource.Info{
+		Name: "sample", Namespace: "default",
+		Mapping: &meta.RESTMapping{GroupVersionKind: schema.GroupVersionKind{Group: "other.io", Version: "v1", Kind: "Widget"}, Scope: meta.RESTScopeNamespace},
+	}, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if previous == other {
+		t.Fatalf("identities unexpectedly match for different groups: %#v", previous)
+	}
 }
 
 func TestSetKubeClientNamespace(t *testing.T) {

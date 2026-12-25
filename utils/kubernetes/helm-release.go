@@ -169,7 +169,7 @@ func (c *Client) InstallHelmChartOnce(cfg ApplyHelmChartConfig, provided func() 
 		return HelmProvidedElsewhere, nil
 	}
 
-	if err := generateAction(actionConfig, cfg)(helmChart); err != nil {
+	if _, err := generateAction(actionConfig, cfg)(helmChart); err != nil {
 		return HelmInstalled, ErrApplyHelmChart(err)
 	}
 	return HelmInstalled, nil
