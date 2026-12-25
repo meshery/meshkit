@@ -27,7 +27,9 @@ expensive on large repositories. `Git.UseGithubAPI()` opts into a hybrid crawl i
 2. **List** that commit's tree once, recursively (`GET /repos/{owner}/{repo}/git/trees/{sha}?recursive=1`).
 3. **Filter and rank** the returned entries from their metadata alone - path, type, mode and
    size. Symlinks are dropped here: the Trees API reports one as a blob whose content is the
-   link target path, not the target's contents.
+   link target path, not the target's contents. Entries exceeding `MaxDepth` or not matching
+   `AllowedExtensions` are dropped here as well, keeping the candidate set identical to the
+   clone route.
 4. **Fetch** blobs (`GET /repos/{owner}/{repo}/git/blobs/{sha}`) only for entries that survived,
    and hand each to the registered file interceptor. Up to 8 blobs download at a time, while the
    interceptor is still called once at a time and in ranked order.
@@ -52,6 +54,13 @@ subset of the fields, path and SHA say, loses it: then it arrives as `0`, the pr
 passes, and a modestly oversized blob still fits inside the read ceiling - whose envelope
 allowance is a fixed number of bytes, so it is generous at small limits. The decoded check is
 what holds the limit for that caller.
+
+`MaxDepth` and `AllowedExtensions` narrow the candidate set on both routes. `MaxDepth(n)` bounds
+how many directory levels below `Root` a recursive walk enters; `0` means no limit, which is the
+default. `AllowedExtensions` keeps only files whose lowercased name ends with one of the listed
+suffixes - a value without a leading dot gets one, and matching the whole name rather than
+`filepath.Ext` is what lets a compound entry such as `.tar.gz` work. An empty list is no filter
+and is the default.
 
 The crawl is **opt-in**: without `UseGithubAPI()` no request is made to the GitHub API, the walk
 clones as it always has, and the ranking, the selective fetch and the repository-relative
@@ -87,20 +96,22 @@ Two changes do reach callers that never opt in, and both are deliberate:
   root and the clone answers it instead - following the link while it stays inside the copy,
   exactly as for a caller that never opted in.
 
-**Only the truncated-tree clone is filtered**, because it is the only one standing in for a Trees
-walk of the same repository. There the clone route runs the same classifier the ranking uses, so
-`.md`, `.txt`, `.sh` and extensionless files never reach the interceptor, it skips a file over
-`MaxFileSize` instead of failing the walk, and it skips symlinks outright as the API route does,
-which never offers one - every symlink except one the caller named as `Root`, which is answered
-rather than skipped away, under **`Root`** below. What the caller gets is the same filtered, size-bounded **set** - not the
-same order: the clone delivers in `filepath.WalkDir`/`os.ReadDir` lexical order, never in score
-order, so an interceptor must not assume `Chart.yaml` arrives before `values.yaml`.
+**Only the truncated-tree clone is filtered this way**, because it is the only one standing in for
+a Trees walk of the same repository. There the clone route runs the same classifier the ranking
+uses, so `.md`, `.txt`, `.sh` and extensionless files never reach the interceptor, it skips a file
+over `MaxFileSize` instead of failing the walk, and it skips symlinks outright as the API route
+does, which never offers one - a symlink named as `Root` is refused instead, as described under
+**`Root`** below. What the caller gets is the same
+filtered, size-bounded **set** - not the same order: the clone delivers in
+`filepath.WalkDir`/`os.ReadDir` lexical order, never in score order, so an interceptor must not
+assume `Chart.yaml` arrives before `values.yaml`.
 
-**The other three clones are not filtered.** A non-github.com host, a registered directory
-interceptor and a symlinked `Root` take the clone route on their own terms, not as a substitute
-for a Trees walk, so they behave exactly as they always have even when the caller enabled
-`UseGithubAPI()`: every file under `Root`, in the order it always arrived, with the usual oversize
-error rather than a silent skip.
+**The other three clones are not filtered by the classifier or the size cap.** A non-github.com
+host, a registered directory interceptor and a symlinked `Root` take the clone route on their own
+terms, not as a substitute for a Trees walk, so with neither `MaxDepth` nor `AllowedExtensions`
+set they behave exactly as they always have even when the caller enabled `UseGithubAPI()`: every
+file under `Root`, in the order it always arrived, with the usual oversize error logged and that
+one file skipped rather than filtered out silently.
 Opting in does change the file paths the interceptor is handed on any clone - see **Paths** below.
 
 Symlinks are followed on an unfiltered clone, with one
@@ -108,6 +119,12 @@ limit - a link is read only while its target resolves inside the repository copy
 link whose target lands outside that copy, or that cannot be resolved at all, is passed over
 silently; the walk continues and nothing else changes. Targets are resolved with `lstat`/`readlink`
 alone, so a file that will not be read is never opened.
+
+A symlink that points at a directory is not followed. In a recursive walk the link is reported,
+skipped, and the walk continues, so a committed directory link below the root cannot fail the
+import; a link that points at a regular file is still read on the terms above. The `Root` itself
+is exempt from the directory-symlink skip. On a truncated-tree stand-in clone a symlinked root is
+refused, because the Trees route cannot answer it.
 
 **A `Root` that names nothing of the repository fails on either route**, rather than importing no
 files and calling that a success:
@@ -180,11 +197,12 @@ any other host is refused rather than answered from github.com, which is where t
 points regardless of `BaseURL`. Refusing it is what keeps the access token from travelling to a
 host the caller never configured.
 
-**The listing is always recursive.** `Root` narrows *which* subtree is listed, never how deep, so
-`Root("charts")` returns `charts/redis/Chart.yaml` as well as `charts/values.yaml`. An unscoped
-`Root` therefore lists the whole repository, because a picker is asking what the repository holds;
-unscoped means all of: never calling `Root`, `Root("")` and `Root("/")` - a picker that sends no
-subdirectory reaches the walker as any of the three.
+**The listing is recursive by default.** `Root` narrows *which* subtree is listed, never how
+deep - `MaxDepth` is the only depth control, and it applies here too - so `Root("charts")` returns
+`charts/redis/Chart.yaml` as well as `charts/values.yaml`. An unscoped `Root` therefore lists the
+whole repository, because a picker is asking what the repository holds; unscoped means all of:
+never calling `Root`, `Root("")` and `Root("/")` - a picker that sends no subdirectory reaches the
+walker as any of the three.
 
 This is deliberately *not* what `Root` means to `Walk`/`WalkContext`, which keep their historical
 scope for back-compatibility: there an unscoped `Root` is the top level only, a named `Root` is
@@ -282,3 +300,34 @@ in hand.
   the temporary clone directory is created `0700` before go-git checks anything out, so a private
   repository's working copy is never readable by other local users; that holds for every clone,
   token or not.
+
+## Model generators built on the walker
+
+`generators/github` drives this walker to turn a `git://github.com/<owner>/<repo>/<branch>/<root>`
+SourceURL into an imported model. Its traversal is part of the generator contract:
+
+- **`generators.NewGenerator` walks recursively.** Every `github` source it builds requests a
+  recursive walk, so the SourceURL imports everything below `<root>` rather than only the files
+  directly in it. Before this contract, `<root>` was walked one level deep.
+- **`generators.NewGeneratorWithOptions` exposes the walker's controls** through
+  `GeneratorOptions`:
+  - `Recursive` - walk the whole subtree below the source root. `NewGenerator` sets it to `true`;
+    with it off the root is still walked one level deep.
+  - `MaxDepth` - how many directory levels below the root a recursive walk enters; `0`, the
+    default, means no limit.
+  - `Extensions` - the suffixes a file must end with to be read, matched as `AllowedExtensions`
+    matches them above. Left `nil`, the generator walks the manifest extensions `.yaml`, `.yml`
+    and `.json` plus the archives its file interceptor unpacks, `.tgz`, `.tar.gz` and `.zip`, so a
+    `README.md`, a `.txt` note or a shell script never reaches `helm.ConvertToK8sManifest`. A
+    caller-supplied list - including an explicitly empty one, which keeps every file - takes
+    precedence over that default.
+
+A file the file interceptor rejects while walking below the root, such as a `.yaml` that is not a
+mapping, is logged and skipped rather than ending the import: the walk carries on with the files
+after it. The same rule holds one level up: a directory the directory interceptor cannot convert -
+a broken Helm chart sitting next to a valid one, say - is logged and its subtree skipped, so the
+valid charts and manifests are still imported. The same holds for a file that cannot be read -
+unreadable, oversized, or rejected by the interceptor: it is logged and skipped, so one bad entry
+never fails an import that has valid manifests beside it. The configured root is the exception: a
+root naming one exact file still fails if that file cannot be converted or read, since it is the
+only thing the caller asked for.

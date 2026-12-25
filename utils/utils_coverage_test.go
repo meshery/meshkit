@@ -452,6 +452,21 @@ func TestReadFileSourceAndRemoteHelpers(t *testing.T) {
 		t.Fatalf("expected error code %q, got %q", ErrRemoteFileNotFoundCode, got)
 	}
 
+	for _, status := range []int{http.StatusForbidden, http.StatusInternalServerError} {
+		errorPageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte("<html>error page</html>"))
+		}))
+		content, err := ReadRemoteFile(errorPageServer.URL)
+		errorPageServer.Close()
+		if err == nil {
+			t.Fatalf("expected ReadRemoteFile to fail for status %d, got content %q", status, content)
+		}
+		if got := meshkiterrors.GetCode(err); got != ErrReadingRemoteFileCode {
+			t.Fatalf("status %d: expected error code %q, got %q", status, ErrReadingRemoteFileCode, got)
+		}
+	}
+
 	withDefaultTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return httpResponse(http.StatusOK, &failingReadCloser{readErr: stderrors.New("copy failed")}), nil
 	}))
@@ -592,6 +607,52 @@ func TestGetLatestReleaseTagsSortedCoverage(t *testing.T) {
 		}
 		if got := meshkiterrors.GetCode(err); got != ErrGettingLatestReleaseTagCode {
 			t.Fatalf("expected error code %q, got %q", ErrGettingLatestReleaseTagCode, got)
+		}
+	})
+}
+
+func TestGetReleaseTagsSortedContext(t *testing.T) {
+	t.Run("returns sorted tags from a local releases page", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`<a href="/o/r/releases/tag/v1.1.0">x</a><a href="/o/r/releases/tag/v1.0.0">y</a>`))
+		}))
+		defer server.Close()
+
+		tags, err := getReleaseTagsSorted(context.Background(), server.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if expected := []string{"v1.0.0", "v1.1.0"}; !reflect.DeepEqual(tags, expected) {
+			t.Fatalf("expected %v, got %v", expected, tags)
+		}
+	})
+
+	t.Run("stops at the context deadline", func(t *testing.T) {
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+		defer server.Close()
+		defer close(release)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := getReleaseTagsSorted(ctx, server.URL)
+		if err == nil {
+			t.Fatal("expected an error when the deadline passes")
+		}
+		if got := meshkiterrors.GetCode(err); got != ErrGettingLatestReleaseTagCode {
+			t.Fatalf("expected error code %q, got %q", ErrGettingLatestReleaseTagCode, got)
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("lookup ignored the context deadline")
+		}
+	})
+
+	t.Run("stops when the context is already canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := getReleaseTagsSorted(ctx, "http://127.0.0.1:1"); err == nil {
+			t.Fatal("expected an error for a canceled context")
 		}
 	})
 }
@@ -1574,5 +1635,68 @@ func TestArchiveDetectionAndYAMLToJSONCoverage(t *testing.T) {
 	}
 	if _, err := YAMLToJSON([]byte("name: meshery\n")); err == nil {
 		t.Fatal("expected YAMLToJSON to fail when JSON marshaling fails")
+	}
+}
+
+// closeRecordingBody is a response body that remembers whether it was closed.
+type closeRecordingBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *closeRecordingBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestReadRemoteFileClosesBodyOnErrorStatus(t *testing.T) {
+	cases := []struct {
+		status   int
+		wantCode string
+	}{
+		{http.StatusNotFound, ErrRemoteFileNotFoundCode},
+		{http.StatusForbidden, ErrReadingRemoteFileCode},
+		{http.StatusInternalServerError, ErrReadingRemoteFileCode},
+	}
+	for _, tc := range cases {
+		body := &closeRecordingBody{Reader: strings.NewReader("<html>error page</html>")}
+		withDefaultTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return httpResponse(tc.status, body), nil
+		}))
+
+		_, err := ReadRemoteFile("http://example.invalid/file.yaml")
+		if got := meshkiterrors.GetCode(err); got != tc.wantCode {
+			t.Fatalf("status %d: expected error code %q, got %q (err: %v)", tc.status, tc.wantCode, got, err)
+		}
+		if !body.closed {
+			t.Fatalf("status %d: expected the response body to be closed", tc.status)
+		}
+	}
+}
+
+func TestHostPortIPv6(t *testing.T) {
+	hp := &HostPort{Address: "fd00::10", Port: 4222}
+	if got := hp.String(); got != "[fd00::10]:4222" {
+		t.Fatalf("expected HostPort.String() to return %q, got %q", "[fd00::10]:4222", got)
+	}
+	if !TcpCheck(hp, &MockOptions{DesiredEndpoint: "[fd00::10]:4222"}) {
+		t.Fatal("expected TcpCheck to honor the mock endpoint for an IPv6 address")
+	}
+
+	listener, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback not available: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+	go func() {
+		conn, _ := listener.Accept()
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}()
+
+	port := listener.Addr().(*net.TCPAddr).Port
+	if !TcpCheck(&HostPort{Address: "::1", Port: int32(port)}, nil) {
+		t.Fatal("expected TcpCheck to reach a live listener on the IPv6 loopback")
 	}
 }

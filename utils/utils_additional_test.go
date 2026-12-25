@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	yamlnew "go.yaml.in/yaml/v3"
+	"gopkg.in/yaml.v3"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -386,18 +388,18 @@ func TestIsClosed(t *testing.T) {
 }
 
 func TestIsClosed_OpenWithBufferedValue(t *testing.T) {
-	// IsClosed uses a select-receive: if the channel has a buffered value it
-	// will be consumed and the function returns true, even though the channel
-	// is actually still open. This test documents and pins that known limitation
-	// so any future change to the behavior is caught explicitly.
+	// IsClosed uses a select-receive, so for an OPEN channel that happens to
+	// have a buffered value it consumes that value. It must still report the
+	// channel as open (not closed): a successful receive (ok == true) means the
+	// channel is not closed.
 	ch := make(chan int, 1)
 	ch <- 42
 
 	result := IsClosed(ch)
 
-	// The buffered receive is treated as "closed" by the current implementation.
-	if !result {
-		t.Error("expected IsClosed to return true for open channel with buffered value (known behavior)")
+	// An open channel must never be reported as closed, even with a buffered value.
+	if result {
+		t.Error("expected IsClosed to return false for an open channel with a buffered value")
 	}
 	// The value must have been consumed; the channel should now be empty.
 	select {
@@ -407,6 +409,21 @@ func TestIsClosed_OpenWithBufferedValue(t *testing.T) {
 		}
 	default:
 		// channel is empty — correct
+	}
+}
+
+func TestIsClosed_ClosedWithBufferedValue(t *testing.T) {
+	ch := make(chan int, 1)
+	ch <- 42
+	close(ch)
+
+	// First probe consumes the remaining buffered value and reports false.
+	if IsClosed(ch) {
+		t.Error("expected IsClosed to return false while closed channel still holds a buffered value")
+	}
+	// After the buffered value is drained, the next probe observes closure and reports true.
+	if !IsClosed(ch) {
+		t.Error("expected IsClosed to return true once closed channel is drained")
 	}
 }
 
@@ -493,6 +510,59 @@ func TestWriteYamlToFile(t *testing.T) {
 	}
 	if len(content) == 0 {
 		t.Error("expected non-empty file")
+	}
+}
+
+// A text that starts with a line break keeps it in the file
+// (meshery/meshkit issue 1320).
+func TestWriteYamlToFile_KeepsLeadingNewline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "configmap.yaml")
+	script := "\n#!/bin/sh\necho ready\n"
+	data := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"data":       map[string]string{"start.sh": script, "empty-first-line": "\n"},
+	}
+	if err := WriteYamlToFile(path, data); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	var check struct {
+		Data map[string]string `yaml:"data"`
+	}
+	if err := yamlnew.Unmarshal(content, &check); err != nil {
+		t.Fatalf("file is not valid YAML: %v\n%s", err, content)
+	}
+	if got := check.Data["start.sh"]; got != script {
+		t.Errorf("start.sh = %q, want %q; file:\n%s", got, script, content)
+	}
+	if got := check.Data["empty-first-line"]; got != "\n" {
+		t.Errorf("empty-first-line = %q, want %q; file:\n%s", got, "\n", content)
+	}
+}
+
+// legacyYAMLText writes itself as a node of gopkg.in/yaml.v3, as types in the
+// projects that import MeshKit can.
+type legacyYAMLText struct{ text string }
+
+func (l legacyYAMLText) MarshalYAML() (interface{}, error) {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: l.text}, nil
+}
+
+func TestWriteYamlToFile_LegacyYAMLType(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.yaml")
+	if err := WriteYamlToFile(path, map[string]legacyYAMLText{"name": {text: "meshery"}}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if got, want := string(content), "name: meshery\n"; got != want {
+		t.Errorf("file = %q, want %q", got, want)
 	}
 }
 
@@ -850,5 +920,21 @@ func TestTarWriter_CompressMultiple(t *testing.T) {
 	tw.Close()
 	if tw.Buffer.Len() == 0 {
 		t.Error("expected non-empty buffer")
+	}
+}
+
+func TestRandomAlphabetCharset(t *testing.T) {
+	if len(randomAlphabetCharset) != 26 {
+		t.Fatalf("expected 26 characters, got %d", len(randomAlphabetCharset))
+	}
+	seen := make(map[rune]bool)
+	for _, r := range randomAlphabetCharset {
+		if r < 'a' || r > 'z' {
+			t.Errorf("unexpected character %q", r)
+		}
+		if seen[r] {
+			t.Errorf("duplicate character %q", r)
+		}
+		seen[r] = true
 	}
 }
