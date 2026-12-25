@@ -13,11 +13,11 @@ var (
 
 	// ErrUndeployControllerCode is the error raised when Helm could not uninstall the Meshery
 	// Operator release, for a reason MeshKit's Helm client did not classify further.
-	ErrUndeployControllerCode = "meshkit-11375"
+	ErrUndeployControllerCode = "meshkit-11385"
 
 	// ErrOperatorHelmReleaseStateCode is the error raised when the Meshery Operator Helm release
 	// is pending or uninstalling, so that it cannot be installed or upgraded now.
-	ErrOperatorHelmReleaseStateCode = "meshkit-11376"
+	ErrOperatorHelmReleaseStateCode = "meshkit-11386"
 
 	// ErrOperatorClusterAccessCode is the error raised when Meshery Server could not reach the
 	// cluster, or read or write the Meshery Operator Helm release record in it.
