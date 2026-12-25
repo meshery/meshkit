@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -380,4 +382,169 @@ func TestProgressTrackerSummary(t *testing.T) {
 	assert.Contains(t, summary, "25 failed")
 	assert.Contains(t, summary, "15 skipped")
 	assert.Contains(t, summary, "100 total")
+}
+
+func TestConcurrentCompletionLogsAreSingleLine(t *testing.T) {
+	// During concurrent model generation, completion logs must be emitted as a
+	// single self-contained line. Previously the model name and component count
+	// were logged in separate calls, letting goroutines interleave them on
+	// stdout and mismatch the model name with the count.
+
+	var buf bytes.Buffer
+	testLog := SetupLogger("registry-test", false, &buf)
+
+	type completionCase struct {
+		modelName   string
+		displayName string
+		components  int
+		noChange    bool
+		want        string
+	}
+	tests := []completionCase{
+		{
+			modelName:   "istio",
+			displayName: "Istio",
+			components:  3,
+			want:        "Current model: istio - extracted 3 components for Istio (istio)",
+		},
+		{
+			modelName:   "prometheus",
+			displayName: "Prometheus",
+			components:  0,
+			want:        "Current model: prometheus - extracted 0 components for Prometheus (prometheus)",
+		},
+		{
+			modelName:   "grafana",
+			displayName: "Grafana",
+			noChange:    true,
+			want:        "Current model: grafana - no change in components for Grafana (grafana)",
+		},
+		{
+			modelName:   "nginx",
+			displayName: "NGINX",
+			components:  8,
+			want:        "Current model: nginx - extracted 8 components for NGINX (nginx)",
+		},
+		{
+			modelName:   "redis",
+			displayName: "Redis",
+			components:  4,
+			want:        "Current model: redis - extracted 4 components for Redis (redis)",
+		},
+		{
+			modelName:   "postgres",
+			displayName: "PostgreSQL",
+			noChange:    true,
+			want:        "Current model: postgres - no change in components for PostgreSQL (postgres)",
+		},
+		{
+			modelName:   "mongodb",
+			displayName: "MongoDB",
+			components:  6,
+			want:        "Current model: mongodb - extracted 6 components for MongoDB (mongodb)",
+		},
+		{
+			modelName:   "kubernetes",
+			displayName: "Kubernetes",
+			components:  10,
+			want:        "Current model: kubernetes - extracted 10 components for Kubernetes (kubernetes)",
+		},
+		{
+			modelName:   "flagger",
+			displayName: "Flagger",
+			components:  7,
+			want:        "Current model: flagger - extracted 7 components for Flagger (flagger)",
+		},
+		{
+			modelName:   "argo-cd",
+			displayName: "Argo CD",
+			components:  9,
+			want:        "Current model: argo-cd - extracted 9 components for Argo CD (argo-cd)",
+		},
+		{
+			modelName:   "keycloak",
+			displayName: "Keycloak",
+			components:  12,
+			want:        "Current model: keycloak - extracted 12 components for Keycloak (keycloak)",
+		},
+		{
+			modelName:   "vault",
+			displayName: "Vault",
+			components:  11,
+			want:        "Current model: vault - extracted 11 components for Vault (vault)",
+		},
+	}
+
+	var wg sync.WaitGroup
+	for _, tt := range tests {
+		wg.Add(1)
+		go func(tc completionCase) {
+			defer wg.Done()
+			if tc.noChange {
+				logModelNoChange(testLog, tc.modelName, tc.displayName)
+				return
+			}
+			logModelCompletion(testLog, tc.modelName, tc.displayName, tc.components)
+		}(tt)
+	}
+	wg.Wait()
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	assert.Len(t, lines, len(tests), "each model completion must be logged exactly once")
+
+	want := make([]string, 0, len(tests))
+	for _, tt := range tests {
+		want = append(want, tt.want)
+	}
+	assert.ElementsMatch(t, want, lines)
+	assert.NotContains(t, buf.String(), "\u2014", "log output must use a plain ASCII hyphen")
+}
+
+func TestGenerateDefsForCoreRegistrantLogsCompletionAsSingleLine(t *testing.T) {
+	var buf bytes.Buffer
+	origLog := Log
+	Log = SetupLogger("registry-test", false, &buf)
+	defer func() { Log = origLog }()
+
+	path := t.TempDir()
+	names := []string{"istio", "prometheus", "grafana", "nginx", "redis", "postgres", "mongodb", "kubernetes"}
+
+	errs := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Add(1)
+		go func(i int, name string) {
+			defer wg.Done()
+			model := ModelCSV{
+				Model:             name,
+				ModelDisplayName:  strings.ToUpper(name),
+				Registrant:        "meshery",
+				SourceURL:         "https://github.com/meshery/schemas/tree/definitions/" + name + "/v1.0.0/components",
+				PublishToRegistry: "false",
+			}
+			helper := &ComponentCSVHelper{Components: map[string]map[string][]ComponentCSV{
+				"meshery": {
+					"v1.0.0": {{
+						Registrant: "meshery",
+						Model:      name,
+						Component:  name + "-component",
+						Version:    "v1.0.0",
+					}},
+				},
+			}}
+			errs[i] = GenerateDefsForCoreRegistrant(model, helper, path, name)
+		}(i, name)
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		require.NoError(t, err, "model %s", names[i])
+	}
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	want := make([]string, 0, len(names))
+	for _, name := range names {
+		want = append(want, fmt.Sprintf("Current model: %s - extracted 1 components for %s (%s)", name, strings.ToUpper(name), name))
+	}
+	assert.ElementsMatch(t, want, lines)
 }
