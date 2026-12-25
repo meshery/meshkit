@@ -98,3 +98,39 @@ func TestGettersPreferErrorV2WhenBothMatch(t *testing.T) {
 	assert.Equal(t, "v2 cause", GetCause(err))
 	assert.Equal(t, "v2 remedy", GetRemedy(err))
 }
+
+func TestNilReceiversDoNotPanic(t *testing.T) {
+	var nilErr *Error
+	var nilErrV2 *ErrorV2
+
+	assert.Equal(t, "Unknown error", nilErr.Error())
+	assert.Equal(t, "Unknown error", nilErrV2.Error())
+
+	var asErr error = nilErr
+	var asErrV2 error = nilErrV2
+	assert.Equal(t, "Unknown error", asErr.Error())
+	assert.Equal(t, "Unknown error", asErrV2.Error())
+
+	v2 := nilErr.ErrorV2(map[string]string{"key": "val"})
+	assert.Equal(t, ErrorV2{AdditionalInfo: map[string]string{"key": "val"}}, v2)
+}
+
+func TestIsRejectsTypedNilError(t *testing.T) {
+	got, ok := Is(nil)
+	assert.False(t, ok)
+	assert.Nil(t, got)
+
+	var typedNil *Error
+	got, ok = Is(typedNil)
+	assert.False(t, ok)
+	assert.Nil(t, got)
+
+	got, ok = Is(stderrors.New("plain error"))
+	assert.False(t, ok)
+	assert.Nil(t, got)
+
+	valid := New("meshkit-00003", Alert, []string{"short"}, []string{"long"}, []string{"cause"}, []string{"remedy"})
+	got, ok = Is(valid)
+	assert.True(t, ok)
+	assert.Equal(t, valid, got)
+}
