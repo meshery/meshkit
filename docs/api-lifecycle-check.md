@@ -57,18 +57,9 @@ When `status` is `deprecated` or `removed`, findings include `deprecatedIn` / `r
 
 The checked-in catalogue lives at [api_lifecycle_catalog.json](../utils/kubernetes/api_lifecycle_catalog.json) and is embedded into the package via `//go:embed`.
 
-The catalogue includes APIs deprecated within the supported range even when their recorded removal is later than `maxVersion`. The following entries follow the pinned `k8s.io/api v0.34.3` generated lifecycle metadata:
+The catalogue includes APIs deprecated within the supported range even when their recorded removal is later than `maxVersion`. Consult the [catalogue entries](../utils/kubernetes/api_lifecycle_catalog.json) for lifecycle dates, replacements, guidance, and upstream metadata references in `sourceRef`.
 
-| API | Deprecated | Recorded removal | Declared replacement |
-| --- | --- | --- | --- |
-| `storage.k8s.io/v1beta1 VolumeAttributesClass` | 1.34 | 1.37 | `storage.k8s.io/v1 VolumeAttributesClass` |
-| `storage.k8s.io/v1alpha1 VolumeAttributesClass` | 1.32 | 1.35 | `storage.k8s.io/v1 VolumeAttributesClass` |
-| `networking.k8s.io/v1beta1 IPAddress` | 1.34 | 1.37 | Not declared in pinned metadata |
-| `networking.k8s.io/v1beta1 ServiceCIDR` | 1.34 | 1.37 | Not declared in pinned metadata |
-| `certificates.k8s.io/v1alpha1 ClusterTrustBundle` | 1.34 | 1.37 | Not declared in pinned metadata |
-| `storagemigration.k8s.io/v1alpha1 StorageVersionMigration` | 1.33 | 1.36 | Not declared in pinned metadata |
-
-Each entry links to its upstream metadata in `sourceRef`. A missing replacement means the pinned metadata does not declare one; it does not assert that no newer API exists. Generated future lifecycle dates describe this snapshot and do not independently verify future server behavior. Targets beyond 1.34 remain unsupported.
+An omitted replacement does not assert that no newer API exists; consult the entry's guidance for metadata limitations. Generated future lifecycle dates describe this snapshot and do not independently verify future server behavior. The catalogue's `maxVersion` remains the target-version limit.
 
 Top-level fields:
 
@@ -89,17 +80,19 @@ Each entry supports:
 | `kind` | Yes | Resource kind (for example `Ingress`). |
 | `deprecatedIn` | Conditional | `1.<minor>` release where the GVK was deprecated. At least one of `deprecatedIn` or `removedIn` is required. May be newer than `maxVersion` when upstream has already announced a future deprecation. |
 | `removedIn` | Conditional | `1.<minor>` release where the GVK stopped being served. Must be `>= deprecatedIn` when both are set. May be newer than `maxVersion` when upstream has already announced a future removal. |
-| `replacement` | No | Replacement `APIGVK` (`group`, `version`, `kind`). Omitted when there is no direct API replacement (such as `policy/v1beta1 PodSecurityPolicy`). |
+| `replacement` | No | Replacement `APIGVK` (`group`, `version`, `kind`). Omitted when there is no direct API replacement or the pinned upstream metadata does not declare one; consult `guidance`. |
 | `guidance` | No | Short migration note summarizing notable schema or behavior changes. |
 | `sourceRef` | Yes | Direct reference URL (typically an anchor in the Kubernetes Deprecated API Migration Guide). |
 
 ## Structured Errors
 
-| Code Symbol | Code | When Returned |
-| --- | --- | --- |
-| `ErrInvalidTargetKubeVersionCode` | `meshkit-11377` | Invalid, malformed, prerelease, or out-of-range `targetVersion`. |
-| `ErrDecodeManifestLifecycleCode` | `meshkit-11378` | A non-empty document cannot be decoded as a Kubernetes object (includes 1-based document index). |
-| `ErrAPILifecycleCatalogCode` | `meshkit-11379` | Defensive error if the embedded catalogue fails JSON decoding or integrity checks. |
+Numeric code allocations are defined in [error.go](../utils/kubernetes/error.go).
+
+| Code Symbol | When Returned |
+| --- | --- |
+| `ErrInvalidTargetKubeVersionCode` | Invalid, malformed, prerelease, or out-of-range `targetVersion`. |
+| `ErrDecodeManifestLifecycleCode` | A non-empty document cannot be decoded as a Kubernetes object (includes 1-based document index). |
+| `ErrAPILifecycleCatalogCode` | Defensive error if the embedded catalogue fails JSON decoding or integrity checks. |
 
 ## Updating for a New Kubernetes Release
 

@@ -39,9 +39,9 @@ var (
 type APILifecycleStatus string
 
 const (
-	// APILifecycleCurrent indicates the API version is neither deprecated nor
-	// removed in the catalogue for the target release and is recognized by the
-	// pinned Kubernetes scheme (k8s.io/api v0.34.3). It does not verify that
+	// APILifecycleCurrent indicates a catalogue entry has not reached its
+	// deprecation or removal release, or an uncatalogued GVK is recognized by
+	// the private built-in scheme. It does not verify that
 	// the API already existed in the target release (for example,
 	// networking.k8s.io/v1 Ingress, introduced in 1.19, reports current at
 	// target 1.18).
@@ -65,8 +65,8 @@ type APIGVK struct {
 	Kind    string `json:"kind"`
 }
 
-// APILifecycleFinding records the lifecycle assessment for a single non-empty
-// document in a manifest stream.
+// APILifecycleFinding records the lifecycle assessment for one resource.
+// Expanded list items share their containing document's DocumentIndex.
 type APILifecycleFinding struct {
 	DocumentIndex int                `json:"documentIndex"`
 	APIVersion    string             `json:"apiVersion"`
