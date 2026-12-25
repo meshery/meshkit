@@ -82,6 +82,17 @@ Intentionally reusable across Meshery services and tools:
   `RESTClientGetter` that keeps exec credential plugins working (client-go runs them),
   and provides canonical cluster identity resolution (`GetClusterID` and cached
   `(*Client).ClusterID` via the `kube-system` namespace UID).
+  Meshery Server installs a model's dependent Helm chart once per component, from
+  concurrent goroutines, and every component of a model shares one release. So the
+  dependency handlers in `models/meshmodel/core/v1beta1/host.go` never call
+  `ApplyHelmChart` directly. A deploy goes through `InstallHelmChartOnce`, which installs
+  only when the release is absent. An explicit upgrade goes through `UpgradeHelmChartOnce`.
+  Both hold a per-release, in-process lock. `UpgradeHelmChartOnce` also lets calls that
+  overlap share one successful upgrade to the same chart version with the same values,
+  so the release gets one new revision instead of one per component. Unsynchronized
+  upgrades all store the same next revision, and all but one fail with Helm's
+  `release: already exists` (meshery/meshkit#1334). A call that starts after an upgrade
+  has finished upgrades again.
   When replacing an existing core-group Pod or PersistentVolumeClaim, `ApplyManifest` carries
   forward the live node or volume binding if the manifest omits it. The live
   resource version ties the replacement to the same read. Kubernetes validates

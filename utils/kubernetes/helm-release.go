@@ -3,7 +3,9 @@ package kubernetes
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
+	"time"
 
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
@@ -28,6 +30,18 @@ const (
 	// what the chart provides is already available (for example an operator installed
 	// without Helm), so nothing was installed.
 	HelmProvidedElsewhere
+)
+
+// HelmUpgradeOutcome says what UpgradeHelmChartOnce did.
+type HelmUpgradeOutcome int
+
+const (
+	// HelmUpgraded means this call upgraded the release, or installed it when it did not exist.
+	HelmUpgraded HelmUpgradeOutcome = iota
+	// HelmUpgradedByOverlappingCall means nothing was applied by this call: another call that
+	// overlapped it had already upgraded the release to the same chart version with the same
+	// values.
+	HelmUpgradedByOverlappingCall
 )
 
 // helmLock is one lock in the table, with the number of calls holding or waiting for it.
@@ -94,7 +108,45 @@ func lockChartSource(c *Client, cfg ApplyHelmChartConfig) func() {
 // namespace. The name is the resolved release name, so two chart sources that resolve to the same
 // release (two versions of one chart, say) share the lock.
 func lockHelmRelease(c *Client, namespace, name string) func() {
-	return lockHelm(fmt.Sprintf("release|%s|%s|%s", helmLockHost(c), namespace, name))
+	return lockHelm(helmReleaseKey(c, namespace, name))
+}
+
+// helmReleaseKey identifies one release in one cluster and namespace.
+func helmReleaseKey(c *Client, namespace, name string) string {
+	return fmt.Sprintf("release|%s|%s|%s", helmLockHost(c), namespace, name)
+}
+
+// helmUpgradeRecord describes an upgrade UpgradeHelmChartOnce applied.
+type helmUpgradeRecord struct {
+	finished     time.Time
+	chartVersion string
+	values       map[string]interface{}
+}
+
+var (
+	// helmUpgrades holds, by release key, the last upgrade UpgradeHelmChartOnce applied to each
+	// release. Only a call that was already running when an upgrade finished can use its record,
+	// so the table is emptied whenever no call is running and does not grow with the number of
+	// releases ever upgraded.
+	helmUpgrades         = map[string]helmUpgradeRecord{}
+	helmUpgradesInFlight int
+	helmUpgradesMu       sync.Mutex
+)
+
+// startHelmUpgrade registers a running UpgradeHelmChartOnce call and returns when it started and
+// the function that ends it.
+func startHelmUpgrade() (time.Time, func()) {
+	helmUpgradesMu.Lock()
+	defer helmUpgradesMu.Unlock()
+	helmUpgradesInFlight++
+	return time.Now(), func() {
+		helmUpgradesMu.Lock()
+		defer helmUpgradesMu.Unlock()
+		helmUpgradesInFlight--
+		if helmUpgradesInFlight == 0 {
+			clear(helmUpgrades)
+		}
+	}
 }
 
 // InstallHelmChartOnce installs the chart unless its release is already there, and is safe to
@@ -106,7 +158,7 @@ func lockHelmRelease(c *Client, namespace, name string) func() {
 // so that concurrent callers cannot both find it absent, and loads the chart once for both the
 // lookup and the install. The release name is cfg.ReleaseName,
 // or the chart's own name when that is empty, as in ApplyHelmChart. Action and UpgradeIfInstalled
-// are ignored: this is always an install. Use ApplyHelmChart to upgrade.
+// are ignored: this is always an install. Use UpgradeHelmChartOnce to upgrade.
 //
 // What it does for each state of the release (its latest revision):
 //   - not found: provided is asked (it may be nil). If it reports true the install is skipped
@@ -173,6 +225,76 @@ func (c *Client) InstallHelmChartOnce(cfg ApplyHelmChartConfig, provided func() 
 		return HelmInstalled, ErrApplyHelmChart(err)
 	}
 	return HelmInstalled, nil
+}
+
+// UpgradeHelmChartOnce upgrades the chart's release, or installs it when it does not exist, and is
+// safe to call once per component of a model that shares one chart.
+//
+// Calling ApplyHelmChart with UpgradeIfInstalled from several goroutines at once fails: every call
+// reads the same latest revision and stores the same next one, so all but one get Helm's
+// "release: already exists". This function upgrades while holding the release's lock (the one
+// InstallHelmChartOnce takes), so upgrades of one release run one at a time. A call that then
+// finds the release was already upgraded, to the same chart version and with the same override
+// values, by another call that finished after this one started, applies nothing and returns
+// HelmUpgradedByOverlappingCall. Calls that run at the same time therefore add one revision
+// between them instead of one each. A call that starts after an upgrade has finished upgrades
+// again, as it asked to, and only a successful upgrade is shared: when it fails, the next waiting
+// call tries for itself.
+//
+// The release name is cfg.ReleaseName, or the chart's own name when that is empty, as in
+// ApplyHelmChart. Action and UpgradeIfInstalled are ignored: this is always an upgrade, or an
+// install when there is no release. The lock is in-process. With several server replicas, Helm's
+// storage is the only protection, and the loser gets Helm's own error.
+func (c *Client) UpgradeHelmChartOnce(cfg ApplyHelmChartConfig) (HelmUpgradeOutcome, error) {
+	started, done := startHelmUpgrade()
+	defer done()
+	setupDefaults(&cfg)
+	cfg.Action = INSTALL
+	cfg.UpgradeIfInstalled = true
+
+	// As in InstallHelmChartOnce, the chart is fetched under the source lock, which is let go
+	// before the release lock is taken.
+	helmChart, err := c.fetchChart(&cfg)
+	if err != nil {
+		return HelmUpgraded, ErrApplyHelmChart(err)
+	}
+	if cfg.ReleaseName == "" {
+		cfg.ReleaseName = helmChart.Name()
+	}
+	if err = checkIfInstallable(helmChart); err != nil {
+		return HelmUpgraded, ErrApplyHelmChart(err)
+	}
+
+	key := helmReleaseKey(c, cfg.Namespace, cfg.ReleaseName)
+	unlock := lockHelm(key)
+	defer unlock()
+
+	version := ""
+	if helmChart.Metadata != nil {
+		version = helmChart.Metadata.Version
+	}
+	helmUpgradesMu.Lock()
+	last, ok := helmUpgrades[key]
+	helmUpgradesMu.Unlock()
+	if ok && last.finished.After(started) &&
+		last.chartVersion == version && reflect.DeepEqual(last.values, cfg.OverrideValues) {
+		return HelmUpgradedByOverlappingCall, nil
+	}
+
+	actionConfig, err := newHelmActionConfig(c, cfg, c.getRESTClientGetter())
+	if err != nil {
+		return HelmUpgraded, ErrApplyHelmChart(err)
+	}
+	if err := updateActionIfReleaseFound(actionConfig, &cfg, *helmChart); err != nil {
+		return HelmUpgraded, ErrApplyHelmChart(err)
+	}
+	if err := generateAction(actionConfig, cfg)(helmChart); err != nil {
+		return HelmUpgraded, ErrApplyHelmChart(err)
+	}
+	helmUpgradesMu.Lock()
+	helmUpgrades[key] = helmUpgradeRecord{finished: time.Now(), chartVersion: version, values: cfg.OverrideValues}
+	helmUpgradesMu.Unlock()
+	return HelmUpgraded, nil
 }
 
 // fetchChart resolves the chart version, downloads the chart (or reuses the cached file) and loads

@@ -67,6 +67,10 @@ const MesheryAnnotationPrefix = "design.meshery.io"
 
 var applyHelmChartFunc = (*kubernetes.Client).ApplyHelmChart
 
+// upgradeChartOnceFunc upgrades a chart's release, sharing one upgrade between the calls that
+// overlap. It is a variable so that tests can run without a cluster.
+var upgradeChartOnceFunc = (*kubernetes.Client).UpgradeHelmChartOnce
+
 // installChartOnceFunc installs a chart unless its Helm release is already there. It is a
 // variable so that tests can run without a cluster.
 var installChartOnceFunc = (*kubernetes.Client).InstallHelmChartOnce
@@ -111,8 +115,13 @@ func resourceListServesKind(list *metav1.APIResourceList, kind string) bool {
 // through InstallHelmChartOnce, which skips it when the release is already deployed or, for an
 // operator installed without Helm, when the cluster already serves the component's kind, and
 // returns an error when the release exists in a state that a new install cannot fix. A deployed
-// release at another chart version is left alone and reported as such. An explicit upgrade always
-// runs.
+// release at another chart version is left alone and reported as such.
+//
+// An explicit upgrade goes through UpgradeHelmChartOnce. The server makes these calls for the
+// components of a design at the same time, and upgrading one release from several of them at once
+// makes all but one fail with Helm's "release: already exists". UpgradeHelmChartOnce runs them
+// one at a time and lets the calls that overlap share one upgrade, so the release gets one new
+// revision and every component reports success.
 //
 // Undeploy never uninstalls the chart. Charts commonly ship their CRDs as templates, so the
 // uninstall removes them, and with them every custom resource of those kinds in the cluster,
@@ -123,8 +132,12 @@ func applyDependentHelmChart(comp component.ComponentDefinition, kc *kubernetes.
 		return fmt.Sprintf("Left the dependent helm chart for %s installed, it may be in use by other designs", comp.DisplayName), nil
 	}
 	if performUpgrade {
-		if err := applyHelmChartFunc(kc, cfg); err != nil {
+		outcome, err := upgradeChartOnceFunc(kc, cfg)
+		if err != nil {
 			return "", err
+		}
+		if outcome == kubernetes.HelmUpgradedByOverlappingCall {
+			return fmt.Sprintf("Dependent helm chart for %s was upgraded along with another component that uses the same chart", comp.DisplayName), nil
 		}
 		return fmt.Sprintf("Deployed dependent helm chart for %s", comp.DisplayName), nil
 	}
