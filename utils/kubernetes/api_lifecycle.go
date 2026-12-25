@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -370,7 +371,14 @@ func collectObjectFindings(obj *unstructured.Unstructured, documentIndex, target
 }
 
 func isKubernetesList(gvk schema.GroupVersionKind) bool {
-	return (gvk.Group == "" && gvk.Version == "v1" && gvk.Kind == "List") || (strings.HasSuffix(gvk.Kind, "List") && apiLifecycleScheme.Recognizes(gvk))
+	if gvk.Group == "" && gvk.Version == "v1" && gvk.Kind == "List" {
+		return true
+	}
+	if !strings.HasSuffix(gvk.Kind, "List") {
+		return false
+	}
+	registered, err := apiLifecycleScheme.New(gvk)
+	return err == nil && meta.IsListType(registered)
 }
 
 func classifyGVK(gvk schema.GroupVersionKind, targetMinor int, entry indexedCatalogEntry, inCatalog bool) APILifecycleStatus {

@@ -207,6 +207,31 @@ func TestCheckDeprecatedAPIsRepresentativeEntries(t *testing.T) {
 		wantSourceRef   string
 	}{
 		{
+			name:          "never-served apps/v1beta1 ReplicaSet is unchecked",
+			apiVersion:    "apps/v1beta1",
+			kind:          "ReplicaSet",
+			targetVersion: "1.34",
+			wantStatus:    APILifecycleUnchecked,
+		},
+		{
+			name:            "extensions/v1beta1 ReplicaSet remains removed",
+			apiVersion:      "extensions/v1beta1",
+			kind:            "ReplicaSet",
+			targetVersion:   "1.34",
+			wantStatus:      APILifecycleRemoved,
+			wantReplacement: &APIGVK{Group: "apps", Version: "v1", Kind: "ReplicaSet"},
+			wantGuidance:    true,
+		},
+		{
+			name:            "apps/v1beta2 ReplicaSet remains removed",
+			apiVersion:      "apps/v1beta2",
+			kind:            "ReplicaSet",
+			targetVersion:   "1.34",
+			wantStatus:      APILifecycleRemoved,
+			wantReplacement: &APIGVK{Group: "apps", Version: "v1", Kind: "ReplicaSet"},
+			wantGuidance:    true,
+		},
+		{
 			name:            "storage.k8s.io/v1beta1 VolumeAttributesClass deprecated at target 1.34",
 			apiVersion:      "storage.k8s.io/v1beta1",
 			kind:            "VolumeAttributesClass",

@@ -198,3 +198,31 @@ func TestCheckDeprecatedAPIsListItemsValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckDeprecatedAPIsDiscoveryListsRetainFindings(t *testing.T) {
+	tests := []struct {
+		name     string
+		manifest string
+		wantKind string
+	}{
+		{"resource discovery", `{"apiVersion":"v1","kind":"APIResourceList","groupVersion":"v1","resources":[]}`, "APIResourceList"},
+		{"group discovery", `{"apiVersion":"v1","kind":"APIGroupList","groups":[]}`, "APIGroupList"},
+		{"resource discovery with unrelated items", `{"apiVersion":"v1","kind":"APIResourceList","groupVersion":"v1","resources":[],"items":[]}`, "APIResourceList"},
+		{"group discovery with unrelated items", `{"apiVersion":"v1","kind":"APIGroupList","groups":[],"items":{}}`, "APIGroupList"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report, err := CheckDeprecatedAPIs([]byte(tt.manifest), "1.34")
+			if err != nil {
+				t.Fatalf("CheckDeprecatedAPIs() error: %v", err)
+			}
+			if len(report.Findings) != 1 {
+				t.Fatalf("Findings = %+v, want one discovery-object finding", report.Findings)
+			}
+			got := report.Findings[0]
+			if got.APIVersion != "v1" || got.Kind != tt.wantKind || got.Status != APILifecycleCurrent || got.DocumentIndex != 1 {
+				t.Errorf("unexpected finding: %+v", got)
+			}
+		})
+	}
+}

@@ -58,20 +58,6 @@
     {
       "group": "apps",
       "version": "v1beta1",
-      "kind": "ReplicaSet",
-      "deprecatedIn": "1.8",
-      "removedIn": "1.16",
-      "replacement": {
-        "group": "apps",
-        "version": "v1",
-        "kind": "ReplicaSet"
-      },
-      "guidance": "Migrate manifests to apps/v1 ReplicaSet. spec.selector is required and immutable.",
-      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#replicaset-v116"
-    },
-    {
-      "group": "apps",
-      "version": "v1beta1",
       "kind": "Scale",
       "deprecatedIn": "1.8",
       "removedIn": "1.16",

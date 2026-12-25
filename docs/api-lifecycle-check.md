@@ -28,7 +28,8 @@ Manifests are split with the existing `splitManifests` helper and filtered with 
 - Multi-document YAML streams handle plain `---`, `--- # comment`, trailing spaces, CRLF line endings, and inline `--- {...}` documents.
 - Single JSON objects are decoded through the same serializer.
 - Empty and comment-only documents are skipped.
-- Kubernetes `List` documents (such as `v1 List` and built-in `*List` resources recognized by the checker's private built-in scheme) expand `items` and classify each contained resource while preserving the containing `DocumentIndex` and each item's identity.
+- Kubernetes `List` documents (such as `v1 List` and built-in `*List` item collections recognized by the checker's private built-in scheme) expand `items` and classify each contained resource while preserving the containing `DocumentIndex` and each item's identity.
+- Discovery objects such as `v1 APIResourceList` and `v1 APIGroupList` are assessed as single objects. Their registered types contain `resources` or `groups`, not an `Items` collection, so they are not expanded as resource lists.
 - For recognized typed lists (for example, `v1 PodList`), items omitting both `apiVersion` and `kind` inherit the wrapper's API version and the kind without the `List` suffix. Explicit item types are preserved. Generic `v1 List` items and partially specified item types must supply both fields.
 - Recognized list wrappers require array-valued `items`; omitted or null `items` represent an empty list. Other values return `ErrDecodeManifestLifecycle`. Unrecognized list GVKs, including core `v2 List`, remain single `unchecked` findings.
 - `APILifecycleFinding.DocumentIndex` is the 1-based index of non-empty documents (matching `ApplyManifest`).
@@ -48,6 +49,8 @@ Resources are classified strictly by full `GroupVersionKind` (never by `Kind` al
    - `unchecked`
 
 > **Note:** The fallback recognition check uses a private scheme initialized with client-go's built-in registrations and reflects the `k8s.io/api` version pinned in `go.mod` (`v0.34.3`). It covers built-in core Kubernetes API groups compiled into `k8s.io/client-go/kubernetes/scheme`, does not assert which Kubernetes release introduced an API version (for example, `networking.k8s.io/v1 Ingress`, introduced in `1.19`, reports `current` at target `1.18`), and does not include CRDs, custom API groups, or out-of-tree extension/aggregator schemes (those are reported as `unchecked`).
+
+An API kind existing in another version does not make an unknown GVK recognized. For example, `apps/v1beta1 ReplicaSet` is `unchecked`; the legacy ReplicaSet APIs are `extensions/v1beta1` and `apps/v1beta2`.
 
 Registrations made by the consuming application in the global `scheme.Scheme` do not affect classification or list expansion.
 
