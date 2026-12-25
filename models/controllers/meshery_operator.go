@@ -40,7 +40,7 @@ func (mo *mesheryOperator) GetName() string {
 }
 
 func (mo *mesheryOperator) GetStatus() MesheryControllerStatus {
-	if mo.status == Undeployed {
+	if mo.readStatus() == Undeployed {
 		return Undeployed
 	}
 	// check if the deployment exists
@@ -48,7 +48,7 @@ func (mo *mesheryOperator) GetStatus() MesheryControllerStatus {
 	if err != nil {
 		if kubeerror.IsNotFound(err) {
 			mo.setStatus(NotDeployed)
-			return mo.status
+			return NotDeployed
 		}
 		return Unknown
 	}
@@ -56,19 +56,19 @@ func (mo *mesheryOperator) GetStatus() MesheryControllerStatus {
 	sv, err := polymorphichelpers.StatusViewerFor(deployment.GroupVersionKind().GroupKind())
 	if err != nil {
 		mo.setStatus(Unknown)
-		return mo.status
+		return Unknown
 	}
 	_, done, err := sv.Status(deployment, 0)
 	if err != nil {
 		mo.setStatus(Unknown)
-		return mo.status
+		return Unknown
 	}
 	if done {
 		mo.setStatus(Deployed)
-	} else {
-		mo.setStatus(Deploying)
+		return Deployed
 	}
-	return mo.status
+	mo.setStatus(Deploying)
+	return Deploying
 }
 
 func (mo *mesheryOperator) Deploy(force bool) error {
@@ -111,6 +111,12 @@ func (mo *mesheryOperator) setStatus(st MesheryControllerStatus) {
 	mo.mx.Lock()
 	defer mo.mx.Unlock()
 	mo.status = st
+}
+
+func (mo *mesheryOperator) readStatus() MesheryControllerStatus {
+	mo.mx.Lock()
+	defer mo.mx.Unlock()
+	return mo.status
 }
 
 func (mo *mesheryOperator) GetEndpointForPort(portName string) (string, error) {

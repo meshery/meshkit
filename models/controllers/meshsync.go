@@ -31,9 +31,15 @@ func (ms *meshsync) GetName() string {
 }
 
 func (ms *meshsync) GetStatus() MesheryControllerStatus {
-	operatorClient, _ := opClient.New(&ms.kclient.RestConfig)
+	if ms.kclient == nil {
+		return Unknown
+	}
+	operatorClient, err := opClient.New(&ms.kclient.RestConfig)
+	if err != nil || operatorClient == nil {
+		return Unknown
+	}
 	// TODO: Confirm if the presence of operator is needed to use the operator client sdk
-	_, err := operatorClient.CoreV1Alpha1().MeshSyncs("meshery").Get(context.TODO(), "meshery-meshsync", metav1.GetOptions{})
+	_, err = operatorClient.CoreV1Alpha1().MeshSyncs("meshery").Get(context.TODO(), "meshery-meshsync", metav1.GetOptions{})
 
 	if err == nil {
 		ms.status = Enabled
@@ -41,9 +47,15 @@ func (ms *meshsync) GetStatus() MesheryControllerStatus {
 			LabelSelector: "component=meshsync",
 		})
 
-		if len(meshSyncPod.Items) == 0 || kubeerror.IsNotFound(errMeshery) {
-			return ms.status
+		if errMeshery != nil || meshSyncPod == nil {
+			if kubeerror.IsNotFound(errMeshery) {
+				ms.status = Enabled
+				return ms.status
+			}
+			ms.status = Unknown
+			return Unknown
 		}
+
 		for _, pod := range meshSyncPod.Items {
 			switch pod.Status.Phase {
 			case v1.PodRunning:
