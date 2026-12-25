@@ -626,7 +626,15 @@ func Compress(src string, buf io.Writer) error {
 			return err
 		}
 
-		header, err := tarHeaderForFile(fi, file)
+		link := ""
+		if fi.Mode()&os.ModeSymlink != 0 {
+			link, err = os.Readlink(file)
+			if err != nil {
+				return err
+			}
+		}
+
+		header, err := tarHeaderForFile(fi, link)
 		if err != nil {
 			return err
 		}
@@ -641,7 +649,7 @@ func Compress(src string, buf io.Writer) error {
 			return err
 		}
 
-		if !fi.IsDir() {
+		if fi.Mode().IsRegular() {
 			data, err := os.Open(file)
 			if err != nil {
 				return err
