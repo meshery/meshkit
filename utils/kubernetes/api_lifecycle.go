@@ -314,10 +314,13 @@ func collectObjectFindings(obj *unstructured.Unstructured, documentIndex, target
 		return nil, fmt.Errorf("missing required apiVersion or kind")
 	}
 
-	if isKubernetesList(gvk, obj) {
+	if isKubernetesList(gvk) {
+		if obj.Object["items"] == nil {
+			return nil, nil
+		}
 		rawItems, ok := obj.Object["items"].([]interface{})
 		if !ok {
-			return nil, nil
+			return nil, fmt.Errorf("list items must be an array or null")
 		}
 		findings := make([]APILifecycleFinding, 0, len(rawItems))
 		for i, rawItem := range rawItems {
@@ -366,11 +369,8 @@ func collectObjectFindings(obj *unstructured.Unstructured, documentIndex, target
 	return []APILifecycleFinding{finding}, nil
 }
 
-func isKubernetesList(gvk schema.GroupVersionKind, obj *unstructured.Unstructured) bool {
-	if !obj.IsList() {
-		return false
-	}
-	return (gvk.Group == "" && gvk.Kind == "List") || (strings.HasSuffix(gvk.Kind, "List") && apiLifecycleScheme.Recognizes(gvk))
+func isKubernetesList(gvk schema.GroupVersionKind) bool {
+	return (gvk.Group == "" && gvk.Version == "v1" && gvk.Kind == "List") || (strings.HasSuffix(gvk.Kind, "List") && apiLifecycleScheme.Recognizes(gvk))
 }
 
 func classifyGVK(gvk schema.GroupVersionKind, targetMinor int, entry indexedCatalogEntry, inCatalog bool) APILifecycleStatus {

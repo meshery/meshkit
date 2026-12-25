@@ -110,6 +110,7 @@ func TestCheckDeprecatedAPIsIgnoresHostRegistration(t *testing.T) {
 		{"typed children", `{"apiVersion":"example.com/v1","kind":"WidgetList","metadata":{"name":"custom"},"items":[{"apiVersion":"v1","kind":"Pod","metadata":{"name":"child"}}]}`, "WidgetList"},
 		{"untyped children", `{"apiVersion":"example.com/v1","kind":"WidgetList","metadata":{"name":"custom"},"items":[{"metadata":{"name":"child"}}]}`, "WidgetList"},
 		{"empty list", `{"apiVersion":"example.com/v1","kind":"WidgetList","metadata":{"name":"custom"},"items":[]}`, "WidgetList"},
+		{"object items in custom resource", `{"apiVersion":"example.com/v1","kind":"WidgetList","metadata":{"name":"custom"},"items":{}}`, "WidgetList"},
 		{"individual custom resource", `{"apiVersion":"example.com/v1","kind":"Widget","metadata":{"name":"custom"}}`, "Widget"},
 	}
 	for _, phase := range []string{"unregistered", "registered"} {
@@ -131,6 +132,66 @@ func TestCheckDeprecatedAPIsIgnoresHostRegistration(t *testing.T) {
 					got := report.Findings[0]
 					if got.APIVersion != "example.com/v1" || got.Kind != tt.kind || got.Name != "custom" || got.Status != APILifecycleUnchecked || got.DocumentIndex != 1 {
 						t.Errorf("unexpected finding: %+v", got)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestCheckDeprecatedAPIsUnknownListVersion(t *testing.T) {
+	raw := []byte(`{"apiVersion":"v2","kind":"List","metadata":{"name":"unknown-list"},"items":[{"apiVersion":"extensions/v1beta1","kind":"Ingress","metadata":{"name":"legacy"}}]}`)
+	report, err := CheckDeprecatedAPIs(raw, "1.22")
+	if err != nil {
+		t.Fatalf("CheckDeprecatedAPIs() error: %v", err)
+	}
+	if len(report.Findings) != 1 {
+		t.Fatalf("Findings = %+v, want one unchecked wrapper", report.Findings)
+	}
+	got := report.Findings[0]
+	if got.APIVersion != "v2" || got.Kind != "List" || got.Name != "unknown-list" || got.Status != APILifecycleUnchecked {
+		t.Errorf("unexpected finding: %+v", got)
+	}
+}
+
+func TestCheckDeprecatedAPIsListItemsValidation(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		wantError bool
+	}{
+		{"object", `{}`, true},
+		{"string", `"invalid"`, true},
+		{"number", `1`, true},
+		{"boolean", `false`, true},
+		{"null", `null`, false},
+		{"empty array", `[]`, false},
+		{"omitted", "", false},
+	}
+	for _, kind := range []string{"List", "PodList"} {
+		t.Run(kind, func(t *testing.T) {
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					manifest := `{"apiVersion":"v1","kind":"` + kind + `"`
+					if tt.value != "" {
+						manifest += `,"items":` + tt.value
+					}
+					manifest += `}`
+					report, err := CheckDeprecatedAPIs([]byte(manifest), "1.22")
+					if tt.wantError {
+						if err == nil {
+							t.Fatalf("CheckDeprecatedAPIs() report = %+v, want decode error", report)
+						}
+						if errors.GetCode(err) != ErrDecodeManifestLifecycleCode || !strings.Contains(err.Error(), "document 1") {
+							t.Fatalf("unexpected error: %v", err)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatalf("CheckDeprecatedAPIs() error: %v", err)
+					}
+					if len(report.Findings) != 0 {
+						t.Fatalf("Findings = %+v, want no findings for empty list", report.Findings)
 					}
 				})
 			}

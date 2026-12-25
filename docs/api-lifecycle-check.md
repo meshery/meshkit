@@ -30,6 +30,7 @@ Manifests are split with the existing `splitManifests` helper and filtered with 
 - Empty and comment-only documents are skipped.
 - Kubernetes `List` documents (such as `v1 List` and built-in `*List` resources recognized by the checker's private built-in scheme) expand `items` and classify each contained resource while preserving the containing `DocumentIndex` and each item's identity.
 - For recognized typed lists (for example, `v1 PodList`), items omitting both `apiVersion` and `kind` inherit the wrapper's API version and the kind without the `List` suffix. Explicit item types are preserved. Generic `v1 List` items and partially specified item types must supply both fields.
+- Recognized list wrappers require array-valued `items`; omitted or null `items` represent an empty list. Other values return `ErrDecodeManifestLifecycle`. Unrecognized list GVKs, including core `v2 List`, remain single `unchecked` findings.
 - `APILifecycleFinding.DocumentIndex` is the 1-based index of non-empty documents (matching `ApplyManifest`).
 - Decode failures and documents missing `apiVersion` or `kind` return `ErrDecodeManifestLifecycle` naming the 1-based document index.
 
@@ -94,11 +95,11 @@ Each entry supports:
 
 ## Structured Errors
 
-| Code Symbol | When Returned |
-| --- | --- |
-| `ErrInvalidTargetKubeVersionCode` | Invalid, malformed, prerelease, or out-of-range `targetVersion`. |
-| `ErrDecodeManifestLifecycleCode` | A non-empty document cannot be decoded as a Kubernetes object (includes 1-based document index). |
-| `ErrAPILifecycleCatalogCode` | Defensive error if the embedded catalogue fails JSON decoding or integrity checks. |
+| Code Symbol | Code | When Returned |
+| --- | --- | --- |
+| `ErrInvalidTargetKubeVersionCode` | `meshkit-11377` | Invalid, malformed, prerelease, or out-of-range `targetVersion`. |
+| `ErrDecodeManifestLifecycleCode` | `meshkit-11378` | A non-empty document cannot be decoded as a Kubernetes object (includes 1-based document index). |
+| `ErrAPILifecycleCatalogCode` | `meshkit-11379` | Defensive error if the embedded catalogue fails JSON decoding or integrity checks. |
 
 ## Updating for a New Kubernetes Release
 
