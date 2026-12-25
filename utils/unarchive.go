@@ -61,6 +61,18 @@ func readData(name string) (buffer []byte, err error) {
 	return
 }
 
+// openDestRoot creates dest if needed and opens it as an os.Root, so every
+// archive entry written through the root stays inside dest. Root methods
+// reject entry names that escape through ".." or a symlink already inside
+// the destination, and they validate at open time rather than in a
+// separate check before opening, so there is no check-then-open window.
+func openDestRoot(dest string) (*os.Root, error) {
+	if err := os.MkdirAll(dest, 0755); err != nil {
+		return nil, err
+	}
+	return os.OpenRoot(dest)
+}
+
 func ExtractZip(path, artifactPath string) error {
 	zipReader, err := zip.OpenReader(artifactPath)
 	if err != nil {
@@ -69,19 +81,26 @@ func ExtractZip(path, artifactPath string) error {
 	defer func() {
 		_ = zipReader.Close()
 	}()
+	root, err := openDestRoot(path)
+	if err != nil {
+		return ErrExtractZip(err, path)
+	}
+	defer func() {
+		_ = root.Close()
+	}()
 	buffer := make([]byte, 1<<4)
 	for _, file := range zipReader.File {
-		if err := extractZipEntry(path, file, buffer); err != nil {
+		if err := extractZipEntry(root, file, buffer); err != nil {
 			return ErrExtractZip(err, path)
 		}
 	}
 	return nil
 }
 
-// extractZipEntry writes one zip entry under path. It closes the entry and the
+// extractZipEntry writes one zip entry under root. It closes the entry and the
 // output file before returning, so ExtractZip holds at most one of each open
 // no matter how many entries the archive has.
-func extractZipEntry(path string, file *zip.File, buffer []byte) error {
+func extractZipEntry(root *os.Root, file *zip.File, buffer []byte) error {
 	fd, err := openZipEntry(file)
 	if err != nil {
 		return err
@@ -90,15 +109,13 @@ func extractZipEntry(path string, file *zip.File, buffer []byte) error {
 		_ = fd.Close()
 	}()
 
-	filePath := filepath.Join(path, file.Name)
-
 	if file.FileInfo().IsDir() {
-		return os.MkdirAll(filePath, file.Mode())
+		return root.MkdirAll(file.Name, file.Mode().Perm())
 	}
-	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+	if err := root.MkdirAll(filepath.Dir(file.Name), 0755); err != nil {
 		return err
 	}
-	openedFile, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode())
+	openedFile, err := root.OpenFile(file.Name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode().Perm())
 	if err != nil {
 		return err
 	}
@@ -123,6 +140,14 @@ func ExtractTarGz(path, downloadfilePath string) error {
 		_ = gzipStream.Close()
 	}()
 
+	root, err := openDestRoot(path)
+	if err != nil {
+		return ErrExtractTarXZ(err, path)
+	}
+	defer func() {
+		_ = root.Close()
+	}()
+
 	tarReader := tar.NewReader(uncompressedStream)
 
 	for {
@@ -137,13 +162,15 @@ func ExtractTarGz(path, downloadfilePath string) error {
 		}
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err = os.MkdirAll(filepath.Join(path, header.Name), 0755); err != nil {
+			if err = root.MkdirAll(header.Name, 0755); err != nil {
 				return ErrExtractTarXZ(err, path)
 			}
 		case tar.TypeReg:
-			_ = os.MkdirAll(filepath.Join(path, filepath.Dir(header.Name)), 0755)
+			if err = root.MkdirAll(filepath.Dir(header.Name), 0755); err != nil {
+				return ErrExtractTarXZ(err, path)
+			}
 			var outFile *os.File
-			outFile, err = os.Create(filepath.Join(path, header.Name))
+			outFile, err = root.Create(header.Name)
 			if err != nil {
 				return ErrExtractTarXZ(err, path)
 			}
