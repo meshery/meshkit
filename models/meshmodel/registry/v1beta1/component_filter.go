@@ -9,8 +9,19 @@ import (
 	"github.com/meshery/schemas/models/v1beta1/connection"
 	"github.com/meshery/schemas/models/v1beta1/model"
 	"github.com/meshery/schemas/models/v1beta3/component"
-	"gorm.io/gorm/clause"
 )
+
+// componentOrderColumns lists the component_definition_dbs columns callers
+// may order components by, keyed by the accepted order value. Anything else
+// falls back to the default display_name ordering.
+var componentOrderColumns = map[string]string{
+	"display_name": "display_name",
+	"created_at":   "created_at",
+	"updated_at":   "updated_at",
+	"version":      "version",
+	"id":           "id",
+	"status":       "status",
+}
 
 type ComponentFilter struct {
 	Id           string
@@ -141,12 +152,8 @@ func (componentFilter *ComponentFilter) Get(db *database.Handler) ([]entity.Enti
 	if componentFilter.Id != "" {
 		finder = finder.Where("component_definition_dbs.id = ?", componentFilter.Id)
 	}
-	if componentFilter.OrderOn != "" {
-		if componentFilter.Sort == "desc" {
-			finder = finder.Order(clause.OrderByColumn{Column: clause.Column{Name: componentFilter.OrderOn}, Desc: true})
-		} else {
-			finder = finder.Order(componentFilter.OrderOn)
-		}
+	if orderColumn, ok := registry.ResolveOrderColumn(componentFilter.OrderOn, componentFilter.Sort, "component_definition_dbs", componentOrderColumns); ok {
+		finder = finder.Order(orderColumn)
 	} else {
 		finder = finder.Order("display_name")
 	}
