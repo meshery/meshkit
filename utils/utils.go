@@ -615,18 +615,32 @@ func ReadSVGData(baseDir, path string) (string, error) {
 	}
 	return string(svgData), nil
 }
-func Compress(src string, buf io.Writer) error {
+func Compress(src string, buf io.Writer) (err error) {
 	zr := gzip.NewWriter(buf)
-	defer func() { _ = zr.Close() }()
 	tw := tar.NewWriter(zr)
-	defer func() { _ = tw.Close() }()
+	defer func() {
+		if cerr := tw.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+		if cerr := zr.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
 
-	return filepath.Walk(src, func(file string, fi os.FileInfo, err error) error {
+	err = filepath.Walk(src, func(file string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 
-		header, err := tarHeaderForFile(fi, file)
+		link := ""
+		if fi.Mode()&os.ModeSymlink != 0 {
+			link, err = os.Readlink(file)
+			if err != nil {
+				return err
+			}
+		}
+
+		header, err := tarHeaderForFile(fi, link)
 		if err != nil {
 			return err
 		}
@@ -641,7 +655,7 @@ func Compress(src string, buf io.Writer) error {
 			return err
 		}
 
-		if !fi.IsDir() {
+		if fi.Mode().IsRegular() {
 			data, err := os.Open(file)
 			if err != nil {
 				return err
@@ -655,6 +669,7 @@ func Compress(src string, buf io.Writer) error {
 		}
 		return nil
 	})
+	return err
 }
 
 // Check if a string is purely numeric
