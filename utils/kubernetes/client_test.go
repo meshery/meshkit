@@ -65,7 +65,7 @@ func TestProcessConfigUnsupportedType(t *testing.T) {
 			if cfg != nil || data != nil {
 				t.Fatalf("ProcessConfig(%T) = (%v, %v), want (nil, nil)", tc.kubeConfig, cfg, data)
 			}
-			if !strings.Contains(err.Error(), tc.wantType) {
+			if !strings.Contains(err.Error(), "unsupported kubeConfig type "+tc.wantType) {
 				t.Fatalf("ProcessConfig(%T) error = %q, want substring %q", tc.kubeConfig, err.Error(), tc.wantType)
 			}
 		})
