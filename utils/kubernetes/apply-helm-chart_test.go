@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"helm.sh/helm/v3/pkg/action"
@@ -378,5 +380,76 @@ func TestApplyHelmChart_InMemoryUninstall(t *testing.T) {
 	_, err = memStorage.Get("testchart", 1)
 	if !errors.Is(err, driver.ErrReleaseNotFound) {
 		t.Fatalf("expected release to be purged (ErrReleaseNotFound), got %v", err)
+	}
+}
+
+func TestFetchHelmChart_CachesPerSource(t *testing.T) {
+	var mu sync.Mutex
+	requests := map[string]int{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests[r.URL.Path]++
+		mu.Unlock()
+		_, _ = w.Write([]byte("chart from " + r.URL.Path))
+	}))
+	t.Cleanup(ts.Close)
+
+	dir := t.TempDir()
+	// A file cached under the old, basename-only name does not record its source, so it must not be reused.
+	if err := os.WriteFile(filepath.Join(dir, "app-1.0.0.tgz"), []byte("chart from unknown source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sources := []string{"/repo-a/app-1.0.0.tgz", "/repo-b/app-1.0.0.tgz"}
+	// The second pass must be served from the cache.
+	for pass := 1; pass <= 2; pass++ {
+		for _, source := range sources {
+			path, err := fetchHelmChart(ts.URL+source, dir)
+			if err != nil {
+				t.Fatalf("pass %d: fetchHelmChart(%s) error = %v", pass, source, err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "chart from " + source; string(got) != want {
+				t.Errorf("pass %d: fetchHelmChart(%s) content = %q, want %q", pass, source, got, want)
+			}
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, source := range sources {
+		if requests[source] != 1 {
+			t.Errorf("%s was downloaded %d times, want 1", source, requests[source])
+		}
+	}
+}
+
+// The query can select the chart, so it is part of the cache key. It must not
+// reach the file name, which has to stay short, end in .tgz and hold no token.
+func TestFetchHelmChart_URLWithQuery(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("chart for " + r.URL.RawQuery))
+	}))
+	t.Cleanup(ts.Close)
+
+	dir := t.TempDir()
+	for _, query := range []string{"version=1", "version=2", "token=" + strings.Repeat("s3cret", 50)} {
+		path, err := fetchHelmChart(ts.URL+"/app.tgz?"+query, dir)
+		if err != nil {
+			t.Fatalf("fetchHelmChart(?%s) error = %v", query, err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "chart for " + query; string(got) != want {
+			t.Errorf("content = %q, want %q", got, want)
+		}
+		if name := filepath.Base(path); filepath.Ext(name) != ".tgz" || strings.ContainsAny(name, "?=") || len(name) > 100 {
+			t.Errorf("file name = %q, want a short name ending in .tgz without the query", name)
+		}
 	}
 }
