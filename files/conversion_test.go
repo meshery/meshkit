@@ -13,22 +13,32 @@ import (
 // the asserted pointer with nil, which is always nil when the assertion
 // fails, so the check never fired and a nil chart reached helm.
 func TestConvertHelmChartToKubernetesManifest_RejectsNonChart(t *testing.T) {
-	cases := map[string]interface{}{
-		"nil parsed file":        nil,
-		"wrong type":             "not a chart",
-		"typed nil chart":        (*chart.Chart)(nil),
-		"chart without metadata": &chart.Chart{},
+	cases := []struct {
+		name    string
+		parsed  interface{}
+		wantErr string
+	}{
+		{"nil parsed file", nil, "failed to get"},
+		{"wrong type", "not a chart", "failed to get"},
+		{"typed nil chart", (*chart.Chart)(nil), "failed to get"},
+		{"chart without metadata", &chart.Chart{}, "no metadata"},
+		// A chart with empty metadata passes the metadata guard. Helm then
+		// rejects it because the release name, taken from the chart name, is empty.
+		{"chart with empty metadata", &chart.Chart{Metadata: &chart.Metadata{}}, "no name provided"},
 	}
-	for name, parsed := range cases {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			defer func() {
 				if r := recover(); r != nil {
 					t.Fatalf("ConvertHelmChartToKubernetesManifest panicked: %v", r)
 				}
 			}()
-			out, err := ConvertHelmChartToKubernetesManifest(IdentifiedFile{Type: core.HelmChart, ParsedFile: parsed})
+			out, err := ConvertHelmChartToKubernetesManifest(IdentifiedFile{Type: core.HelmChart, ParsedFile: tc.parsed})
 			if err == nil {
 				t.Fatalf("expected an error, got manifest %q", out)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
 			}
 		})
 	}
@@ -48,5 +58,15 @@ func TestConvertHelmChartToKubernetesManifest_RendersChart(t *testing.T) {
 	}
 	if !strings.Contains(out, "kind: ConfigMap") {
 		t.Fatalf("expected rendered ConfigMap, got %q", out)
+	}
+}
+
+func TestConvertDockerComposeToKubernetesManifest_RejectsNonCompose(t *testing.T) {
+	_, err := ConvertDockerComposeToKubernetesManifest(IdentifiedFile{ParsedFile: "not a compose file"})
+	if err == nil {
+		t.Fatal("expected an error for a parsed file that is not a ParsedCompose")
+	}
+	if !strings.Contains(err.Error(), "ParsedCompose") {
+		t.Fatalf("expected error to name ParsedCompose, got %v", err)
 	}
 }

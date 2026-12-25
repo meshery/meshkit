@@ -27,7 +27,7 @@ func ConvertHelmChartToKubernetesManifest(file IdentifiedFile) (string, error) {
 func ConvertDockerComposeToKubernetesManifest(file IdentifiedFile) (string, error) {
 	parsedCompose, ok := file.ParsedFile.(ParsedCompose)
 	if !ok {
-		return "", fmt.Errorf("failed to get *chart.Chart from identified file")
+		return "", fmt.Errorf("failed to get ParsedCompose from identified file")
 	}
 
 	return parsedCompose.manifest, nil
