@@ -624,6 +624,9 @@ func verifyHelmUpgradeDeletions(kubeClient kube.Interface, previousManifest, upg
 		if objectMeta.GetAnnotations()[kube.ResourcePolicyAnno] == kube.KeepPolicy {
 			continue
 		}
+		if objectMeta.GetAnnotations()[release.HookAnnotation] != "" {
+			continue
+		}
 		if objectMeta.GetDeletionTimestamp() != nil {
 			continue
 		}

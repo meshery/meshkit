@@ -236,6 +236,7 @@ type upgradeTestAPI struct {
 	deleteForbidden   bool
 	getForbidden      bool
 	keepPolicy        bool
+	liveHook          bool
 	storedKeepPolicy  bool
 	getForbiddenName  string
 	survivorName      string
@@ -281,6 +282,16 @@ func TestApplyHelmChart_InMemoryUpgradeKeepPolicy(t *testing.T) {
 	}
 	if present, deletes := api.snapshot(); !present || deletes != 0 {
 		t.Fatalf("fake API state after live keep-policy upgrade = present %t, DELETE requests %d; want true and 0", present, deletes)
+	}
+}
+
+func TestApplyHelmChart_InMemoryUpgradeLiveHookExcluded(t *testing.T) {
+	api := &upgradeTestAPI{resourcePresent: true, liveHook: true, deleteForbidden: true}
+	if err := applyInMemoryUpgradeRemovingConfigMap(t, api); err != nil {
+		t.Fatalf("ApplyHelmChart() upgrade encountering live hook returned error: %v", err)
+	}
+	if present, deletes := api.snapshot(); !present || deletes != 1 {
+		t.Fatalf("fake API state after live-hook upgrade = present %t, DELETE requests %d; want true and 1", present, deletes)
 	}
 }
 
@@ -439,8 +450,15 @@ func applyInMemoryUpgradeWithOptions(t *testing.T, testAPI *upgradeTestAPI, rele
 			if testAPI.deletionTimestamp != "" && resourceName == "test-cm" {
 				object += `,"deletionTimestamp":"` + testAPI.deletionTimestamp + `"`
 			}
+			var annotations []string
 			if testAPI.keepPolicy {
-				object += `,"annotations":{"helm.sh/resource-policy":"keep"}`
+				annotations = append(annotations, `"helm.sh/resource-policy":"keep"`)
+			}
+			if testAPI.liveHook {
+				annotations = append(annotations, `"helm.sh/hook":"post-upgrade"`)
+			}
+			if len(annotations) > 0 {
+				object += `,"annotations":{` + strings.Join(annotations, ",") + `}`
 			}
 			_, _ = io.WriteString(w, object+`}}`)
 		default:
