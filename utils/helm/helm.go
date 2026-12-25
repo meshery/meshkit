@@ -378,12 +378,27 @@ func writeToWriter(w io.Writer, data []byte) error {
 		return err
 	}
 
-	if bytes.HasSuffix(trimmedData, []byte("\n---")) || bytes.Equal(trimmedData, []byte("---")) {
+	if endsWithYAMLDocSeparator(trimmedData) {
 		_, err := w.Write([]byte("\n"))
 		return err
 	}
 	_, err := w.Write([]byte("\n---\n"))
 	return err
+}
+
+func endsWithYAMLDocSeparator(data []byte) bool {
+	lastLine := data
+	if idx := bytes.LastIndexByte(data, '\n'); idx >= 0 {
+		lastLine = data[idx+1:]
+	}
+	if bytes.Equal(lastLine, []byte("---")) {
+		return true
+	}
+	if bytes.HasPrefix(lastLine, []byte("---")) {
+		rest := bytes.TrimLeft(lastLine[3:], " \t")
+		return len(rest) == 0 || rest[0] == '#'
+	}
+	return false
 }
 
 // checks if the content is a CRD

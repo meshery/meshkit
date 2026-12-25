@@ -295,3 +295,27 @@ func TestWriteToWriterFollowedByPlainManifest(t *testing.T) {
 		t.Fatalf("decoded %d documents, want 2\nmanifest:\n%s", docs, buf.String())
 	}
 }
+
+func TestWriteToWriterTrailingSeparator(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "plain doc", in: "kind: ConfigMap", want: "---\nkind: ConfigMap\n---\n"},
+		{name: "already ends with separator", in: "kind: ConfigMap\n---", want: "---\nkind: ConfigMap\n---\n"},
+		{name: "separator only", in: "---", want: "---\n"},
+		{name: "separator with comment", in: "kind: ConfigMap\n--- # end of chart", want: "---\nkind: ConfigMap\n--- # end of chart\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := writeToWriter(&buf, []byte(tc.in)); err != nil {
+				t.Fatalf("writeToWriter() error = %v", err)
+			}
+			if buf.String() != tc.want {
+				t.Fatalf("got %q, want %q", buf.String(), tc.want)
+			}
+		})
+	}
+}
