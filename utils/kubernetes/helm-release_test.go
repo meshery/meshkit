@@ -94,6 +94,12 @@ func TestLatestReleaseUsesNewestRevision(t *testing.T) {
 // store, the config to install with and the number of times the chart was downloaded.
 func onceFixture(t *testing.T) (*storage.Storage, ApplyHelmChartConfig, *int32) {
 	t.Helper()
+	return chartFixture(t, 0)
+}
+
+// chartFixture is onceFixture with a chart server that waits for delay before each download.
+func chartFixture(t *testing.T, delay time.Duration) (*storage.Storage, ApplyHelmChartConfig, *int32) {
+	t.Helper()
 	actionConfig, s := memoryActionConfig()
 	orig := newHelmActionConfig
 	t.Cleanup(func() { newHelmActionConfig = orig })
@@ -105,6 +111,7 @@ func onceFixture(t *testing.T) (*storage.Storage, ApplyHelmChartConfig, *int32) 
 	chartData := createTestChartArchive(t, "testchart", "0.1.0")
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&downloads, 1)
+		time.Sleep(delay)
 		_, _ = w.Write(chartData)
 	}))
 	t.Cleanup(ts.Close)

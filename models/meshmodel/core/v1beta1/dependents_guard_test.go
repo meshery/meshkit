@@ -17,12 +17,16 @@ import (
 )
 
 // The handler tests in helpers_test.go stub applyHelmChartFunc to capture the Helm config and to
-// inject failures. A deploy now goes through installChartOnceFunc, so by default it hands the
-// config to whatever applyHelmChartFunc currently is, and those tests keep checking the same
-// things without a cluster. Tests that care about the release lookup replace it with stubHelm.
+// inject failures. A deploy now goes through installChartOnceFunc and an explicit upgrade through
+// upgradeChartOnceFunc, so by default both hand the config to whatever applyHelmChartFunc
+// currently is, and those tests keep checking the same things without a cluster. Tests that care
+// about the release lookup or the shared upgrade replace them with stubHelm.
 func init() {
 	installChartOnceFunc = func(c *kubernetes.Client, cfg kubernetes.ApplyHelmChartConfig, _ func() bool) (kubernetes.HelmInstallOutcome, error) {
 		return kubernetes.HelmInstalled, applyHelmChartFunc(c, cfg)
+	}
+	upgradeChartOnceFunc = func(c *kubernetes.Client, cfg kubernetes.ApplyHelmChartConfig) (kubernetes.HelmUpgradeOutcome, error) {
+		return kubernetes.HelmUpgraded, applyHelmChartFunc(c, cfg)
 	}
 }
 
@@ -50,6 +54,10 @@ type fakeHelm struct {
 	onceCalls   int32
 	installs    int
 	applies     []kubernetes.ApplyHelmChartConfig
+	// shareUpgrades makes every upgrade after the first report that an overlapping call already
+	// applied it, as UpgradeHelmChartOnce does for calls that run at the same time.
+	shareUpgrades bool
+	upgrades      []kubernetes.ApplyHelmChartConfig
 }
 
 // stubHelm replaces the install, the upgrade and the kind discovery for the duration of a test.
@@ -57,8 +65,10 @@ type fakeHelm struct {
 func stubHelm(t *testing.T, served map[string]bool) *fakeHelm {
 	t.Helper()
 	f := &fakeHelm{servedKinds: served}
-	origApply, origOnce, origServed := applyHelmChartFunc, installChartOnceFunc, kindServed
-	t.Cleanup(func() { applyHelmChartFunc, installChartOnceFunc, kindServed = origApply, origOnce, origServed })
+	origApply, origOnce, origUpgrade, origServed := applyHelmChartFunc, installChartOnceFunc, upgradeChartOnceFunc, kindServed
+	t.Cleanup(func() {
+		applyHelmChartFunc, installChartOnceFunc, upgradeChartOnceFunc, kindServed = origApply, origOnce, origUpgrade, origServed
+	})
 
 	applyHelmChartFunc = func(_ *kubernetes.Client, cfg kubernetes.ApplyHelmChartConfig) error {
 		f.applies = append(f.applies, cfg)
@@ -83,6 +93,16 @@ func stubHelm(t *testing.T, served map[string]bool) *fakeHelm {
 		f.deployed = true
 		f.installs++
 		return kubernetes.HelmInstalled, nil
+	}
+	upgradeChartOnceFunc = func(c *kubernetes.Client, cfg kubernetes.ApplyHelmChartConfig) (kubernetes.HelmUpgradeOutcome, error) {
+		if f.shareUpgrades && len(f.upgrades) > 0 {
+			return kubernetes.HelmUpgradedByOverlappingCall, nil
+		}
+		if err := applyHelmChartFunc(c, cfg); err != nil {
+			return kubernetes.HelmUpgraded, err
+		}
+		f.upgrades = append(f.upgrades, cfg)
+		return kubernetes.HelmUpgraded, nil
 	}
 	kindServed = func(_ *kubernetes.Client, comp component.ComponentDefinition) bool {
 		return f.servedKinds[comp.Component.Kind]
@@ -201,7 +221,7 @@ func TestDependentsReportUnusableRelease(t *testing.T) {
 }
 
 func TestDependentsUpgradeRunsHelmUpgrade(t *testing.T) {
-	// An explicit upgrade goes straight to ApplyHelmChart, whatever the release or the cluster has.
+	// An explicit upgrade goes to UpgradeHelmChartOnce, whatever the release or the cluster has.
 	helm := stubHelm(t, map[string]bool{"InfisicalAuth": true})
 	helm.deployed = true
 
@@ -217,6 +237,40 @@ func TestDependentsUpgradeRunsHelmUpgrade(t *testing.T) {
 	}
 	if want := "Deployed dependent helm chart for auth"; summary != want {
 		t.Fatalf("summary = %q, want %q", summary, want)
+	}
+}
+
+// meshery/meshkit#1334: the components of one model upgrade the shared release at the same time.
+// One of them applies the upgrade and the others share it, and every one of them must report
+// success, not an error.
+func TestDependentsUpgradeSharedByComponentsOfAModel(t *testing.T) {
+	handlers := map[string]DependencyHandler{"artifacthub": ArtifactHub{}, "github": GitHub{}}
+	for name, h := range handlers {
+		t.Run(name, func(t *testing.T) {
+			helm := stubHelm(t, nil)
+			helm.deployed, helm.shareUpgrades = true, true
+
+			kinds := []string{"InfisicalConnection", "InfisicalAuth", "InfisicalStaticSecret", "InfisicalStaticSecret"}
+			for i, kind := range kinds {
+				summary, err := h.HandleDependents(chartComponent(kind, kind), nil, true, true)
+				if err != nil {
+					t.Fatalf("component %d (%s): unexpected error %v", i, kind, err)
+				}
+				want := "Dependent helm chart for " + kind + " was upgraded along with another component that uses the same chart"
+				if i == 0 {
+					want = "Deployed dependent helm chart for " + kind
+				}
+				if summary != want {
+					t.Fatalf("component %d summary = %q, want %q", i, summary, want)
+				}
+			}
+			if len(helm.upgrades) != 1 {
+				t.Fatalf("Helm upgrades = %d, want 1 for the whole model", len(helm.upgrades))
+			}
+			if helm.onceCalls != 0 {
+				t.Fatalf("install-once calls = %d, want 0 for an explicit upgrade", helm.onceCalls)
+			}
+		})
 	}
 }
 
