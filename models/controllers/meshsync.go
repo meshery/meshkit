@@ -132,6 +132,7 @@ func (ms *meshsync) setStatus(st MesheryControllerStatus) {
 	ms.status = st
 }
 
+//nolint:unused // readStatus is only called from status_test.go; test files are excluded from this linter.
 func (ms *meshsync) readStatus() MesheryControllerStatus {
 	ms.mx.Lock()
 	defer ms.mx.Unlock()
