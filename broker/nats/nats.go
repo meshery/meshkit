@@ -93,10 +93,49 @@ type subscriptions struct {
 	// callers wait for any in-flight teardown to finish.
 	teardown sync.Mutex
 	items    map[string][]subscription
+	durables []*durableSubscription
 }
 
 func newSubscriptions() *subscriptions {
 	return &subscriptions{items: make(map[string][]subscription)}
+}
+
+// addDurable records an active durable subscription so CloseConnection can stop
+// and drain it before closing the underlying NATS connection.
+func (s *subscriptions) addDurable(sub *durableSubscription) {
+	if s == nil || sub == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.durables = append(s.durables, sub)
+}
+
+// removeDurable unregisters a durable subscription before it is stopped.
+func (s *subscriptions) removeDurable(sub *durableSubscription) {
+	if s == nil || sub == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, existing := range s.durables {
+		if existing == sub {
+			s.durables = append(s.durables[:i], s.durables[i+1:]...)
+			return
+		}
+	}
+}
+
+// takeAllDurables removes and returns all tracked durable subscriptions.
+func (s *subscriptions) takeAllDurables() []*durableSubscription {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all := s.durables
+	s.durables = nil
+	return all
 }
 
 // add records a subscription for a subject and reports whether it was tracked.
@@ -266,24 +305,29 @@ func (n *Nats) CloseConnection() {
 	if n.closeMu != nil && n.closed != nil {
 		n.closeMu.Lock()
 		n.closed.Store(true)
+		// Stop and wait for every durable handler while holding closeMu so a
+		// concurrent SubscribeDurable cannot register between marking the
+		// connection closed and closing n.nc, and n.nc is not closed until
+		// all durable handlers have finished.
+		if n.subs != nil {
+			for _, entry := range n.subs.takeAll() {
+				_ = entry.close()
+			}
+			for _, durable := range n.subs.takeAllDurables() {
+				_ = durable.Unsubscribe()
+			}
+		}
+		if n.nc != nil {
+			n.nc.Close()
+		}
 		n.closeMu.Unlock()
 	}
 	// Cancel background go routines first
 	if n.cancel != nil {
 		n.cancel()
 	}
-	if n.subs != nil {
-		n.subs.teardown.Lock()
-		for _, entry := range n.subs.takeAll() {
-			_ = entry.close()
-		}
-		n.subs.teardown.Unlock()
-	}
 	if n.wg != nil {
 		n.wg.Wait()
-	}
-	if n.nc != nil {
-		n.nc.Close()
 	}
 }
 
