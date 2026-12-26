@@ -1598,8 +1598,8 @@ func TestKubernetesAndTimingCoverage(t *testing.T) {
 		},
 	}
 	_, long, probable, remedy = ParseKubeStatusErr(noCauseErr)
-	if len(long) != 1 || len(probable) != 2 || len(remedy) != 2 {
-		t.Fatalf("expected ParseKubeStatusErr to repeat reason guidance when no causes exist, got long=%v probable=%v remedy=%v", long, probable, remedy)
+	if len(long) != 1 || len(probable) != 1 || len(remedy) != 1 {
+		t.Fatalf("expected ParseKubeStatusErr to give the reason guidance once when no causes exist, got long=%v probable=%v remedy=%v", long, probable, remedy)
 	}
 
 	var logBuffer bytes.Buffer
