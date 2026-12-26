@@ -88,6 +88,20 @@ Intentionally reusable across Meshery services and tools:
   any explicitly supplied binding. When carrying a volume binding forward, or
   when the manifest names the same volume as the live claim, `ApplyManifest` also
   retains the volume controller's binding annotations that the manifest omits.
+  The same replacement keeps fields the API server filled in on create, such
+  as the default service account and token volume. For a claim's storage class,
+  and a Pod's token volume, pull secrets and priority class name, MeshKit carries
+  the live value forward when the manifest omits it, managed fields record the
+  object's spec and no manager owns the field (for the token volume, that volume).
+  A storage class counts as explicit only
+  when the managed fields entry that owns it also owns `accessModes`, meaning it
+  was set at create; otherwise, as with a retroactively assigned class, it is
+  carried too.
+  Kubernetes validates the replacement if the field was managed explicitly or
+  the object lacks that field history. The default
+  `not-ready`/`unreachable` tolerations are not copied, because DefaultTolerationSeconds
+  adds them again on update. Fields from third-party webhooks, RuntimeClass scheduling
+  and `matchLabelKeys` affinity are outside this handling.
   Known cloud plugins (`aws eks get-token`, `aws-iam-authenticator`,
   `gke-gcloud-auth-plugin --use_application_default_credentials`) are instead replaced
   by in-process token minting in `utils/kubernetes/cloudauth`, the only package that
@@ -145,7 +159,9 @@ Intentionally reusable across Meshery services and tools:
   GitHub); `registry/` holds spreadsheet-driven registry tooling; `files/` handles file
   identification, sanitization, and conversion; `utils/walker/` crawls remote repositories
   for import and is documented in [../git-walkers.md](../git-walkers.md); `config/`, `schema/`, `schemas/`,
-  `validator/`, `orchestration/`, and `encoding/` round out the shared surface.
+  `validator/`, `orchestration/`, and `encoding/` round out the shared surface. `schema/cel`
+  evaluates a CRD-derived component schema's CEL rules (`x-kubernetes-validations`) against a
+  configuration; its package doc covers the behavior.
 - `generators/github` downloads and unpacks each source into a directory of its own
   (`os.MkdirTemp`) and removes it before `GetPackage` returns; the package keeps its
   manifest in memory for `GenerateComponents`. Never work directly in the shared
@@ -153,6 +169,23 @@ Intentionally reusable across Meshery services and tools:
   anything already there (a stray `Chart.yaml`, other programs' symlinks) would be read
   as part of the package (meshery/meshery#10504). `generators/github/temp_dir_test.go`
   checks that generation leaves the temp root as it found it.
+
+## Helm chart export
+
+[`converter/helm.go`](../../converter/helm.go) escapes every `{{` in the generated
+Kubernetes manifest so Helm reproduces the original text when it renders the chart.
+This preserves expressions embedded in Kubernetes configuration, such as Prometheus
+alert messages. It also leaves intentional Helm expressions such as `{{ .Values.x }}`
+as literal text. The exported chart supplies no values for those expressions.
+
+The converter writes a single `templates/manifest.yaml` when the escaped manifest
+fits within Helm's per-file limit. Larger manifests are split between YAML documents
+into numbered template files. Measuring after escaping accounts for the extra bytes
+in the templates Helm reads.
+
+[`converter/tests/helm_render_test.go`](../../converter/tests/helm_render_test.go) renders
+the packaged chart and checks the resulting manifest, including when escaping makes
+a multi-resource design large enough to split.
 
 ## Executable entrypoints (`cmd/`)
 

@@ -196,17 +196,22 @@ func ReadFileSource(uri string) (string, error) {
 // ReadRemoteFile takes in the location of a remote file
 // in the format 'http://location/of/file' or 'https://location/file'
 // and returns the content of the file if the location is valid and
-// no error occurs
+// no error occurs. A 404 answer returns ErrRemoteFileNotFound and any other
+// non-2xx answer returns ErrReadingRemoteFile.
 func ReadRemoteFile(url string) (string, error) {
 	response, err := http.Get(url)
 	if err != nil {
 		return " ", err
 	}
+	defer func() { _ = response.Body.Close() }()
+
 	if response.StatusCode == http.StatusNotFound {
 		return " ", ErrRemoteFileNotFound(url)
 	}
-
-	defer func() { _ = response.Body.Close() }()
+	// Any other non-2xx answer (403, 500, ...) is an error page, not the file.
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return " ", ErrReadingRemoteFile(fmt.Errorf("unexpected status %d from %s", response.StatusCode, url))
+	}
 
 	buf := new(bytes.Buffer)
 	_, err = io.Copy(buf, response.Body)
@@ -361,6 +366,9 @@ func WriteToFile(path string, content string) error {
 
 	_, err = file.WriteString(content)
 	if err != nil {
+		if closeErr := file.Close(); closeErr != nil {
+			return ErrWriteFile(errors.Join(err, closeErr), path)
+		}
 		return ErrWriteFile(err, path)
 	}
 	// Close the file to save the changes.
@@ -616,18 +624,32 @@ func ReadSVGData(baseDir, path string) (string, error) {
 	}
 	return string(svgData), nil
 }
-func Compress(src string, buf io.Writer) error {
+func Compress(src string, buf io.Writer) (err error) {
 	zr := gzip.NewWriter(buf)
-	defer func() { _ = zr.Close() }()
 	tw := tar.NewWriter(zr)
-	defer func() { _ = tw.Close() }()
+	defer func() {
+		if cerr := tw.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+		if cerr := zr.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
 
-	return filepath.Walk(src, func(file string, fi os.FileInfo, err error) error {
+	err = filepath.Walk(src, func(file string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 
-		header, err := tarHeaderForFile(fi, file)
+		link := ""
+		if fi.Mode()&os.ModeSymlink != 0 {
+			link, err = os.Readlink(file)
+			if err != nil {
+				return err
+			}
+		}
+
+		header, err := tarHeaderForFile(fi, link)
 		if err != nil {
 			return err
 		}
@@ -642,7 +664,7 @@ func Compress(src string, buf io.Writer) error {
 			return err
 		}
 
-		if !fi.IsDir() {
+		if fi.Mode().IsRegular() {
 			data, err := os.Open(file)
 			if err != nil {
 				return err
@@ -656,6 +678,7 @@ func Compress(src string, buf io.Writer) error {
 		}
 		return nil
 	})
+	return err
 }
 
 // Check if a string is purely numeric
