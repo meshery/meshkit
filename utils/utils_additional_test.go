@@ -1081,3 +1081,20 @@ func TestCompressDirSymlink(t *testing.T) {
 		t.Fatal("dir symlink entry not found")
 	}
 }
+
+func TestCombineErrorsSkipsNilEntries(t *testing.T) {
+	for _, errs := range [][]error{nil, {}} {
+		if err := CombineErrors(errs, ", "); err != nil {
+			t.Fatalf("expected nil for %#v, got %v", errs, err)
+		}
+	}
+
+	if err := CombineErrors([]error{nil, nil}, ", "); err != nil {
+		t.Fatalf("expected nil for a slice of only nil errors, got %v", err)
+	}
+
+	err := CombineErrors([]error{errors.New("a"), nil, errors.New("b")}, ", ")
+	if err == nil || err.Error() != "a, b" {
+		t.Fatalf("expected %q, got %v", "a, b", err)
+	}
+}
