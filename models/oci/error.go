@@ -35,9 +35,9 @@ func ErrSavingImage(err error) error {
 		ErrSavingImageCode,
 		errors.Alert,
 		[]string{"Failed to save image"},
-		[]string{"An error occurred while saving the image."},
-		[]string{"Possible issues with file system, insufficient disk space, , other IO errors."},
-		[]string{"Check the file system permissions and available disk space.", "Ensure the file path is correct and accessible.", "Check for any underlying IO errors."},
+		[]string{fmt.Sprintf("An error occurred while saving the image: %v", err)},
+		[]string{"Possible issues with file system, insufficient disk space, or other IO errors"},
+		[]string{"Check the file system permissions and available disk space", "Ensure the file path is correct and accessible", "Check for any underlying IO errors"},
 	)
 }
 func ErrReadingFile(err error) error {
@@ -60,9 +60,9 @@ func ErrCreateLayer(err error) error {
 		ErrCreateLayerCode,
 		errors.Alert,
 		[]string{"Failed to create layer"},
-		[]string{"An error occurred while creating the layer for the image."},
-		[]string{"Possible issues with file system, incorrect layer type, or other IO errors."},
-		[]string{"Check the file system permissions and paths.", "Ensure the layer type is correct.", "Check for any underlying IO errors."},
+		[]string{fmt.Sprintf("An error occurred while creating the layer for the image: %v", err)},
+		[]string{"Possible issues with file system, incorrect layer type, or other IO errors"},
+		[]string{"Check the file system permissions and paths", "Ensure the layer type is correct", "Check for any underlying IO errors"},
 	)
 }
 func ErrUnTaringLayer(err error) error {
