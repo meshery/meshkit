@@ -169,6 +169,10 @@ Intentionally reusable across Meshery services and tools:
   anything already there (a stray `Chart.yaml`, other programs' symlinks) would be read
   as part of the package (meshery/meshery#10504). `generators/github/temp_dir_test.go`
   checks that generation leaves the temp root as it found it.
+- `utils/kubernetes/` builds Kubernetes clients and applies manifests and Helm charts; how
+  `ApplyHelmChart` picks install or upgrade from the release's state, recovers abandoned pending
+  releases, and classifies its errors (mapped to Meshery Operator errors in
+  `models/controllers/`) is documented in [../helm-releases.md](../helm-releases.md).
 
 ## Helm chart export
 
