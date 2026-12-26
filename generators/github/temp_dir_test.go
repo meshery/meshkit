@@ -175,7 +175,7 @@ func TestGitFileInterceptorUnpacksUnderWorkDir(t *testing.T) {
 	}
 
 	var manifest bytes.Buffer
-	if err := fileInterceptor(&manifest, workDir)(walkerFile(archive)); err != nil {
+	if err := fileInterceptor(newManifestSink(&manifest), workDir)(walkerFile(archive)); err != nil {
 		t.Fatalf("fileInterceptor: %v", err)
 	}
 	if !bytes.Contains(manifest.Bytes(), []byte("kind: CustomResourceDefinition")) {
