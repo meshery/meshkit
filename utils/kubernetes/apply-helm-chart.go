@@ -1,10 +1,12 @@
 package kubernetes
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -15,8 +17,13 @@ import (
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/getter"
 	"helm.sh/helm/v3/pkg/kube"
+	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/repo"
+	"helm.sh/helm/v3/pkg/storage/driver"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
+	"k8s.io/cli-runtime/pkg/resource"
 )
 
 // HelmDriver is the type for helm drivers
@@ -285,8 +292,27 @@ func (c *Client) ApplyHelmChart(cfg ApplyHelmChartConfig) error {
 		}
 	}
 
-	if err := generateAction(actionConfig, cfg)(helmChart); err != nil {
+	var previousManifest string
+	if cfg.Action == UPGRADE && !cfg.DryRun {
+		previousRelease, err := getPreviousReleaseForUpgrade(actionConfig, cfg.ReleaseName)
+		if err != nil {
+			return ErrApplyHelmChart(err)
+		}
+		previousManifest = previousRelease.Manifest
+	}
+
+	upgradedRelease, err := generateAction(actionConfig, cfg)(helmChart)
+	if err != nil {
 		return ErrApplyHelmChart(err)
+	}
+
+	if cfg.Action == UPGRADE && !cfg.DryRun {
+		if upgradedRelease == nil {
+			return ErrApplyHelmChart(fmt.Errorf("Helm release upgrade completed, but did not return an upgraded release for deletion verification"))
+		}
+		if err := verifyHelmUpgradeDeletions(actionConfig.KubeClient, previousManifest, upgradedRelease.Manifest, cfg.Namespace); err != nil {
+			return ErrApplyHelmChart(err)
+		}
 	}
 
 	return nil
@@ -486,20 +512,18 @@ func withHelmSQLConnectionString(connectionString string, initialize func() erro
 // The intention is to create a factory function which creates a layer of abstraction
 // on top of helm actions making them follow the same interface, hence easing extending
 // the number of supported helm actions
-func generateAction(actionConfig *action.Configuration, cfg ApplyHelmChartConfig) func(*chart.Chart) error {
+func generateAction(actionConfig *action.Configuration, cfg ApplyHelmChartConfig) func(*chart.Chart) (*release.Release, error) {
 	switch cfg.Action {
 	case UNINSTALL:
-		return func(c *chart.Chart) error {
+		return func(c *chart.Chart) (*release.Release, error) {
 			act := action.NewUninstall(actionConfig)
 
 			act.DryRun = cfg.DryRun
-			if _, err := act.Run(cfg.ReleaseName); err != nil {
-				return ErrApplyHelmChart(err)
-			}
-			return nil
+			_, err := act.Run(cfg.ReleaseName)
+			return nil, err
 		}
 	case UPGRADE:
-		return func(c *chart.Chart) error {
+		return func(c *chart.Chart) (*release.Release, error) {
 			act := action.NewUpgrade(actionConfig)
 			act.Namespace = cfg.Namespace
 			act.DryRun = cfg.DryRun
@@ -507,24 +531,167 @@ func generateAction(actionConfig *action.Configuration, cfg ApplyHelmChartConfig
 			if releaseName == "" {
 				releaseName = c.Name()
 			}
-			if _, err := act.Run(releaseName, c, cfg.OverrideValues); err != nil {
-				return ErrApplyHelmChart(err)
-			}
-			return nil
+			return act.Run(releaseName, c, cfg.OverrideValues)
 		}
 	default:
-		return func(c *chart.Chart) error {
+		return func(c *chart.Chart) (*release.Release, error) {
 			act := action.NewInstall(actionConfig)
 			act.ReleaseName = cfg.ReleaseName
 			act.CreateNamespace = cfg.CreateNamespace
 			act.Namespace = cfg.Namespace
 			act.DryRun = cfg.DryRun
-			if _, err := act.Run(c, cfg.OverrideValues); err != nil {
-				return ErrApplyHelmChart(err)
-			}
-			return nil
+			return act.Run(c, cfg.OverrideValues)
 		}
 	}
+}
+
+func getPreviousReleaseForUpgrade(actionConfig *action.Configuration, releaseName string) (*release.Release, error) {
+	latest, err := action.NewGet(actionConfig).Run(releaseName)
+	if err != nil {
+		return nil, err
+	}
+	if latest == nil {
+		return nil, fmt.Errorf("previous release %q not found", releaseName)
+	}
+	if latest.Info != nil && (latest.Info.Status == release.StatusFailed || latest.Info.Status == release.StatusSuperseded) && actionConfig.Releases != nil {
+		deployed, err := actionConfig.Releases.Deployed(releaseName)
+		if err == nil {
+			if deployed != nil {
+				return deployed, nil
+			}
+		} else if !errors.Is(err, driver.ErrNoDeployedReleases) {
+			return nil, err
+		}
+	}
+	return latest, nil
+}
+
+type helmResourceIdentity struct {
+	group     string
+	kind      string
+	namespace string
+	name      string
+}
+
+func verifyHelmUpgradeDeletions(kubeClient kube.Interface, previousManifest, upgradedManifest, namespace string) error {
+	previousResources, err := kubeClient.Build(strings.NewReader(previousManifest), false)
+	if err != nil {
+		return fmt.Errorf("Helm release upgrade completed, but unable to inspect the previous release manifest: %w", err)
+	}
+	upgradedResources, err := kubeClient.Build(strings.NewReader(upgradedManifest), false)
+	if err != nil {
+		return fmt.Errorf("Helm release upgrade completed, but unable to inspect the upgraded release manifest: %w", err)
+	}
+
+	upgradedIdentities := make(map[helmResourceIdentity]struct{}, len(upgradedResources))
+	for _, info := range upgradedResources {
+		identity, err := getHelmResourceIdentity(info, namespace)
+		if err != nil {
+			return fmt.Errorf("Helm release upgrade completed, but unable to identify an upgraded resource: %w", err)
+		}
+		upgradedIdentities[identity] = struct{}{}
+	}
+
+	var survivors []string
+	var lookupErrors []string
+	for _, info := range previousResources {
+		isHook, err := isHelmHook(info)
+		if err != nil {
+			return fmt.Errorf("Helm release upgrade completed, but unable to inspect a previous resource: %w", err)
+		}
+		if isHook {
+			continue
+		}
+
+		identity, err := getHelmResourceIdentity(info, namespace)
+		if err != nil {
+			return fmt.Errorf("Helm release upgrade completed, but unable to identify a previous resource: %w", err)
+		}
+		if _, stillInRelease := upgradedIdentities[identity]; stillInRelease {
+			continue
+		}
+
+		identifier := formatHelmResourceIdentity(identity, info)
+		if err := info.Get(); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			lookupErrors = append(lookupErrors, fmt.Sprintf("%s: %v", identifier, err))
+			continue
+		}
+
+		objectMeta, err := meta.Accessor(info.Object)
+		if err != nil {
+			lookupErrors = append(lookupErrors, fmt.Sprintf("%s: unable to inspect resource metadata: %v", identifier, err))
+			continue
+		}
+		if objectMeta.GetAnnotations()[kube.ResourcePolicyAnno] == kube.KeepPolicy {
+			continue
+		}
+		if objectMeta.GetAnnotations()[release.HookAnnotation] != "" {
+			continue
+		}
+		if objectMeta.GetDeletionTimestamp() != nil {
+			continue
+		}
+		survivors = append(survivors, identifier)
+	}
+
+	var problems []string
+	if len(lookupErrors) > 0 {
+		sort.Strings(lookupErrors)
+		problems = append(problems, "unable to verify deletion of previous resources: "+strings.Join(lookupErrors, "; "))
+	}
+	if len(survivors) > 0 {
+		sort.Strings(survivors)
+		problems = append(problems, "these removed resources remain and may not have been deleted: "+strings.Join(survivors, ", "))
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("Helm release upgrade completed, but %s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func isHelmHook(info *resource.Info) (bool, error) {
+	objectMeta, err := meta.Accessor(info.Object)
+	if err != nil {
+		return false, err
+	}
+	return objectMeta.GetAnnotations()[release.HookAnnotation] != "", nil
+}
+
+func getHelmResourceIdentity(info *resource.Info, defaultNamespace string) (helmResourceIdentity, error) {
+	if info == nil || info.Mapping == nil {
+		return helmResourceIdentity{}, fmt.Errorf("resource has no REST mapping")
+	}
+	gvk := info.Mapping.GroupVersionKind
+	resourceNamespace := info.Namespace
+	if !info.Namespaced() {
+		resourceNamespace = ""
+	} else if resourceNamespace == "" {
+		resourceNamespace = defaultNamespace
+	}
+	return helmResourceIdentity{
+		group:     gvk.Group,
+		kind:      gvk.Kind,
+		namespace: resourceNamespace,
+		name:      info.Name,
+	}, nil
+}
+
+func formatHelmResourceIdentity(identity helmResourceIdentity, info *resource.Info) string {
+	namespace := identity.namespace
+	if namespace == "" {
+		namespace = "<cluster>"
+	}
+	groupVersion := identity.group
+	if info != nil && info.Mapping != nil {
+		groupVersion = info.Mapping.GroupVersionKind.GroupVersion().String()
+	}
+	if groupVersion == "" {
+		return fmt.Sprintf("%s %s/%s", identity.kind, namespace, identity.name)
+	}
+	return fmt.Sprintf("%s/%s %s/%s", groupVersion, identity.kind, namespace, identity.name)
 }
 
 // createHelmPathFromHelmChartLocation takes in the HelmChartLocation and returns the
