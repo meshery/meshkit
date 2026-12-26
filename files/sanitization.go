@@ -82,6 +82,13 @@ func SanitizeFile(data []byte, fileName string, tempDir string, validExts map[st
 
 }
 
+// isRootDirEntry reports whether an archive entry is the "." or "./" directory
+// entry that names the extraction root itself. Other names that resolve to the
+// root, such as "sub/..", are not matched, so the containment check rejects them.
+func isRootDirEntry(name string, isDir bool) bool {
+	return isDir && strings.TrimSuffix(name, "/") == "."
+}
+
 // ExtractTar extracts reader into outputDir, treating the tar stream as gzip-compressed
 // when archiveFile ends in .gz or .tgz.
 func ExtractTar(reader io.Reader, archiveFile string, outputDir string) error {
@@ -127,6 +134,14 @@ func extractTar(reader io.Reader, gzipped bool, outputDir string) error {
 		absTargetPath, err := filepath.Abs(targetPath)
 		if err != nil {
 			return fmt.Errorf("failed to resolve absolute path: %v", err)
+		}
+		// A "./" directory entry (written by tar -C dir .) names the output
+		// directory itself, which already exists, so there is nothing to extract
+		// for it. Any other entry that resolves to the root is still rejected below.
+		// The type flag decides, not FileInfo().IsDir(): that also reports a directory
+		// for a regular file whose mode carries the directory bit.
+		if isRootDirEntry(header.Name, header.Typeflag == tar.TypeDir) {
+			continue
 		}
 		// Ensure the absolute target path is within the absolute output directory
 		if !strings.HasPrefix(absTargetPath, absOutputDir+string(filepath.Separator)) {
@@ -197,6 +212,11 @@ func ExtractZipFromBytes(data []byte, outputDir string) error {
 		absFilePath, err := filepath.Abs(filePath)
 		if err != nil {
 			return fmt.Errorf("failed to resolve absolute path: %w", err)
+		}
+		// A "./" directory entry names the output directory itself, which already
+		// exists. Any other entry that resolves to the root is still rejected below.
+		if isRootDirEntry(file.Name, file.FileInfo().IsDir()) {
+			continue
 		}
 		// Ensure the absolute file path is within the absolute output directory
 		if !strings.HasPrefix(absFilePath, absOutputDir+string(filepath.Separator)) {
