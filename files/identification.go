@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/meshery/meshkit/encoding"
 	"github.com/meshery/meshkit/models/oci"
 	"github.com/meshery/meshkit/utils"
 	"github.com/meshery/meshkit/utils/kubernetes/kompose"
@@ -157,7 +156,7 @@ func ParseCompressedOCIArtifactIntoDesign(artifact []byte) (*pattern.PatternFile
 
 	var patternFile pattern.PatternFile
 
-	err = encoding.Unmarshal([]byte(design.Content), &patternFile)
+	err = unmarshalDesignContent([]byte(design.Content), &patternFile)
 
 	if err != nil {
 		return nil, ErrDecodePattern(err)
