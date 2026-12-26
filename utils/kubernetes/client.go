@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -130,7 +131,7 @@ func ProcessConfig(kubeConfig interface{}, outputPath string) (*clientcmdapi.Con
 	case []byte:
 		config, err = clientcmd.Load(v)
 	default:
-		return nil, nil, ErrLoadConfig(err)
+		return nil, nil, ErrLoadConfig(fmt.Errorf("unsupported kubeConfig type %T", kubeConfig))
 	}
 	if err != nil {
 		return nil, nil, ErrLoadConfig(err)

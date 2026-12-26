@@ -44,3 +44,30 @@ users:
 		t.Fatalf("detectKubeConfig() error = %q, want error for explicit proxy %q", err, invalidProxyURL)
 	}
 }
+
+func TestProcessConfigUnsupportedType(t *testing.T) {
+	cases := []struct {
+		name       string
+		kubeConfig interface{}
+		wantType   string
+	}{
+		{name: "nil", kubeConfig: nil, wantType: "<nil>"},
+		{name: "int", kubeConfig: 42, wantType: "int"},
+		{name: "struct", kubeConfig: struct{}{}, wantType: "struct {}"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, data, err := ProcessConfig(tc.kubeConfig, "")
+			if err == nil {
+				t.Fatalf("ProcessConfig(%T) error = nil, want unsupported type error", tc.kubeConfig)
+			}
+			if cfg != nil || data != nil {
+				t.Fatalf("ProcessConfig(%T) = (%v, %v), want (nil, nil)", tc.kubeConfig, cfg, data)
+			}
+			if !strings.Contains(err.Error(), "unsupported kubeConfig type "+tc.wantType) {
+				t.Fatalf("ProcessConfig(%T) error = %q, want substring %q", tc.kubeConfig, err.Error(), tc.wantType)
+			}
+		})
+	}
+}
