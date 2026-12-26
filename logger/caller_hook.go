@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -28,7 +29,7 @@ var (
 func SetDefaultCallerSkippedPaths(paths []string) {
 	defaultCallerSkippedPathsMu.Lock()
 	defer defaultCallerSkippedPathsMu.Unlock()
-	defaultCallerSkippedPaths = paths
+	defaultCallerSkippedPaths = slices.Clone(paths)
 }
 
 // Levels returns the levels this hook should be applied to
