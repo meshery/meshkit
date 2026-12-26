@@ -227,13 +227,18 @@ with its original bytes and then terminated when:
 - the handler calls `Nak` on the last delivery (`MaxDeliver` reached),
 - the payload does not decode into a `broker.Message`.
 
+Termination only happens when the DLQ copy succeeds. If the DLQ publish fails,
+the error is returned and the message is left unacked in the primary stream, so
+JetStream redelivers it after `AckWait`. That redelivery guarantee holds only
+below `MaxDeliver`: JetStream does not redeliver past `MaxDeliver`, so a message
+that fails to dead-letter on its last delivery stays preserved (unterminated) in
+the primary stream for replay or manual recovery after the DLQ recovers, rather
+than being silently terminated or lost.
+
 The DLQ stream caps `Duplicates` at its own 7-day retention. Each copy is
-logged. A failed copy is logged and the message is terminated anyway: the
-server would drop a `Nak` on the last delivery. Turning a `Term` into a
-redelivery would run the handler again on a message it rejected. A handler that
-never answers on its last delivery is not copied: the server drops it without
-telling the subscriber. Without `DLQSubject` these messages are only
-terminated. Nothing in MeshKit reads the DLQ yet.
+logged. A handler that never answers on its last delivery is not copied: the
+server drops it without telling the subscriber. Without `DLQSubject` these
+messages are only terminated. Nothing in MeshKit reads the DLQ yet.
 
 ### Errors
 
