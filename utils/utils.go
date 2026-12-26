@@ -366,6 +366,9 @@ func WriteToFile(path string, content string) error {
 
 	_, err = file.WriteString(content)
 	if err != nil {
+		if closeErr := file.Close(); closeErr != nil {
+			return ErrWriteFile(errors.Join(err, closeErr), path)
+		}
 		return ErrWriteFile(err, path)
 	}
 	// Close the file to save the changes.
