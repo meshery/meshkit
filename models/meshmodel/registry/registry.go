@@ -15,6 +15,8 @@ import (
 	"github.com/meshery/schemas/models/v1beta1/category"
 	connectionv1beta1 "github.com/meshery/schemas/models/v1beta1/connection"
 	"github.com/meshery/schemas/models/v1beta1/model"
+	modelv1beta2 "github.com/meshery/schemas/models/v1beta2/model"
+	"github.com/meshery/schemas/models/v1beta3"
 	"github.com/meshery/schemas/models/v1beta3/component"
 	connectionv1beta3 "github.com/meshery/schemas/models/v1beta3/connection"
 	"golang.org/x/text/cases"
@@ -191,8 +193,9 @@ func (rm *RegistryManager) GetRegistrant(e entity.Entity) connectionv1beta3.Conn
 
 // RegistrantHostToV1beta3 adapts the schema-fixed v1beta1 registrant/host
 // connection (e.g. model.ModelDefinition.Registrant) to the v1beta3 connection
-// type now exposed by the registry API. Only the fields backed by the
-// `connections` table are carried over. Consumers (e.g. Meshery) that hold a
+// type now exposed by the registry API. Every field backed by the
+// `connections` table is carried over, timestamps and organization included,
+// so a registrant read from the database keeps them. Consumers (e.g. Meshery) that hold a
 // v1beta1 registrant should use this helper to build the v1beta3 host passed to
 // RegisterEntity.
 func RegistrantHostToV1beta3(c connectionv1beta1.Connection) connectionv1beta3.Connection {
@@ -206,7 +209,55 @@ func RegistrantHostToV1beta3(c connectionv1beta1.Connection) connectionv1beta3.C
 		Metadata:       c.Metadata,
 		Status:         connectionv1beta3.ConnectionStatus(c.Status),
 		Owner:          c.UserID,
+		CreatedAt:      c.CreatedAt,
+		UpdatedAt:      c.UpdatedAt,
+		DeletedAt:      c.DeletedAt,
 		SchemaVersion:  c.SchemaVersion,
+		OrganizationID: organizationID(c.OrganizationID),
+	}
+}
+
+// organizationID dereferences the optional v1beta1 organization id; the v1beta3
+// connection holds it by value, so a missing one becomes the zero UUID.
+func organizationID(id *uuid.UUID) uuid.UUID {
+	if id == nil {
+		return uuid.Nil
+	}
+	return *id
+}
+
+// ModelDefinitionToV1beta2 adapts the v1beta1 model persisted in the
+// `model_dbs` table (and decoded from model packages) to the v1beta2 model
+// that v1beta3 ComponentDefinition.Model now embeds. Apart from the camelCase
+// wire format, the two structs differ only in Registrant, which is adapted
+// with RegistrantHostToV1beta3; every other field carries over as is, except
+// SchemaVersion, which names the v1beta2 model (v1beta3.ModelSchemaVersion) so
+// the label matches the camelCase body. The model's ID does not depend on its
+// schema version (meshery/schemas#1455), so the v1beta2 model resolves to the
+// same model_dbs row as the v1beta1 model it came from. Metadata is converted
+// in place, so the returned model shares it with m.
+func ModelDefinitionToV1beta2(m model.ModelDefinition) *modelv1beta2.ModelDefinition {
+	return &modelv1beta2.ModelDefinition{
+		ID:                 m.ID,
+		SchemaVersion:      v1beta3.ModelSchemaVersion,
+		Version:            m.Version,
+		Name:               m.Name,
+		DisplayName:        m.DisplayName,
+		Description:        m.Description,
+		Status:             modelv1beta2.ModelDefinitionStatus(m.Status),
+		CategoryId:         m.CategoryId,
+		Registrant:         RegistrantHostToV1beta3(m.Registrant),
+		RegistrantId:       m.RegistrantId,
+		Category:           m.Category,
+		SubCategory:        m.SubCategory,
+		Metadata:           (*modelv1beta2.ModelDefinition_Metadata)(m.Metadata),
+		Model:              modelv1beta2.Model(m.Model),
+		ComponentsCount:    m.ComponentsCount,
+		RelationshipsCount: m.RelationshipsCount,
+		CreatedAt:          m.CreatedAt,
+		UpdatedAt:          m.UpdatedAt,
+		Components:         m.Components,
+		Relationships:      m.Relationships,
 	}
 }
 
@@ -228,26 +279,38 @@ func RegistrantHostToV1beta1(h connectionv1beta3.Connection) connectionv1beta1.C
 	}
 }
 
-// to be removed
+// GetRegistrants returns paginated registrant connections and the filtered total count.
 func (rm *RegistryManager) GetRegistrants(f *models.HostFilter) ([]models.MeshModelHostsWithEntitySummary, int64, error) {
+	if rm == nil || rm.db == nil {
+		return nil, 0, fmt.Errorf("registry manager database is nil")
+	}
+	if f == nil {
+		f = &models.HostFilter{}
+	}
+
 	var result []models.MesheryHostSummaryDB
-	var totalConnectionsCount int64
+	var registrantCount int64
 	db := rm.db
 
-	query := db.Table("connections c").
-		Count(&totalConnectionsCount).
+	baseQuery := db.Table("connections c").
 		Select("c.*, " +
-			"COUNT(CASE WHEN r.type = 'component' THEN 1 END)  AS components, " +
-			"COUNT(CASE WHEN r.type = 'model' THEN 1 END) AS models," +
+			"COUNT(CASE WHEN r.type = 'component' THEN 1 END) AS components, " +
+			"COUNT(CASE WHEN r.type = 'model' THEN 1 END) AS models, " +
 			"COUNT(CASE WHEN r.type = 'relationship' THEN 1 END) AS relationships, " +
 			"COUNT(CASE WHEN r.type = 'policy' THEN 1 END) AS policies").
 		Joins("LEFT JOIN registries r ON c.id = r.registrant_id").
-		Group("c.id")
+		Group("c.id").
+		Having("COUNT(CASE WHEN r.type = 'model' THEN 1 END) > 0")
 
 	if f.DisplayName != "" {
-		query = query.Where("kind LIKE ?", "%"+f.DisplayName+"%")
+		baseQuery = baseQuery.Where("c.kind LIKE ?", "%"+f.DisplayName+"%")
 	}
 
+	if err := db.Table("(?) AS registrants", baseQuery).Count(&registrantCount).Error; err != nil {
+		return nil, 0, err
+	}
+
+	query := baseQuery
 	if f.OrderOn != "" {
 		if f.Sort == "desc" {
 			query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: f.OrderOn}, Desc: true})
@@ -255,41 +318,33 @@ func (rm *RegistryManager) GetRegistrants(f *models.HostFilter) ([]models.MeshMo
 			query = query.Order(f.OrderOn)
 		}
 	} else {
-		query = query.Order("kind")
+		query = query.Order("c.kind")
 	}
 
-	query = query.Offset(f.Offset)
+	if f.Offset > 0 {
+		query = query.Offset(f.Offset)
+	}
 	if f.Limit != 0 {
 		query = query.Limit(f.Limit)
 	}
 
-	err := query.Scan(&result).Error
-
-	if err != nil {
+	if err := query.Scan(&result).Error; err != nil {
 		return nil, 0, err
 	}
 
-	var response []models.MeshModelHostsWithEntitySummary
-	nonRegistantCount := int64(0)
+	response := make([]models.MeshModelHostsWithEntitySummary, 0, len(result))
 	for _, r := range result {
-
-		if r.Models == 0 {
-			nonRegistantCount++
-			continue
-		}
-
 		res := models.MeshModelHostsWithEntitySummary{
 			Connection: r.Connection,
 			Summary: models.EntitySummary{
 				Models:        r.Models,
 				Components:    r.Components,
 				Relationships: r.Relationships,
+				Policies:      r.Policies,
 			},
 		}
 		response = append(response, res)
 	}
-
-	registrantCount := (totalConnectionsCount - nonRegistantCount)
 
 	return response, registrantCount, nil
 }

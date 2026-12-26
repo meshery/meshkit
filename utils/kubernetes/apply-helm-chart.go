@@ -503,7 +503,11 @@ func generateAction(actionConfig *action.Configuration, cfg ApplyHelmChartConfig
 			act := action.NewUpgrade(actionConfig)
 			act.Namespace = cfg.Namespace
 			act.DryRun = cfg.DryRun
-			if _, err := act.Run(c.Name(), c, cfg.OverrideValues); err != nil {
+			releaseName := cfg.ReleaseName
+			if releaseName == "" {
+				releaseName = c.Name()
+			}
+			if _, err := act.Run(releaseName, c, cfg.OverrideValues); err != nil {
 				return ErrApplyHelmChart(err)
 			}
 			return nil
@@ -591,12 +595,15 @@ func createHelmIndex(repo string) (*HelmIndex, error) {
 	// helm repository path will alaways be variable hence,
 	// #nosec
 	resp, err := http.Get(url)
-	if err != nil || resp.StatusCode != http.StatusOK {
+	if err != nil {
 		return nil, ErrHelmRepositoryNotFound(repo, err)
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
+	if resp.StatusCode != http.StatusOK {
+		return nil, ErrHelmRepositoryNotFound(repo, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, url))
+	}
 
 	var hi HelmIndex
 	dec := yaml.NewDecoder(resp.Body)

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/logger"
 	"github.com/meshery/meshkit/models/meshmodel/entity"
 	log "github.com/sirupsen/logrus"
@@ -194,17 +196,22 @@ func ReadFileSource(uri string) (string, error) {
 // ReadRemoteFile takes in the location of a remote file
 // in the format 'http://location/of/file' or 'https://location/file'
 // and returns the content of the file if the location is valid and
-// no error occurs
+// no error occurs. A 404 answer returns ErrRemoteFileNotFound and any other
+// non-2xx answer returns ErrReadingRemoteFile.
 func ReadRemoteFile(url string) (string, error) {
 	response, err := http.Get(url)
 	if err != nil {
 		return " ", err
 	}
+	defer func() { _ = response.Body.Close() }()
+
 	if response.StatusCode == http.StatusNotFound {
 		return " ", ErrRemoteFileNotFound(url)
 	}
-
-	defer func() { _ = response.Body.Close() }()
+	// Any other non-2xx answer (403, 500, ...) is an error page, not the file.
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return " ", ErrReadingRemoteFile(fmt.Errorf("unexpected status %d from %s", response.StatusCode, url))
+	}
 
 	buf := new(bytes.Buffer)
 	_, err = io.Copy(buf, response.Body)
@@ -233,10 +240,32 @@ func ReadLocalFile(location string) (string, error) {
 	return string(data), nil
 }
 
-// Gets the latest stable release tags from github for a given org name and repo name(in that org) in sorted order
+// releaseTagLookupTimeout bounds a lookup whose context carries no deadline.
+const releaseTagLookupTimeout = 30 * time.Second
+
+// Gets the latest stable release tags from github for a given org name and repo name(in that org) in sorted order.
+// It delegates to GetLatestReleaseTagsSortedContext with a background context, so it is also bound by the 30 second limit.
 func GetLatestReleaseTagsSorted(org string, repo string) ([]string, error) {
-	url := "https://github.com/" + org + "/" + repo + "/releases"
-	resp, err := http.Get(url)
+	return GetLatestReleaseTagsSortedContext(context.Background(), org, repo)
+}
+
+// GetLatestReleaseTagsSortedContext is GetLatestReleaseTagsSorted bound to ctx.
+// A ctx without a deadline gets a 30 second limit.
+func GetLatestReleaseTagsSortedContext(ctx context.Context, org string, repo string) ([]string, error) {
+	return getReleaseTagsSorted(ctx, "https://github.com/"+org+"/"+repo+"/releases")
+}
+
+func getReleaseTagsSorted(ctx context.Context, url string) ([]string, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, releaseTagLookupTimeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, ErrGettingLatestReleaseTag(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, ErrGettingLatestReleaseTag(err)
 	}
@@ -316,10 +345,13 @@ func MarshalAndUnmarshal[fromType any, toType any](val fromType) (unmarshalledva
 	return
 }
 
+// IsClosed reports whether ch is closed and drained. It attempts one
+// nonblocking receive. If a value is available, including from a waiting
+// sender, IsClosed consumes it and returns false.
 func IsClosed[K any](ch chan K) bool {
 	select {
-	case <-ch:
-		return true
+	case _, ok := <-ch:
+		return !ok
 	default:
 		return false
 	}
@@ -351,8 +383,11 @@ func FormatName(input string) string {
 	return formatedName
 }
 
+// Each lowercase ASCII letter must appear exactly once so sampling by index gives every letter equal probability.
+const randomAlphabetCharset = "abcdefghijklmnopqrstuvwxyz"
+
 func GetRandomAlphabetsOfDigit(length int) (s string) {
-	charSet := "abcdedfghijklmnopqrstuvwxyz"
+	charSet := randomAlphabetCharset
 	for i := 0; i < length; i++ {
 		random := mathrand.Intn(len(charSet))
 		randomChar := charSet[random]
@@ -393,10 +428,6 @@ func WriteYamlToFile[K any](outputPath string, data K) (err error) {
 	}
 	defer func() { _ = file.Close() }()
 
-	encoder := yaml.NewEncoder(file)
-	encoder.SetIndent(2)
-
-	defer func() { _ = encoder.Close() }()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			switch value := recovered.(type) {
@@ -408,7 +439,7 @@ func WriteYamlToFile[K any](outputPath string, data K) (err error) {
 		}
 	}()
 
-	if err := encoder.Encode(data); err != nil {
+	if err := yamlwrite.Encode(file, data, 2); err != nil {
 		return ErrMarshal(err)
 	}
 
@@ -451,7 +482,7 @@ func ExtractDomainFromURL(location string) string {
 	if err != nil {
 		return location
 	}
-	return regexp.MustCompile(`(([a-zA-Z0-9]+\.)([a-zA-Z0-9]+))$`).FindString(parsedURL.Hostname())
+	return regexp.MustCompile(`(([a-zA-Z0-9-]+\.)([a-zA-Z0-9-]+))$`).FindString(parsedURL.Hostname())
 }
 
 func IsInterfaceNil(val interface{}) bool {
@@ -584,18 +615,32 @@ func ReadSVGData(baseDir, path string) (string, error) {
 	}
 	return string(svgData), nil
 }
-func Compress(src string, buf io.Writer) error {
+func Compress(src string, buf io.Writer) (err error) {
 	zr := gzip.NewWriter(buf)
-	defer func() { _ = zr.Close() }()
 	tw := tar.NewWriter(zr)
-	defer func() { _ = tw.Close() }()
+	defer func() {
+		if cerr := tw.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+		if cerr := zr.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
 
-	return filepath.Walk(src, func(file string, fi os.FileInfo, err error) error {
+	err = filepath.Walk(src, func(file string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 
-		header, err := tarHeaderForFile(fi, file)
+		link := ""
+		if fi.Mode()&os.ModeSymlink != 0 {
+			link, err = os.Readlink(file)
+			if err != nil {
+				return err
+			}
+		}
+
+		header, err := tarHeaderForFile(fi, link)
 		if err != nil {
 			return err
 		}
@@ -610,7 +655,7 @@ func Compress(src string, buf io.Writer) error {
 			return err
 		}
 
-		if !fi.IsDir() {
+		if fi.Mode().IsRegular() {
 			data, err := os.Open(file)
 			if err != nil {
 				return err
@@ -624,6 +669,7 @@ func Compress(src string, buf io.Writer) error {
 		}
 		return nil
 	})
+	return err
 }
 
 // Check if a string is purely numeric
@@ -940,14 +986,21 @@ func IsDirectoryNonEmpty(dirPath string) bool {
 	return len(entries) > 0
 }
 
-// checks if the error is of type kubeerror.StatusError
-func IsErrKubeStatusErr(err error) bool {
-	switch err.(type) {
-	case *kubeerror.StatusError:
-		return true
-	default:
-		return false
+// AsKubeStatusErr returns the first *kubeerror.StatusError matched by [errors.As].
+// It returns (nil, false) if there is no match or the matched pointer is nil.
+func AsKubeStatusErr(err error) (*kubeerror.StatusError, bool) {
+	var statusErr *kubeerror.StatusError
+	if errors.As(err, &statusErr) && statusErr != nil {
+		return statusErr, true
 	}
+	return nil, false
+}
+
+// IsErrKubeStatusErr reports whether [AsKubeStatusErr] succeeds.
+// Use [AsKubeStatusErr] to retrieve the status error when err may wrap it.
+func IsErrKubeStatusErr(err error) bool {
+	_, ok := AsKubeStatusErr(err)
+	return ok
 }
 
 // handleStatusReason processes the high-level reason for the error and generates appropriate messaging

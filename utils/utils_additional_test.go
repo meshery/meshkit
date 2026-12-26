@@ -1,11 +1,14 @@
 package utils
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	yamlnew "go.yaml.in/yaml/v3"
+	"gopkg.in/yaml.v3"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -148,6 +153,9 @@ func TestExtractDomainFromURL(t *testing.T) {
 		{"https://www.example.com/path", "example.com"},
 		{"https://sub.domain.example.com", "example.com"},
 		{"https://github.com/user/repo", "github.com"},
+		{"https://foo-bar.com/path", "foo-bar.com"},
+		{"https://my-site.io", "my-site.io"},
+		{"https://my-site.example.com", "example.com"},
 	}
 	for _, tt := range tests {
 		got := ExtractDomainFromURL(tt.input)
@@ -311,8 +319,8 @@ func TestYAMLToJSON_Invalid(t *testing.T) {
 
 func TestConvertMapInterfaceMapString(t *testing.T) {
 	input := map[interface{}]interface{}{
-		"key":   "value",
-		123:     "number-key",
+		"key": "value",
+		123:   "number-key",
 		"nested": map[interface{}]interface{}{
 			"inner": "data",
 		},
@@ -383,18 +391,18 @@ func TestIsClosed(t *testing.T) {
 }
 
 func TestIsClosed_OpenWithBufferedValue(t *testing.T) {
-	// IsClosed uses a select-receive: if the channel has a buffered value it
-	// will be consumed and the function returns true, even though the channel
-	// is actually still open. This test documents and pins that known limitation
-	// so any future change to the behavior is caught explicitly.
+	// IsClosed uses a select-receive, so for an OPEN channel that happens to
+	// have a buffered value it consumes that value. It must still report the
+	// channel as open (not closed): a successful receive (ok == true) means the
+	// channel is not closed.
 	ch := make(chan int, 1)
 	ch <- 42
 
 	result := IsClosed(ch)
 
-	// The buffered receive is treated as "closed" by the current implementation.
-	if !result {
-		t.Error("expected IsClosed to return true for open channel with buffered value (known behavior)")
+	// An open channel must never be reported as closed, even with a buffered value.
+	if result {
+		t.Error("expected IsClosed to return false for an open channel with a buffered value")
 	}
 	// The value must have been consumed; the channel should now be empty.
 	select {
@@ -404,6 +412,21 @@ func TestIsClosed_OpenWithBufferedValue(t *testing.T) {
 		}
 	default:
 		// channel is empty — correct
+	}
+}
+
+func TestIsClosed_ClosedWithBufferedValue(t *testing.T) {
+	ch := make(chan int, 1)
+	ch <- 42
+	close(ch)
+
+	// First probe consumes the remaining buffered value and reports false.
+	if IsClosed(ch) {
+		t.Error("expected IsClosed to return false while closed channel still holds a buffered value")
+	}
+	// After the buffered value is drained, the next probe observes closure and reports true.
+	if !IsClosed(ch) {
+		t.Error("expected IsClosed to return true once closed channel is drained")
 	}
 }
 
@@ -490,6 +513,59 @@ func TestWriteYamlToFile(t *testing.T) {
 	}
 	if len(content) == 0 {
 		t.Error("expected non-empty file")
+	}
+}
+
+// A text that starts with a line break keeps it in the file
+// (meshery/meshkit issue 1320).
+func TestWriteYamlToFile_KeepsLeadingNewline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "configmap.yaml")
+	script := "\n#!/bin/sh\necho ready\n"
+	data := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"data":       map[string]string{"start.sh": script, "empty-first-line": "\n"},
+	}
+	if err := WriteYamlToFile(path, data); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	var check struct {
+		Data map[string]string `yaml:"data"`
+	}
+	if err := yamlnew.Unmarshal(content, &check); err != nil {
+		t.Fatalf("file is not valid YAML: %v\n%s", err, content)
+	}
+	if got := check.Data["start.sh"]; got != script {
+		t.Errorf("start.sh = %q, want %q; file:\n%s", got, script, content)
+	}
+	if got := check.Data["empty-first-line"]; got != "\n" {
+		t.Errorf("empty-first-line = %q, want %q; file:\n%s", got, "\n", content)
+	}
+}
+
+// legacyYAMLText writes itself as a node of gopkg.in/yaml.v3, as types in the
+// projects that import MeshKit can.
+type legacyYAMLText struct{ text string }
+
+func (l legacyYAMLText) MarshalYAML() (interface{}, error) {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: l.text}, nil
+}
+
+func TestWriteYamlToFile_LegacyYAMLType(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.yaml")
+	if err := WriteYamlToFile(path, map[string]legacyYAMLText{"name": {text: "meshery"}}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if got, want := string(content), "name: meshery\n"; got != want {
+		t.Errorf("file = %q, want %q", got, want)
 	}
 }
 
@@ -685,8 +761,7 @@ func TestIsZip(t *testing.T) {
 
 func TestIsYaml(t *testing.T) {
 	dir := t.TempDir()
-	// YAML content is detected as text/plain. The readData function reads 512 bytes,
-	// so the file needs enough text content to be detected as text/plain.
+	// YAML content is detected as text/plain from up to 512 bytes read by readData.
 	yamlContent := strings.Repeat("name: test\ncount: 42\ndescription: some description value here\n", 20)
 	yamlPath := filepath.Join(dir, "test.yaml")
 	if err := os.WriteFile(yamlPath, []byte(yamlContent), 0644); err != nil {
@@ -789,9 +864,9 @@ func TestGetAllVersionDirsSortedDesc_NonExistent(t *testing.T) {
 
 func TestFindEntityType(t *testing.T) {
 	tests := []struct {
-		name      string
-		schema    string
-		wantErr   bool
+		name    string
+		schema  string
+		wantErr bool
 	}{
 		{"relationship", `{"schemaVersion":"relationships.meshery.io/v1"}`, false},
 		{"component", `{"schemaVersion":"components.meshery.io/v1"}`, false},
@@ -848,5 +923,161 @@ func TestTarWriter_CompressMultiple(t *testing.T) {
 	tw.Close()
 	if tw.Buffer.Len() == 0 {
 		t.Error("expected non-empty buffer")
+	}
+}
+
+func TestRandomAlphabetCharset(t *testing.T) {
+	if len(randomAlphabetCharset) != 26 {
+		t.Fatalf("expected 26 characters, got %d", len(randomAlphabetCharset))
+	}
+	seen := make(map[rune]bool)
+	for _, r := range randomAlphabetCharset {
+		if r < 'a' || r > 'z' {
+			t.Errorf("unexpected character %q", r)
+		}
+		if seen[r] {
+			t.Errorf("duplicate character %q", r)
+		}
+		seen[r] = true
+	}
+}
+func TestCompressSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.txt")
+	if err := os.WriteFile(target, []byte("hello"), 0o644); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink("target.txt", link); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := Compress(dir, &buf); err != nil {
+		t.Fatalf("Compress() error = %v", err)
+	}
+
+	gz, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatalf("create gzip reader: %v", err)
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	var got *tar.Header
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read tar: %v", err)
+		}
+		if hdr.Name == "link.txt" {
+			got = hdr
+			break
+		}
+	}
+	if got == nil {
+		t.Fatal("symlink entry not found")
+	}
+	if got.Typeflag != tar.TypeSymlink {
+		t.Fatalf("type = %v, want %v", got.Typeflag, tar.TypeSymlink)
+	}
+	if got.Linkname != "target.txt" {
+		t.Fatalf("linkname = %q, want %q", got.Linkname, "target.txt")
+	}
+}
+
+func TestCompressBrokenSymlink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "broken.txt")
+	if err := os.Symlink("missing.txt", link); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := Compress(dir, &buf); err != nil {
+		t.Fatalf("Compress() error = %v", err)
+	}
+
+	gz, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatalf("create gzip reader: %v", err)
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read tar: %v", err)
+		}
+		if hdr.Name == "broken.txt" {
+			if hdr.Typeflag != tar.TypeSymlink {
+				t.Fatalf("type = %v, want %v", hdr.Typeflag, tar.TypeSymlink)
+			}
+			if hdr.Linkname != "missing.txt" {
+				t.Fatalf("linkname = %q, want %q", hdr.Linkname, "missing.txt")
+			}
+			return
+		}
+	}
+	t.Fatal("broken symlink entry not found")
+}
+
+func TestCompressDirSymlink(t *testing.T) {
+	dir := t.TempDir()
+	targetDir := filepath.Join(dir, "realdir")
+	if err := os.Mkdir(targetDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	link := filepath.Join(dir, "latest")
+	if err := os.Symlink("realdir", link); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := Compress(dir, &buf); err != nil {
+		t.Fatalf("Compress() error = %v", err)
+	}
+
+	gz, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatalf("create gzip reader: %v", err)
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	found := false
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read tar: %v", err)
+		}
+		if hdr.Name == "latest/f.txt" {
+			t.Fatal("directory symlink was followed")
+		}
+		if hdr.Name == "latest" {
+			found = true
+			if hdr.Typeflag != tar.TypeSymlink {
+				t.Fatalf("type = %v, want %v", hdr.Typeflag, tar.TypeSymlink)
+			}
+			if hdr.Linkname != "realdir" {
+				t.Fatalf("linkname = %q, want %q", hdr.Linkname, "realdir")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("dir symlink entry not found")
 	}
 }

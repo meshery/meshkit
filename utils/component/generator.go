@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"cuelang.org/go/cue"
 	"github.com/meshery/meshkit/utils"
@@ -11,6 +12,7 @@ import (
 	"github.com/meshery/schemas/models/v1beta3"
 	"github.com/meshery/schemas/models/v1beta3/component"
 	"github.com/sirupsen/logrus"
+	"k8s.io/apimachinery/pkg/version"
 )
 
 const ComponentMetaNameKey = "name"
@@ -58,6 +60,48 @@ var OpenAPISpecPathConfig = CuePathConfig{
 
 var Configs = []CuePathConfig{DefaultPathConfig, DefaultPathConfig2}
 
+// firstVersionPath is the entry of spec.versions the default paths point at.
+const firstVersionPath = "spec.versions[0]"
+
+// forVersion returns the config with its version and schema paths pointing at
+// the entry of spec.versions with the given index instead of the first one.
+func (c CuePathConfig) forVersion(index int) CuePathConfig {
+	entry := fmt.Sprintf("spec.versions[%d]", index)
+	c.VersionPath = strings.Replace(c.VersionPath, firstVersionPath, entry, 1)
+	c.SpecPath = strings.Replace(c.SpecPath, firstVersionPath, entry, 1)
+	return c
+}
+
+// preferredVersionIndex returns the index of the entry of spec.versions that
+// Kubernetes prefers: the served version with the highest priority (v2, v1,
+// v1beta2, v1beta1, v1alpha1), whatever the order of the list. kubectl and the
+// API server's discovery use the same one. Many CRDs list the oldest version
+// first, so taking the first entry gives an old or deprecated version.
+//
+// An entry that does not say whether it is served counts as served, and the
+// first entry is used when none is served. As in Kubernetes, neither
+// "deprecated" nor "storage" changes the choice.
+func preferredVersionIndex(crd cue.Value) int {
+	versions, err := crd.LookupPath(cue.ParsePath("spec.versions")).List()
+	if err != nil {
+		return 0
+	}
+	preferred, preferredName := -1, ""
+	for index := 0; versions.Next(); index++ {
+		served, err := versions.Value().LookupPath(cue.ParsePath("served")).Bool()
+		if err == nil && !served {
+			continue
+		}
+		// An entry without a name is never picked over one with a name. If no
+		// served entry has a name, Generate returns an error for it.
+		name, _ := versions.Value().LookupPath(cue.ParsePath("name")).String()
+		if preferred == -1 || (name != "" && (preferredName == "" || version.CompareKubeAwareVersionStrings(name, preferredName) > 0)) {
+			preferred, preferredName = index, name
+		}
+	}
+	return max(preferred, 0)
+}
+
 func IncludeComponentBasedOnGroup(resource string, groupFilter string) (bool, error) {
 	if groupFilter == "" {
 		return true, nil
@@ -89,9 +133,11 @@ func Generate(resource string) (component.ComponentDefinition, error) {
 		return cmp, err
 	}
 
+	versionIndex := preferredVersionIndex(crdCue)
+
 	var schema string
 	for _, cfg := range Configs {
-		schema, err = getSchema(crdCue, cfg)
+		schema, err = getSchema(crdCue, cfg.forVersion(versionIndex))
 		if err == nil {
 			break
 		}
@@ -101,7 +147,7 @@ func Generate(resource string) (component.ComponentDefinition, error) {
 	if err != nil {
 		return cmp, err
 	}
-	version, err := extractCueValueFromPath(crdCue, DefaultPathConfig.VersionPath)
+	version, err := extractCueValueFromPath(crdCue, DefaultPathConfig.forVersion(versionIndex).VersionPath)
 	if err != nil {
 		return cmp, err
 	}
@@ -137,7 +183,7 @@ func Generate(resource string) (component.ComponentDefinition, error) {
 Find and modify specific schema properties.
 1. Identify interesting properties by walking entire schema.
 2. Store path to interesting properties. Finish walk.
-3. Iterate all paths and modify properties.
+3. Iterate all paths and rewrite free-form nodes (no declared properties).
 5. If error occurs, return nil and skip modifications.
 */
 func UpdateProperties(fieldVal cue.Value, cuePath cue.Path, group string) (map[string]interface{}, error) {
@@ -161,7 +207,11 @@ func UpdateProperties(fieldVal cue.Value, cuePath cue.Path, group string) (map[s
 		return true
 	}, func(c cue.Value) {
 		val := c.LookupPath(cue.ParsePath(`"x-kubernetes-preserve-unknown-fields"`))
-		if val.Exists() {
+		// Only a schema node carries the keyword, as a boolean. A properties map
+		// can also contain a property *named* x-kubernetes-preserve-unknown-fields
+		// (for example the CRD JSONSchemaProps schema); its value is a schema
+		// object, and rewriting that map would destroy its sibling properties.
+		if preserve, err := val.Bool(); err == nil && preserve {
 			child := val.Path().Selectors()
 			childM := child[len(rootPath):(len(child) - 1)]
 			pathSelectors = append(pathSelectors, childM)
@@ -204,6 +254,13 @@ func UpdateProperties(fieldVal cue.Value, cuePath cue.Path, group string) (map[s
 		t, ok := m.(map[string]interface{})
 		if !ok {
 			return nil, ErrUpdateSchema(errors.New("error converting to map[string]interface{}"), group)
+		}
+		// A node that preserves unknown fields but also declares properties
+		// stays an object, so its declared fields, and the CEL rules
+		// (x-kubernetes-validations) under them, survive generation. Only a
+		// free-form node, with no declared properties, becomes a textarea.
+		if props, ok := t["properties"].(map[string]interface{}); ok && len(props) > 0 {
+			continue
 		}
 		delete(t, "x-kubernetes-preserve-unknown-fields")
 		if m == nil {

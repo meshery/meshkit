@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/meshery/meshkit/utils/kubernetes"
-	modelv1beta1 "github.com/meshery/schemas/models/v1beta1/model"
+	modelv1beta2 "github.com/meshery/schemas/models/v1beta2/model"
 	"github.com/meshery/schemas/models/v1beta3/component"
 )
 
@@ -26,8 +26,8 @@ func TestResolveSourceURI(t *testing.T) {
 						"source_uri": "git://github.com/meshery/component/main/chart.tgz",
 					},
 				},
-				Model: &modelv1beta1.ModelDefinition{
-					Metadata: &modelv1beta1.ModelDefinition_Metadata{
+				Model: &modelv1beta2.ModelDefinition{
+					Metadata: &modelv1beta2.ModelDefinition_Metadata{
 						AdditionalProperties: map[string]interface{}{
 							"source_uri": "git://github.com/meshery/model/main/chart.tgz",
 						},
@@ -43,8 +43,8 @@ func TestResolveSourceURI(t *testing.T) {
 				Metadata: component.ComponentDefinition_Metadata{
 					AdditionalProperties: map[string]interface{}{},
 				},
-				Model: &modelv1beta1.ModelDefinition{
-					Metadata: &modelv1beta1.ModelDefinition_Metadata{
+				Model: &modelv1beta2.ModelDefinition{
+					Metadata: &modelv1beta2.ModelDefinition_Metadata{
 						AdditionalProperties: map[string]interface{}{
 							"source_uri": "git://github.com/meshery/model/main/chart.tgz",
 						},
@@ -62,8 +62,8 @@ func TestResolveSourceURI(t *testing.T) {
 						"source_uri": "   ",
 					},
 				},
-				Model: &modelv1beta1.ModelDefinition{
-					Metadata: &modelv1beta1.ModelDefinition_Metadata{
+				Model: &modelv1beta2.ModelDefinition{
+					Metadata: &modelv1beta2.ModelDefinition_Metadata{
 						AdditionalProperties: map[string]interface{}{
 							"source_uri": "git://github.com/meshery/model/main/chart.tgz",
 						},
@@ -79,8 +79,8 @@ func TestResolveSourceURI(t *testing.T) {
 				Metadata: component.ComponentDefinition_Metadata{
 					AdditionalProperties: map[string]interface{}{},
 				},
-				Model: &modelv1beta1.ModelDefinition{
-					Metadata: &modelv1beta1.ModelDefinition_Metadata{
+				Model: &modelv1beta2.ModelDefinition{
+					Metadata: &modelv1beta2.ModelDefinition_Metadata{
 						AdditionalProperties: map[string]interface{}{},
 					},
 				},
@@ -101,7 +101,7 @@ func TestResolveSourceURI(t *testing.T) {
 			name: "nil Model.Metadata",
 			comp: component.ComponentDefinition{
 				Metadata: component.ComponentDefinition_Metadata{},
-				Model: &modelv1beta1.ModelDefinition{
+				Model: &modelv1beta2.ModelDefinition{
 					Metadata: nil,
 				},
 			},
@@ -125,8 +125,8 @@ func TestResolveSourceURI(t *testing.T) {
 			name: "invalid model source_uri type when component source_uri absent",
 			comp: component.ComponentDefinition{
 				Metadata: component.ComponentDefinition_Metadata{},
-				Model: &modelv1beta1.ModelDefinition{
-					Metadata: &modelv1beta1.ModelDefinition_Metadata{
+				Model: &modelv1beta2.ModelDefinition{
+					Metadata: &modelv1beta2.ModelDefinition_Metadata{
 						AdditionalProperties: map[string]interface{}{
 							"source_uri": []string{"invalid"},
 						},
@@ -712,8 +712,8 @@ func TestArtifactHubHandleDependents(t *testing.T) {
 					"source_uri": "https://example.com/comp-chart.tgz",
 				},
 			},
-			Model: &modelv1beta1.ModelDefinition{
-				Metadata: &modelv1beta1.ModelDefinition_Metadata{
+			Model: &modelv1beta2.ModelDefinition{
+				Metadata: &modelv1beta2.ModelDefinition_Metadata{
 					AdditionalProperties: map[string]interface{}{
 						"source_uri": "https://example.com/model-chart.tgz",
 					},
@@ -742,8 +742,8 @@ func TestArtifactHubHandleDependents(t *testing.T) {
 		comp := component.ComponentDefinition{
 			DisplayName: "TestComponent",
 			Metadata:    component.ComponentDefinition_Metadata{},
-			Model: &modelv1beta1.ModelDefinition{
-				Metadata: &modelv1beta1.ModelDefinition_Metadata{
+			Model: &modelv1beta2.ModelDefinition{
+				Metadata: &modelv1beta2.ModelDefinition_Metadata{
 					AdditionalProperties: map[string]interface{}{
 						"source_uri": "https://example.com/model-chart.tgz",
 					},
@@ -1026,7 +1026,7 @@ func TestGitHubHandleDependents(t *testing.T) {
 			Configuration: map[string]interface{}{
 				"namespace": "configured-namespace",
 			},
-			Model: &modelv1beta1.ModelDefinition{
+			Model: &modelv1beta2.ModelDefinition{
 				Name: "model-namespace",
 			},
 		}
@@ -1046,7 +1046,7 @@ func TestGitHubHandleDependents(t *testing.T) {
 					"source_uri": "https://example.com/chart.tgz",
 				},
 			},
-			Model: &modelv1beta1.ModelDefinition{
+			Model: &modelv1beta2.ModelDefinition{
 				Name: "model-namespace",
 			},
 		}
@@ -1083,7 +1083,7 @@ func TestGitHubHandleDependents(t *testing.T) {
 					"source_uri": "https://example.com/chart.tgz",
 				},
 			},
-			Model: &modelv1beta1.ModelDefinition{
+			Model: &modelv1beta2.ModelDefinition{
 				Name: "UPPERCASE-MODEL",
 			},
 		}
@@ -1103,7 +1103,7 @@ func TestGitHubHandleDependents(t *testing.T) {
 					"source_uri": "https://example.com/chart.tgz",
 				},
 			},
-			Model: &modelv1beta1.ModelDefinition{
+			Model: &modelv1beta2.ModelDefinition{
 				Name: "model_with_underscores",
 			},
 		}
@@ -1123,7 +1123,7 @@ func TestGitHubHandleDependents(t *testing.T) {
 					"source_uri": "https://example.com/chart.tgz",
 				},
 			},
-			Model: &modelv1beta1.ModelDefinition{
+			Model: &modelv1beta2.ModelDefinition{
 				Name: "",
 			},
 		}
@@ -1146,7 +1146,7 @@ func TestGitHubHandleDependents(t *testing.T) {
 			Configuration: map[string]interface{}{
 				"namespace": "INVALID_NAMESPACE_NAME",
 			},
-			Model: &modelv1beta1.ModelDefinition{
+			Model: &modelv1beta2.ModelDefinition{
 				Name: "valid-model-ns",
 			},
 		}
@@ -1169,7 +1169,7 @@ func TestGitHubHandleDependents(t *testing.T) {
 			Configuration: map[string]interface{}{
 				"namespace": "valid-configured-ns",
 			},
-			Model: &modelv1beta1.ModelDefinition{
+			Model: &modelv1beta2.ModelDefinition{
 				Name: "UPPERCASE_INVALID_MODEL",
 			},
 		}

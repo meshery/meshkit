@@ -166,6 +166,14 @@ type EventsFilter struct {
 
 	// SystemID UUIDs of systems to filter events by.
 	SystemID []string `json:"systemId"`
+
+	// CreatedAfter bounds CreatedAt from below (inclusive): only events
+	// recorded at or after this time match. Nil applies no lower bound.
+	CreatedAfter *time.Time `json:"createdAfter,omitempty"`
+
+	// CreatedBefore bounds CreatedAt from above (inclusive): only events
+	// recorded at or before this time match. Nil applies no upper bound.
+	CreatedBefore *time.Time `json:"createdBefore,omitempty"`
 }
 
 // ID defines model for id.

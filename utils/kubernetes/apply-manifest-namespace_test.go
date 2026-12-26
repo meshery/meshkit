@@ -58,3 +58,9 @@ func TestCreateNamespaceIfNotExistReturnsOtherErrors(t *testing.T) {
 		t.Fatal("createNamespaceIfNotExist() = nil, want the API server error")
 	}
 }
+
+func TestCreateNamespaceIfNotExistReturnsErrorWhenClientIsNil(t *testing.T) {
+	if err := createNamespaceIfNotExist(context.Background(), nil, "playground-sandbox"); err == nil {
+		t.Fatal("createNamespaceIfNotExist() = nil, want an uninitialized client error")
+	}
+}

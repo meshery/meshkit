@@ -47,8 +47,61 @@ Intentionally reusable across Meshery services and tools:
   transport helpers (see `tracing/README.md`).
 - `logger/`, `utils/`, `encoding/`, and `converter/` provide shared support code used by
   Meshery services and tools.
+- Within a process, [`kompose.Convert`](../../utils/kubernetes/kompose/convert.go)
+  serializes calls through working-file cleanup and restoration of the shared Logrus
+  exit handler. It creates `~/.meshery`, readable only by its owner, when the folder is
+  missing, and keeps its working files there while it runs. Input left by an interrupted
+  conversion is overwritten. Kompose resolves relative paths from that folder.
+- YAML is written with `go.yaml.in/yaml/v3`, the maintained continuation of the archived
+  `gopkg.in/yaml.v3`, whose emitter drops the line breaks at the start of a string. Writers
+  that encode Go values (`encoding.Marshal`'s YAML fallback, `utils.WriteYamlToFile`, the
+  Kubernetes manifest converter, the Helm manifest writer, the compose version rewrite and
+  the GitHub generator) go through `internal/yamlwrite`, which falls back to
+  `gopkg.in/yaml.v3` only for a value that holds or returns (through `MarshalYAML`) a
+  `gopkg.in/yaml.v3` `Node`; the maintained library would write such a node's fields
+  instead of its value. `encoding.Unmarshal` still reads with `gopkg.in/yaml.v3`, because
+  callers' `UnmarshalYAML(*yaml.Node)` methods take that library's `Node`. Call
+  `yamlwrite.Marshal`, `Encode` or `NewEncoder` rather than `yaml.Marshal` for new writers,
+  and pass indent 2, as every writer does. At any other indent, including the 4 that
+  `yaml.Marshal` uses, both emitters give a literal block inside a sequence item an
+  indentation indicator its lines do not follow, so a list item that spans lines and starts
+  with a space or a line break (a container's `command`, a CRD's
+  `x-kubernetes-validations` rule) reads back wrong or not at all.
+- The yaml.v3 emitters write a string that spans lines as a literal block (`|`), and when
+  the string starts with a tab that block cannot be read back: `gopkg.in/yaml.v2` and both
+  yaml.v3 modules reject it with "found a tab character where an indentation space is
+  expected" (yaml/go-yaml#383; `go.yaml.in/yaml/v4` has the same emitter code).
+  `yamlwrite.QuoteTabLedBlock` sets such a node to double-quoted style. `encoding.ToYaml`
+  calls it on the node tree it builds. A Go value cannot choose a string's style, so
+  `internal/yamlwrite` reads a written document that contains a tab back as a node tree,
+  standing in for its tabs with a character the text lacks, quotes those strings and writes
+  the tree again; any other document is returned byte for byte. Strings whose tabs come
+  after the first character keep their literal block. `sigs.k8s.io/yaml` and
+  `gopkg.in/yaml.v2` already write such strings double-quoted.
 - `utils/kubernetes/` builds Kubernetes and Helm clients from a kubeconfig through a
-  `RESTClientGetter` that keeps exec credential plugins working (client-go runs them).
+  `RESTClientGetter` that keeps exec credential plugins working (client-go runs them),
+  and provides canonical cluster identity resolution (`GetClusterID` and cached
+  `(*Client).ClusterID` via the `kube-system` namespace UID).
+  When replacing an existing core-group Pod or PersistentVolumeClaim, `ApplyManifest` carries
+  forward the live node or volume binding if the manifest omits it. The live
+  resource version ties the replacement to the same read. Kubernetes validates
+  any explicitly supplied binding. When carrying a volume binding forward, or
+  when the manifest names the same volume as the live claim, `ApplyManifest` also
+  retains the volume controller's binding annotations that the manifest omits.
+  The same replacement keeps fields the API server filled in on create, such
+  as the default service account and token volume. For a claim's storage class,
+  and a Pod's token volume, pull secrets and priority class name, MeshKit carries
+  the live value forward when the manifest omits it, managed fields record the
+  object's spec and no manager owns the field (for the token volume, that volume).
+  A storage class counts as explicit only
+  when the managed fields entry that owns it also owns `accessModes`, meaning it
+  was set at create; otherwise, as with a retroactively assigned class, it is
+  carried too.
+  Kubernetes validates the replacement if the field was managed explicitly or
+  the object lacks that field history. The default
+  `not-ready`/`unreachable` tolerations are not copied, because DefaultTolerationSeconds
+  adds them again on update. Fields from third-party webhooks, RuntimeClass scheduling
+  and `matchLabelKeys` affinity are outside this handling.
   Known cloud plugins (`aws eks get-token`, `aws-iam-authenticator`,
   `gke-gcloud-auth-plugin --use_application_default_credentials`) are instead replaced
   by in-process token minting in `utils/kubernetes/cloudauth`, the only package that
@@ -97,12 +150,42 @@ Intentionally reusable across Meshery services and tools:
   lookup, the fallback to the plugin binary, and both disable switches.
 - `broker/` provides messaging abstractions with NATS and in-process channel backends;
   the event-streaming primitives shared with Meshery Server are documented in
-  [../event-streaming.md](../event-streaming.md).
+  [../event-streaming.md](../event-streaming.md). Durable JetStream delivery is an
+  optional capability (`broker.DurablePublisher`, `broker.DurableSubscriber`),
+  implemented only by the NATS handler and found by type assertion. See [../../broker/README.md](../../broker/README.md).
+  `broker/nats` tests start an embedded nats-server (`runServer`), so they need no
+  external broker.
 - `generators/` builds MeshModel models/components from upstream sources (Artifact Hub,
   GitHub); `registry/` holds spreadsheet-driven registry tooling; `files/` handles file
   identification, sanitization, and conversion; `utils/walker/` crawls remote repositories
   for import and is documented in [../git-walkers.md](../git-walkers.md); `config/`, `schema/`, `schemas/`,
-  `validator/`, `orchestration/`, and `encoding/` round out the shared surface.
+  `validator/`, `orchestration/`, and `encoding/` round out the shared surface. `schema/cel`
+  evaluates a CRD-derived component schema's CEL rules (`x-kubernetes-validations`) against a
+  configuration; its package doc covers the behavior.
+- `generators/github` downloads and unpacks each source into a directory of its own
+  (`os.MkdirTemp`) and removes it before `GetPackage` returns; the package keeps its
+  manifest in memory for `GenerateComponents`. Never work directly in the shared
+  `os.TempDir()` root: Helm loads a chart from the directory that holds a file, so
+  anything already there (a stray `Chart.yaml`, other programs' symlinks) would be read
+  as part of the package (meshery/meshery#10504). `generators/github/temp_dir_test.go`
+  checks that generation leaves the temp root as it found it.
+
+## Helm chart export
+
+[`converter/helm.go`](../../converter/helm.go) escapes every `{{` in the generated
+Kubernetes manifest so Helm reproduces the original text when it renders the chart.
+This preserves expressions embedded in Kubernetes configuration, such as Prometheus
+alert messages. It also leaves intentional Helm expressions such as `{{ .Values.x }}`
+as literal text. The exported chart supplies no values for those expressions.
+
+The converter writes a single `templates/manifest.yaml` when the escaped manifest
+fits within Helm's per-file limit. Larger manifests are split between YAML documents
+into numbered template files. Measuring after escaping accounts for the extra bytes
+in the templates Helm reads.
+
+[`converter/tests/helm_render_test.go`](../../converter/tests/helm_render_test.go) renders
+the packaged chart and checks the resulting manifest, including when escaping makes
+a multi-resource design large enough to split.
 
 ## Executable entrypoints (`cmd/`)
 
