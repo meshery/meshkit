@@ -195,9 +195,10 @@ func (subscription *durableSubscription) deliver(msg jetstream.Msg) {
 		subscription.natsHandler.logWarnf("failed to decode durable message on %s: %v", msg.Subject(), err)
 		// If dead-lettering fails, leave the message unacked so JetStream
 		// redelivers it after AckWait. That redelivery guarantee only holds
-		// below MaxDeliver: once NumDelivered reaches MaxDeliver JetStream
-		// stops re-queuing the message, so it stays preserved (unterminated)
-		// in the primary stream instead of being lost or silently destroyed.
+		// below MaxDeliver: JetStream does not redeliver past MaxDeliver, so
+		// the message stays preserved (unterminated) in the primary stream for
+		// replay/manual recovery after DLQ recovery instead of being lost or
+		// silently destroyed.
 		if dlErr := subscription.deadLetter(msg, "invalid message payload"); dlErr != nil {
 			subscription.natsHandler.logWarnf("leaving invalid message on %s unacked after dead-letter failure: %v", msg.Subject(), dlErr)
 		}
@@ -252,9 +253,10 @@ func (subscription *durableSubscription) deadLetter(msg jetstream.Msg, reason st
 		if err := subscription.publishDeadLetter(msg); err != nil {
 			subscription.natsHandler.logWarnf("failed to move message on %s to DLQ %s: %v", msg.Subject(), dlqSubject, err)
 			// Do not terminate the message when DLQ publish failed; returning the
-			// error leaves it unacked in the primary stream. Redelivery only
-			// happens below MaxDeliver: at MaxDeliver JetStream stops re-queuing
-			// it, so it remains preserved (unterminated) rather than destroyed.
+			// error leaves it unacked in the primary stream. JetStream does not
+			// redeliver past MaxDeliver, so the message stays preserved in the
+			// primary stream for replay/manual recovery after DLQ recovery rather
+			// than being silently destroyed.
 			return fmt.Errorf("failed to move message on %s to DLQ %s: %w", msg.Subject(), dlqSubject, err)
 		}
 		subscription.natsHandler.logWarnf("moved message on %s to DLQ %s: %s", msg.Subject(), dlqSubject, reason)

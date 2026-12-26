@@ -675,6 +675,32 @@ func TestSubscribeDurableDLQPublishFailureDoesNotTerminate(t *testing.T) {
 		if count := streamMessageCount(t, h, testStream.StreamName); count != 1 {
 			t.Fatalf("primary stream count = %d after failed DLQ publish, want 1", count)
 		}
+
+		// MaxDeliver is exhausted, so JetStream does not redeliver the message
+		// after the DLQ is restored. Restore the DLQ and check the documented
+		// outcome: the AckFloor must stay before the delivered message (it is
+		// not acked/terminated) and, over a short bounded window, the message
+		// stays preserved in the primary stream and is not moved to the DLQ
+		// rather than being silently terminated or lost.
+		ensureTestStream(t, h, opts)
+		info := testConsumerInfo(t, h)
+		if info.AckFloor.Stream >= info.Delivered.Stream {
+			t.Fatalf("consumer AckFloor stream sequence = %d, delivered = %d right after DLQ recovery with MaxDeliver=1, want AckFloor before the delivered message (message must remain unacked, not terminated)", info.AckFloor.Stream, info.Delivered.Stream)
+		}
+
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for {
+			if count := streamMessageCount(t, h, testStream.StreamName); count != 1 {
+				t.Fatalf("primary stream count = %d after DLQ recovery with MaxDeliver=1, want 1 (message must be preserved, not terminated)", count)
+			}
+			if count := streamMessageCount(t, h, testDLQStreamName); count != 0 {
+				t.Fatalf("DLQ count = %d after DLQ recovery with MaxDeliver=1, want 0 (message must not be moved to DLQ)", count)
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
 	})
 
 	t.Run("explicit Term redelivers and lands in DLQ after recovery", func(t *testing.T) {
