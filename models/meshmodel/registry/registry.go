@@ -279,26 +279,38 @@ func RegistrantHostToV1beta1(h connectionv1beta3.Connection) connectionv1beta1.C
 	}
 }
 
-// to be removed
+// GetRegistrants returns paginated registrant connections and the filtered total count.
 func (rm *RegistryManager) GetRegistrants(f *models.HostFilter) ([]models.MeshModelHostsWithEntitySummary, int64, error) {
+	if rm == nil || rm.db == nil {
+		return nil, 0, fmt.Errorf("registry manager database is nil")
+	}
+	if f == nil {
+		f = &models.HostFilter{}
+	}
+
 	var result []models.MesheryHostSummaryDB
-	var totalConnectionsCount int64
+	var registrantCount int64
 	db := rm.db
 
-	query := db.Table("connections c").
-		Count(&totalConnectionsCount).
+	baseQuery := db.Table("connections c").
 		Select("c.*, " +
-			"COUNT(CASE WHEN r.type = 'component' THEN 1 END)  AS components, " +
-			"COUNT(CASE WHEN r.type = 'model' THEN 1 END) AS models," +
+			"COUNT(CASE WHEN r.type = 'component' THEN 1 END) AS components, " +
+			"COUNT(CASE WHEN r.type = 'model' THEN 1 END) AS models, " +
 			"COUNT(CASE WHEN r.type = 'relationship' THEN 1 END) AS relationships, " +
 			"COUNT(CASE WHEN r.type = 'policy' THEN 1 END) AS policies").
 		Joins("LEFT JOIN registries r ON c.id = r.registrant_id").
-		Group("c.id")
+		Group("c.id").
+		Having("COUNT(CASE WHEN r.type = 'model' THEN 1 END) > 0")
 
 	if f.DisplayName != "" {
-		query = query.Where("kind LIKE ?", "%"+f.DisplayName+"%")
+		baseQuery = baseQuery.Where("c.kind LIKE ?", "%"+f.DisplayName+"%")
 	}
 
+	if err := db.Table("(?) AS registrants", baseQuery).Count(&registrantCount).Error; err != nil {
+		return nil, 0, err
+	}
+
+	query := baseQuery
 	if f.OrderOn != "" {
 		if f.Sort == "desc" {
 			query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: f.OrderOn}, Desc: true})
@@ -306,41 +318,33 @@ func (rm *RegistryManager) GetRegistrants(f *models.HostFilter) ([]models.MeshMo
 			query = query.Order(f.OrderOn)
 		}
 	} else {
-		query = query.Order("kind")
+		query = query.Order("c.kind")
 	}
 
-	query = query.Offset(f.Offset)
+	if f.Offset > 0 {
+		query = query.Offset(f.Offset)
+	}
 	if f.Limit != 0 {
 		query = query.Limit(f.Limit)
 	}
 
-	err := query.Scan(&result).Error
-
-	if err != nil {
+	if err := query.Scan(&result).Error; err != nil {
 		return nil, 0, err
 	}
 
-	var response []models.MeshModelHostsWithEntitySummary
-	nonRegistantCount := int64(0)
+	response := make([]models.MeshModelHostsWithEntitySummary, 0, len(result))
 	for _, r := range result {
-
-		if r.Models == 0 {
-			nonRegistantCount++
-			continue
-		}
-
 		res := models.MeshModelHostsWithEntitySummary{
 			Connection: r.Connection,
 			Summary: models.EntitySummary{
 				Models:        r.Models,
 				Components:    r.Components,
 				Relationships: r.Relationships,
+				Policies:      r.Policies,
 			},
 		}
 		response = append(response, res)
 	}
-
-	registrantCount := (totalConnectionsCount - nonRegistantCount)
 
 	return response, registrantCount, nil
 }
