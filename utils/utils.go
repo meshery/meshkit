@@ -128,7 +128,7 @@ func Filepath() string {
 	return fmt.Sprintf("file: %s, line: %d", fn, line)
 }
 
-func DownloadFile(filepath string, url string) error {
+func DownloadFile(dest string, url string) error {
 	// Get the data
 	resp, err := http.Get(url)
 	if err != nil {
@@ -140,16 +140,26 @@ func DownloadFile(filepath string, url string) error {
 		return fmt.Errorf("failed to get the file %d status code for %s file", resp.StatusCode, url)
 	}
 
-	// Create the file
-	out, err := os.Create(filepath)
+	// Write to a temporary file first: callers treat an existing file as a
+	// complete download, so a partial one must never reach the final path.
+	out, err := os.CreateTemp(filepath.Dir(dest), ".download-*")
 	if err != nil {
 		return err
 	}
-	defer func() { _ = out.Close() }()
+	defer func() { _ = os.Remove(out.Name()) }() // no-op after the rename
 
-	// Write the body to file
 	_, err = io.Copy(out, resp.Body)
-	return err
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	// CreateTemp uses 0600; keep the permissions os.Create gave before.
+	if err := os.Chmod(out.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(out.Name(), dest)
 }
 
 // GetHome returns the home path
