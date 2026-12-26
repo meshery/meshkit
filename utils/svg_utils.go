@@ -21,8 +21,9 @@ var newXMLTokenEncoder = func(w io.Writer) xmlTokenEncoder {
 
 // UpdateSVGString updates the width and height attributes of an SVG file and returns the modified SVG as a string.
 func UpdateSVGString(svgStr string, width, height int, skipHeader bool) (string, error) {
-	// Create a reader for the SVG string.
-	r := strings.NewReader(svgStr)
+	// Create a reader for the SVG string. A byte order mark would end up in the
+	// middle of the output, after the header, so it is removed first.
+	r := strings.NewReader(strings.TrimPrefix(svgStr, "\ufeff"))
 
 	// Create a decoder for the SVG string.
 	d := xml.NewDecoder(r)
@@ -42,6 +43,12 @@ func UpdateSVGString(svgStr string, width, height int, skipHeader bool) (string,
 				break
 			}
 			return "", err
+		}
+
+		// XMLTAG already holds an XML declaration and a DOCTYPE, and XML allows
+		// only one of each, so the input's own are dropped when it is added.
+		if !skipHeader && isPrologToken(t) {
+			continue
 		}
 
 		// If the token is an element name, check if it is an "svg" element.
@@ -113,4 +120,15 @@ func UpdateSVGString(svgStr string, width, height int, skipHeader bool) (string,
 		svg = b.String()
 	}
 	return svg, nil
+}
+
+// isPrologToken reports whether t is an XML declaration or a DOCTYPE.
+func isPrologToken(t xml.Token) bool {
+	switch v := t.(type) {
+	case xml.ProcInst:
+		return v.Target == "xml"
+	case xml.Directive:
+		return bytes.HasPrefix(v, []byte("DOCTYPE"))
+	}
+	return false
 }

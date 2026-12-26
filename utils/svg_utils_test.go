@@ -78,3 +78,33 @@ func TestUpdateSVGString_NestedXmlnsKeepsOtherAttrs(t *testing.T) {
 		t.Errorf("nested element %q declares xmlns more than once", g)
 	}
 }
+
+func TestUpdateSVGString_DoesNotRepeatProlog(t *testing.T) {
+	const decl = `<?xml version="1.0" encoding="UTF-8"?>`
+	const root = `<svg xmlns="http://www.w3.org/2000/svg"></svg>`
+	const doctype = `<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">`
+
+	for name, input := range map[string]string{
+		"xml declaration":   decl + "\n" + root,
+		"doctype":           doctype + "\n" + root,
+		"both":              decl + "\n" + doctype + "\n" + root,
+		"byte order mark":   "\ufeff" + root,
+		"mark, declaration": "\ufeff" + decl + root,
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, err := UpdateSVGString(input, 200, 200, false)
+			if err != nil {
+				t.Fatalf("UpdateSVGString() returned error: %v", err)
+			}
+			rest, found := strings.CutPrefix(result, XMLTAG)
+			if !found {
+				t.Fatalf("result does not start with the header: %q", result)
+			}
+			for _, unwanted := range []string{"<?xml", "<!DOCTYPE", "\ufeff"} {
+				if strings.Contains(rest, unwanted) {
+					t.Errorf("%q repeated after the header: %q", unwanted, result)
+				}
+			}
+		})
+	}
+}
