@@ -40,35 +40,33 @@ func (mo *mesheryOperator) GetName() string {
 }
 
 func (mo *mesheryOperator) GetStatus() MesheryControllerStatus {
-	if mo.status == Undeployed {
+	if mo.readStatus() == Undeployed {
 		return Undeployed
+	}
+	if mo.client == nil || mo.client.DynamicKubeClient == nil {
+		return Unknown
 	}
 	// check if the deployment exists
 	deployment, err := mo.client.DynamicKubeClient.Resource(schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}).Namespace("meshery").Get(context.TODO(), "meshery-operator", metav1.GetOptions{})
 	if err != nil {
 		if kubeerror.IsNotFound(err) {
-			mo.setStatus(NotDeployed)
-			return mo.status
+			return mo.setStatusUnlessUndeployed(NotDeployed)
 		}
 		return Unknown
 	}
 
 	sv, err := polymorphichelpers.StatusViewerFor(deployment.GroupVersionKind().GroupKind())
 	if err != nil {
-		mo.setStatus(Unknown)
-		return mo.status
+		return mo.setStatusUnlessUndeployed(Unknown)
 	}
 	_, done, err := sv.Status(deployment, 0)
 	if err != nil {
-		mo.setStatus(Unknown)
-		return mo.status
+		return mo.setStatusUnlessUndeployed(Unknown)
 	}
 	if done {
-		mo.setStatus(Deployed)
-	} else {
-		mo.setStatus(Deploying)
+		return mo.setStatusUnlessUndeployed(Deployed)
 	}
-	return mo.status
+	return mo.setStatusUnlessUndeployed(Deploying)
 }
 
 func (mo *mesheryOperator) Deploy(force bool) error {
@@ -111,6 +109,21 @@ func (mo *mesheryOperator) setStatus(st MesheryControllerStatus) {
 	mo.mx.Lock()
 	defer mo.mx.Unlock()
 	mo.status = st
+}
+
+func (mo *mesheryOperator) setStatusUnlessUndeployed(st MesheryControllerStatus) MesheryControllerStatus {
+	mo.mx.Lock()
+	defer mo.mx.Unlock()
+	if mo.status != Undeployed {
+		mo.status = st
+	}
+	return mo.status
+}
+
+func (mo *mesheryOperator) readStatus() MesheryControllerStatus {
+	mo.mx.Lock()
+	defer mo.mx.Unlock()
+	return mo.status
 }
 
 func (mo *mesheryOperator) GetEndpointForPort(portName string) (string, error) {
