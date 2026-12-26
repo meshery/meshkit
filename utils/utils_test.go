@@ -78,3 +78,72 @@ func TestTransformMapKeys(t *testing.T) {
 		})
 	}
 }
+
+func TestTransformMapKeysInsideLists(t *testing.T) {
+	newInput := func() map[string]interface{} {
+		return map[string]interface{}{
+			"top key": []interface{}{
+				map[string]interface{}{"inner key": 1},
+				"plain value",
+				[]interface{}{map[string]interface{}{"deep key": 2}},
+			},
+		}
+	}
+	input := newInput()
+	want := map[string]interface{}{
+		"topkey": []interface{}{
+			map[string]interface{}{"innerkey": 1},
+			"plain value",
+			[]interface{}{map[string]interface{}{"deepkey": 2}},
+		},
+	}
+	got := TransformMapKeys(input, func(s string) string { return strings.ReplaceAll(s, " ", "") })
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	// the input must not be modified, at any depth
+	if !reflect.DeepEqual(input, newInput()) {
+		t.Errorf("input was modified: %v", input)
+	}
+}
+
+func TestTransformMapKeysNilMapBelowListItem(t *testing.T) {
+	input := map[string]interface{}{
+		"my items":  []interface{}{map[string]interface{}{"nil child": map[string]interface{}(nil)}},
+		"nil child": map[string]interface{}(nil),
+	}
+	want := map[string]interface{}{
+		"myitems": []interface{}{map[string]interface{}{"nilchild": map[string]interface{}(nil)}},
+		// a nil map reached only through maps still becomes an empty map
+		"nilchild": map[string]interface{}{},
+	}
+	got := TransformMapKeys(input, func(s string) string { return strings.ReplaceAll(s, " ", "") })
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %#v, want %#v", got, want)
+	}
+}
+
+func TestTransformMapKeysNilAndEmptyLists(t *testing.T) {
+	input := map[string]interface{}{
+		"nil list":   []interface{}(nil),
+		"empty list": []interface{}{},
+		"nil map":    []interface{}{map[string]interface{}(nil)},
+	}
+	got := TransformMapKeys(input, func(s string) string { return strings.ReplaceAll(s, " ", "") })
+
+	nilList, ok := got["nillist"].([]interface{})
+	if !ok || nilList != nil {
+		t.Errorf("nil list: got %#v, want []interface{}(nil)", got["nillist"])
+	}
+	emptyList, ok := got["emptylist"].([]interface{})
+	if !ok || emptyList == nil || len(emptyList) != 0 {
+		t.Errorf("empty list: got %#v, want []interface{}{}", got["emptylist"])
+	}
+	nilMapList, ok := got["nilmap"].([]interface{})
+	if !ok || len(nilMapList) != 1 {
+		t.Fatalf("nil map: got %#v, want a list with one element", got["nilmap"])
+	}
+	if m, ok := nilMapList[0].(map[string]interface{}); !ok || m != nil {
+		t.Errorf("nil map in list: got %#v, want map[string]interface{}(nil)", nilMapList[0])
+	}
+}

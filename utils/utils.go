@@ -54,19 +54,44 @@ var (
 	copyToTarWriter   = io.Copy
 )
 
-// transforms the keys of a Map recursively with the given transform function
+// transforms the keys of a Map recursively with the given transform function.
+// Maps nested inside []interface{} lists are transformed too; typed slices such
+// as []map[string]interface{} are returned unchanged. A nil list stays nil,
+// and so does a nil map anywhere inside a list.
+// The input is not modified.
 func TransformMapKeys(input map[string]interface{}, transformFunc func(string) string) map[string]interface{} {
+	return transformMapKeys(input, transformFunc, false)
+}
+
+func transformMapKeys(input map[string]interface{}, transformFunc func(string) string, insideList bool) map[string]interface{} {
 	output := make(map[string]interface{})
 	for k, v := range input {
-		transformedKey := transformFunc(k)
-		value, ok := v.(map[string]interface{})
-		if !ok {
-			output[transformedKey] = v
-		} else {
-			output[transformedKey] = TransformMapKeys(value, transformFunc)
-		}
+		output[transformFunc(k)] = transformMapKeysValue(v, transformFunc, insideList)
 	}
 	return output
+}
+
+// insideList reports whether v was reached through a list. Nil maps found there
+// stay nil; nil maps reached only through maps become empty maps.
+func transformMapKeysValue(v interface{}, transformFunc func(string) string, insideList bool) interface{} {
+	switch x := v.(type) {
+	case map[string]interface{}:
+		if x == nil && insideList {
+			return x
+		}
+		return transformMapKeys(x, transformFunc, insideList)
+	case []interface{}:
+		if x == nil {
+			return x
+		}
+		out := make([]interface{}, len(x))
+		for i, item := range x {
+			out[i] = transformMapKeysValue(item, transformFunc, true)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // Deprecated: Use Unmarshal from encoding package.
