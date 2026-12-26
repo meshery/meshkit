@@ -206,6 +206,12 @@ func isSmall(ch rune) bool {
 }
 
 func actionToPerform(prev int, curr int, next int, input []rune) int {
+	// A capitalized word that follows a digit starts a new word, like
+	// EC2NodeClass => EC2 Node Class. This comes before the exceptions, which
+	// would keep short words glued, like EC2Ip.
+	if isBig(input[curr]) && unicode.IsDigit(input[prev]) && isSmall(input[next]) {
+		return addtrailingspace
+	}
 	if isException(prev, curr, next, input) {
 		return dontaddspace
 	}
