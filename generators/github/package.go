@@ -81,6 +81,14 @@ func (gp GitHubPackage) GenerateComponents(group string) ([]_component.Component
 
 		isCrd := kubernetes.IsCRD(resource)
 		if !isCrd {
+			// A Kubernetes object that is not a CRD (a Namespace, a Deployment,
+			// the webhook configuration an operator installs next to its CRDs)
+			// has no component. Read as an OpenAPI document it gives none at
+			// best, and a field the OpenAPI loader reads with another type, such
+			// as a webhook configuration's "webhooks" list, fails the package.
+			if isKubernetesObject(crd) {
+				continue
+			}
 
 			comps, err := component.GenerateFromOpenAPI(resource, gp)
 			if err != nil {
@@ -117,4 +125,16 @@ func (gp GitHubPackage) GenerateComponents(group string) ([]_component.Component
 	}
 
 	return components, utils.CombineErrors(errs, "\n")
+}
+
+// isKubernetesObject reports whether a decoded document is a Kubernetes object,
+// which names its apiVersion and kind, rather than an OpenAPI document, which
+// names its openapi version.
+func isKubernetesObject(doc map[string]any) bool {
+	if _, ok := doc["openapi"]; ok {
+		return false
+	}
+	apiVersion, _ := doc["apiVersion"].(string)
+	kind, _ := doc["kind"].(string)
+	return apiVersion != "" && kind != ""
 }
