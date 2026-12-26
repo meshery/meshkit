@@ -63,10 +63,19 @@ func UnCompressOCIArtifact(source, destination string) error {
 		return ErrGettingLayer(err)
 	}
 
+	return uncompressFirstLayer(layers, destination)
+}
+
+func uncompressFirstLayer(layers []gcrv1.Layer, destination string) error {
+	if len(layers) == 0 {
+		return ErrGettingLayer(fmt.Errorf("image contains no layers"))
+	}
+
 	blob, err := layers[0].Compressed()
 	if err != nil {
 		return ErrCompressingLayer(err)
 	}
+	defer func() { _ = blob.Close() }()
 
 	if err = tar.Untar(blob, destination, tar.WithMaxUntarSize(-1), tar.WithSkipSymlinks()); err != nil {
 		return ErrUnTaringLayer(err)

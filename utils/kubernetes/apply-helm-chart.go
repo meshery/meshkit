@@ -527,7 +527,11 @@ func generateAction(actionConfig *action.Configuration, cfg ApplyHelmChartConfig
 			act := action.NewUpgrade(actionConfig)
 			act.Namespace = cfg.Namespace
 			act.DryRun = cfg.DryRun
-			return act.Run(cfg.ReleaseName, c, cfg.OverrideValues)
+			releaseName := cfg.ReleaseName
+			if releaseName == "" {
+				releaseName = c.Name()
+			}
+			return act.Run(releaseName, c, cfg.OverrideValues)
 		}
 	default:
 		return func(c *chart.Chart) (*release.Release, error) {

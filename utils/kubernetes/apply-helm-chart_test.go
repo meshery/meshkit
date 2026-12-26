@@ -306,7 +306,7 @@ func TestApplyHelmChart_InMemoryUpgradeStoredKeepPolicyDoesNotOverrideLiveObject
 	}
 }
 
-func TestApplyHelmChart_InMemoryUpgradeCustomReleaseName(t *testing.T) {
+func TestApplyHelmChart_InMemoryUpgradeCustomReleaseNameForDeletionVerification(t *testing.T) {
 	api := &upgradeTestAPI{resourcePresent: true, deleteForbidden: true}
 	err := applyInMemoryUpgradeWithOptions(t, api, "custom-release", false, true)
 	if err == nil || !strings.Contains(err.Error(), "test-cm") {
@@ -879,5 +879,77 @@ func TestApplyHelmChart_InMemoryUninstall(t *testing.T) {
 	_, err = memStorage.Get("testchart", 1)
 	if !errors.Is(err, driver.ErrReleaseNotFound) {
 		t.Fatalf("expected release to be purged (ErrReleaseNotFound), got %v", err)
+	}
+}
+
+func TestApplyHelmChart_InMemoryUpgradeCustomReleaseName(t *testing.T) {
+	memDriver := driver.NewMemory()
+	memDriver.SetNamespace("default")
+	memStorage := storage.Init(memDriver)
+
+	for _, name := range []string{"my-custom-release", "testchart"} {
+		rel := &release.Release{
+			Name:      name,
+			Namespace: "default",
+			Version:   1,
+			Info: &release.Info{
+				Status: release.StatusDeployed,
+			},
+			Chart: &chart.Chart{
+				Metadata: &chart.Metadata{
+					Name:    "testchart",
+					Version: "0.1.0",
+					Type:    "application",
+				},
+			},
+		}
+		if err := memStorage.Create(rel); err != nil {
+			t.Fatalf("failed to seed release %q: %v", name, err)
+		}
+	}
+
+	actionConfig := &action.Configuration{
+		Releases:     memStorage,
+		KubeClient:   &kubefake.PrintingKubeClient{Out: io.Discard},
+		Capabilities: chartutil.DefaultCapabilities,
+		Log:          func(format string, v ...interface{}) {},
+	}
+
+	orig := newHelmActionConfig
+	t.Cleanup(func() { newHelmActionConfig = orig })
+	newHelmActionConfig = func(c *Client, cfg ApplyHelmChartConfig, getter genericclioptions.RESTClientGetter) (*action.Configuration, error) {
+		return actionConfig, nil
+	}
+
+	chartData := createTestChartArchive(t, "testchart", "0.2.0")
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(chartData)
+	}))
+	t.Cleanup(ts.Close)
+
+	client := &Client{}
+	err := client.ApplyHelmChart(ApplyHelmChartConfig{
+		URL:                ts.URL + "/testchart-0.2.0.tgz",
+		DownloadLocation:   t.TempDir(),
+		Action:             INSTALL,
+		UpgradeIfInstalled: true,
+		ReleaseName:        "my-custom-release",
+		Namespace:          "default",
+	})
+	if err != nil {
+		t.Fatalf("ApplyHelmChart() upgrade unexpected error: %v", err)
+	}
+
+	upgraded, err := memStorage.Get("my-custom-release", 2)
+	if err != nil {
+		t.Fatalf("expected upgraded release my-custom-release v2, got error: %v", err)
+	}
+	if upgraded.Chart.Metadata.Version != "0.2.0" {
+		t.Fatalf("upgraded chart version = %q, want %q", upgraded.Chart.Metadata.Version, "0.2.0")
+	}
+
+	if _, err := memStorage.Get("testchart", 2); !errors.Is(err, driver.ErrReleaseNotFound) {
+		t.Fatalf("expected unrelated release testchart not to be upgraded, got err=%v", err)
 	}
 }
