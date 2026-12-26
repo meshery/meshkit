@@ -462,13 +462,18 @@ var scopeTestSchemas = []map[string]string{
 	testGVK("networking.k8s.io", "v1", "Ingress"),
 	testGVK("networking.k8s.io", "v1", "IngressClass"),
 	testGVK("gateway.networking.k8s.io", "v1", "Gateway"),
+	testGVK("storage.k8s.io", "v1", "CSIStorageCapacity"),
+	testGVK("authorization.k8s.io", "v1", "SubjectAccessReview"),
+	testGVK("authorization.k8s.io", "v1", "LocalSubjectAccessReview"),
 }
 
 // scopeTestPaths mirrors the real paths of these kinds. Namespace and
 // PersistentVolume are cluster-scoped, yet every namespaced path contains
 // "namespace" and the PVC path contains "persistentvolume"; NetworkPolicy is
 // namespaced, yet its path segment "networkpolicies" does not contain
-// "networkpolicy".
+// "networkpolicy". SubjectAccessReview is cluster-scoped, but
+// LocalSubjectAccessReview is namespaced and its path contains
+// "subjectaccessreview".
 var scopeTestPaths = []scopeTestPath{
 	{path: "/api/v1/"},
 	{path: "/api/v1/namespaces", gvk: testGVK("", "v1", "Namespace")},
@@ -481,6 +486,9 @@ var scopeTestPaths = []scopeTestPath{
 	{path: "/apis/networking.k8s.io/v1/namespaces/{namespace}/ingresses/{name}", gvk: testGVK("networking.k8s.io", "v1", "Ingress")},
 	{path: "/apis/networking.k8s.io/v1/ingressclasses", gvk: testGVK("networking.k8s.io", "v1", "IngressClass")},
 	{path: "/apis/gateway.networking.k8s.io/v1/namespaces/{namespace}/gateways", gvk: testGVK("gateway.networking.k8s.io", "v1", "Gateway")},
+	{path: "/apis/storage.k8s.io/v1/namespaces/{namespace}/csistoragecapacities", gvk: testGVK("storage.k8s.io", "v1", "CSIStorageCapacity")},
+	{path: "/apis/authorization.k8s.io/v1/subjectaccessreviews", gvk: testGVK("authorization.k8s.io", "v1", "SubjectAccessReview")},
+	{path: "/apis/authorization.k8s.io/v1/namespaces/{namespace}/localsubjectaccessreviews", gvk: testGVK("authorization.k8s.io", "v1", "LocalSubjectAccessReview")},
 }
 
 func TestGetResourceScope(t *testing.T) {
@@ -503,6 +511,9 @@ func TestGetResourceScope(t *testing.T) {
 		{name: "Ingress, with an -es plural, is namespaced", group: "networking.k8s.io", version: "v1", kind: "Ingress", want: true},
 		{name: "Gateway, a vowel+y kind, is namespaced", group: "gateway.networking.k8s.io", version: "v1", kind: "Gateway", want: true},
 		{name: "IngressClass is cluster-scoped", group: "networking.k8s.io", version: "v1", kind: "IngressClass", want: false},
+		{name: "CSIStorageCapacity is namespaced", group: "storage.k8s.io", version: "v1", kind: "CSIStorageCapacity", want: true},
+		{name: "SubjectAccessReview is cluster-scoped", group: "authorization.k8s.io", version: "v1", kind: "SubjectAccessReview", want: false},
+		{name: "LocalSubjectAccessReview is namespaced", group: "authorization.k8s.io", version: "v1", kind: "LocalSubjectAccessReview", want: true},
 		{name: "a GVK in another group does not match", group: "example.io", version: "v1", kind: "Pod", want: false, taggedOnly: true},
 		{name: "a GVK in another version does not match", version: "v2", kind: "Pod", want: false, taggedOnly: true},
 		{name: "a kind no operation serves is cluster-scoped", version: "v1", kind: "PodList", want: false},
@@ -583,15 +594,18 @@ func TestGenerateFromOpenAPIResourceScope(t *testing.T) {
 	}
 
 	want := map[string]bool{
-		"Namespace":             false,
-		"PersistentVolume":      false,
-		"PersistentVolumeClaim": true,
-		"Pod":                   true,
-		"Endpoints":             true,
-		"NetworkPolicy":         true,
-		"Ingress":               true,
-		"IngressClass":          false,
-		"Gateway":               true,
+		"Namespace":                false,
+		"PersistentVolume":         false,
+		"PersistentVolumeClaim":    true,
+		"Pod":                      true,
+		"Endpoints":                true,
+		"NetworkPolicy":            true,
+		"Ingress":                  true,
+		"IngressClass":             false,
+		"Gateway":                  true,
+		"CSIStorageCapacity":       true,
+		"SubjectAccessReview":      false,
+		"LocalSubjectAccessReview": true,
 	}
 	got := map[string]bool{}
 	for _, c := range comps {
