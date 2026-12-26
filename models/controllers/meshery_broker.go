@@ -273,11 +273,17 @@ func getImageVersionOfContainer(container v1.PodTemplateSpec, containerName stri
 	var version string
 	for _, container := range container.Spec.Containers {
 		if strings.Compare(container.Name, containerName) == 0 {
-			versionTag := strings.Split(container.Image, ":")
-			if len(versionTag) > 1 {
-				version = versionTag[1]
-			}
+			version = imageTag(container.Image)
 		}
 	}
 	return version
+}
+
+// imageTag returns the tag of a container image reference, or "" when it has none.
+// The registry may carry a port and the reference may end in a digest, as in
+// registry.example.com:5000/meshery/meshery-operator:stable-latest@sha256:...
+func imageTag(image string) string {
+	image, _, _ = strings.Cut(image, "@")
+	_, tag, _ := strings.Cut(image[strings.LastIndex(image, "/")+1:], ":")
+	return tag
 }
