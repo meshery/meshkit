@@ -366,6 +366,9 @@ func WriteToFile(path string, content string) error {
 
 	_, err = file.WriteString(content)
 	if err != nil {
+		if closeErr := file.Close(); closeErr != nil {
+			return ErrWriteFile(errors.Join(err, closeErr), path)
+		}
 		return ErrWriteFile(err, path)
 	}
 	// Close the file to save the changes.
@@ -422,11 +425,15 @@ func MergeMaps(mergeInto, toMerge map[string]interface{}) map[string]interface{}
 }
 
 func WriteYamlToFile[K any](outputPath string, data K) (err error) {
-	file, err := os.Create(outputPath)
+	file, err := createWritableFile(outputPath)
 	if err != nil {
 		return ErrCreateFile(err, outputPath)
 	}
-	defer func() { _ = file.Close() }()
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil {
+			err = ErrWriteFile(errors.Join(err, closeErr), outputPath)
+		}
+	}()
 
 	defer func() {
 		if recovered := recover(); recovered != nil {
