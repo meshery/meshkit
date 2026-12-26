@@ -62,15 +62,9 @@ The checked-in catalogue lives at [api_lifecycle_catalog.json](../utils/kubernet
 
 The catalogue includes APIs deprecated within the supported range even when their recorded removal is later than `maxVersion`. Consult the [catalogue entries](../utils/kubernetes/api_lifecycle_catalog.json) for lifecycle dates, replacements, guidance, and upstream metadata references in `sourceRef`.
 
-The catalogue also covers deprecations recorded only in upstream `types.go` comments:
+The catalogue also covers deprecations recorded only in upstream `types.go` comments, including alpha RBAC, alpha PriorityClass, and ComponentStatus. Their catalogue entries own the lifecycle dates, migration guidance, and evidence for actual removals that differ from projected dates in comments.
 
-| API version | Kinds | Deprecated | Removed |
-| --- | --- | --- | --- |
-| `rbac.authorization.k8s.io/v1alpha1` | `Role`, `RoleBinding`, `ClusterRole`, `ClusterRoleBinding` | 1.17 | 1.23 |
-| `scheduling.k8s.io/v1alpha1` | `PriorityClass` | Undated upstream | 1.23 |
-| Core `v1` | `ComponentStatus` | 1.19 | No announced removal |
-
-The [Kubernetes 1.23 changelog](https://github.com/kubernetes/kubernetes/blob/v1.23.0/CHANGELOG/CHANGELOG-1.23.md) records the alpha RBAC and PriorityClass removals. The alpha RBAC comments project removal in 1.22; the actual removal in 1.23 takes precedence. PriorityClass has no dated deprecation notice in the pinned comments, so its entry records only removal: before 1.23 it reports `current` under the catalogue's date-based semantics, without certifying that it was not deprecated. ComponentStatus has no direct replacement GVK; check individual control-plane health endpoints instead.
+An entry with an undated deprecation notice and only a recorded removal reports `current` before that removal under the catalogue's date-based semantics. This status does not certify that the API was not deprecated.
 
 An omitted replacement does not assert that no newer API exists; consult the entry's guidance for metadata limitations. Generated future lifecycle dates describe this snapshot and do not independently verify future server behavior. The catalogue's `maxVersion` remains the target-version limit.
 
