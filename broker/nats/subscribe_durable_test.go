@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -634,5 +635,199 @@ func TestSubscribeDurableRecoversHandlerPanic(t *testing.T) {
 				t.Errorf("DLQ holds %d messages, want %d", count, testCase.wantDeadLetters)
 			}
 		})
+	}
+}
+
+func TestSubscribeDurableDLQPublishFailureDoesNotTerminate(t *testing.T) {
+	t.Run("Nak on MaxDeliver returns error without terminating", func(t *testing.T) {
+		h := newTestHandler(t, true)
+		opts := streamOptions(300*time.Millisecond, 1, testDLQSubject)
+		ensureTestStream(t, h, opts)
+
+		js, err := jetstream.New(h.nc)
+		if err != nil {
+			t.Fatalf("jetstream.New: %v", err)
+		}
+		if err := js.DeleteStream(context.Background(), testDLQStreamName); err != nil {
+			t.Fatalf("DeleteStream DLQ: %v", err)
+		}
+
+		firstErr := make(chan error, 1)
+		sub, err := h.SubscribeDurable(context.Background(), testSubject, testDurableName, func(m *broker.DurableMessage) {
+			firstErr <- m.Nak(0)
+		})
+		if err != nil {
+			t.Fatalf("SubscribeDurable: %v", err)
+		}
+		t.Cleanup(func() { _ = sub.Unsubscribe() })
+
+		publishNamed(t, h, "nak-dlq-fail")
+
+		select {
+		case err := <-firstErr:
+			if err == nil {
+				t.Fatal("expected DLQ publish error on MaxDeliver Nak, got nil")
+			}
+		case <-time.After(receiveTimeout):
+			t.Fatal("timed out waiting for first delivery")
+		}
+
+		if count := streamMessageCount(t, h, testStream.StreamName); count != 1 {
+			t.Fatalf("primary stream count = %d after failed DLQ publish, want 1", count)
+		}
+	})
+
+	t.Run("explicit Term redelivers and lands in DLQ after recovery", func(t *testing.T) {
+		h := newTestHandler(t, true)
+		opts := streamOptions(300*time.Millisecond, 2, testDLQSubject)
+		ensureTestStream(t, h, opts)
+
+		js, err := jetstream.New(h.nc)
+		if err != nil {
+			t.Fatalf("jetstream.New: %v", err)
+		}
+		if err := js.DeleteStream(context.Background(), testDLQStreamName); err != nil {
+			t.Fatalf("DeleteStream DLQ: %v", err)
+		}
+
+		firstErr := make(chan error, 1)
+		var once sync.Once
+		dlqRestored := make(chan struct{})
+
+		sub, err := h.SubscribeDurable(context.Background(), testSubject, testDurableName, func(m *broker.DurableMessage) {
+			select {
+			case <-dlqRestored:
+				if err := m.Term("permanent failure"); err != nil {
+					t.Errorf("second attempt Term failed after DLQ recovery: %v", err)
+				}
+			default:
+				err := m.Term("permanent failure")
+				once.Do(func() { firstErr <- err })
+			}
+		})
+		if err != nil {
+			t.Fatalf("SubscribeDurable: %v", err)
+		}
+		t.Cleanup(func() { _ = sub.Unsubscribe() })
+
+		publishNamed(t, h, "term-dlq-fail")
+
+		select {
+		case err := <-firstErr:
+			if err == nil {
+				t.Fatal("expected DLQ publish error on first Term, got nil")
+			}
+		case <-time.After(receiveTimeout):
+			t.Fatal("timed out waiting for first delivery")
+		}
+
+		if count := streamMessageCount(t, h, testStream.StreamName); count != 1 {
+			t.Fatalf("primary stream count = %d after failed DLQ publish, want 1", count)
+		}
+
+		ensureTestStream(t, h, opts)
+		close(dlqRestored)
+		waitForDeadLetters(t, h, 1)
+	})
+}
+
+func TestSubscribeDurableInvalidJSONDLQFailureRedelivers(t *testing.T) {
+	h := newTestHandler(t, true)
+	opts := streamOptions(300*time.Millisecond, 2, testDLQSubject)
+	ensureTestStream(t, h, opts)
+
+	js, err := jetstream.New(h.nc)
+	if err != nil {
+		t.Fatalf("jetstream.New: %v", err)
+	}
+	if err := js.DeleteStream(context.Background(), testDLQStreamName); err != nil {
+		t.Fatalf("DeleteStream DLQ: %v", err)
+	}
+
+	sub, err := h.SubscribeDurable(context.Background(), testSubject, testDurableName, func(m *broker.DurableMessage) {
+		t.Errorf("handler should not be called for invalid JSON")
+	})
+	if err != nil {
+		t.Fatalf("SubscribeDurable: %v", err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+
+	if err := h.nc.Publish(testSubject, []byte("{not-json")); err != nil {
+		t.Fatalf("raw publish: %v", err)
+	}
+	if err := h.nc.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	// Give the first delivery time to fail DLQ publish, then verify message was not terminated.
+	time.Sleep(150 * time.Millisecond)
+	if count := streamMessageCount(t, h, testStream.StreamName); count != 1 {
+		t.Fatalf("primary stream count = %d after invalid JSON with downed DLQ, want 1", count)
+	}
+
+	// Recreate DLQ and wait for redelivery to land the invalid message in DLQ.
+	ensureTestStream(t, h, opts)
+	waitForDeadLetters(t, h, 1)
+}
+
+func TestCloseConnectionStopsAndWaitsForDurableHandler(t *testing.T) {
+	h := newTestHandler(t, true)
+	ensureTestStream(t, h, streamOptions(0, 3, testDLQSubject))
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var ackErr atomic.Value
+
+	_, err := h.SubscribeDurable(context.Background(), testSubject, testDurableName, func(m *broker.DurableMessage) {
+		close(started)
+		<-release
+		if err := m.Ack(); err != nil {
+			ackErr.Store(err)
+		}
+	})
+	if err != nil {
+		t.Fatalf("SubscribeDurable: %v", err)
+	}
+
+	publishNamed(t, h, "inflight")
+
+	select {
+	case <-started:
+	case <-time.After(receiveTimeout):
+		t.Fatal("timed out waiting for durable handler to start")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		h.CloseConnection()
+		close(closeDone)
+	}()
+
+	select {
+	case <-closeDone:
+		t.Fatal("CloseConnection returned before in-flight durable handler finished")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case <-closeDone:
+	case <-time.After(receiveTimeout):
+		t.Fatal("CloseConnection did not return after durable handler completed")
+	}
+
+	if v := ackErr.Load(); v != nil {
+		t.Fatalf("in-flight Ack failed because connection closed early: %v", v)
+	}
+}
+
+func TestSubscribeDurableAfterCloseConnectionReturnsError(t *testing.T) {
+	h := newTestHandler(t, true)
+	ensureTestStream(t, h, streamOptions(0, 3, testDLQSubject))
+
+	h.CloseConnection()
+
+	if _, err := h.SubscribeDurable(context.Background(), testSubject, testDurableName, func(*broker.DurableMessage) {}); err == nil {
+		t.Fatal("expected error from SubscribeDurable after CloseConnection, got nil")
 	}
 }
