@@ -111,7 +111,7 @@ func (s *subscriptions) addDurable(sub *durableSubscription) {
 	s.durables = append(s.durables, sub)
 }
 
-// removeDurable removes a durable subscription that has already been stopped.
+// removeDurable unregisters a durable subscription before it is stopped.
 func (s *subscriptions) removeDurable(sub *durableSubscription) {
 	if s == nil || sub == nil {
 		return
@@ -305,27 +305,29 @@ func (n *Nats) CloseConnection() {
 	if n.closeMu != nil && n.closed != nil {
 		n.closeMu.Lock()
 		n.closed.Store(true)
+		// Stop and wait for every durable handler while holding closeMu so a
+		// concurrent SubscribeDurable cannot register between marking the
+		// connection closed and closing n.nc, and n.nc is not closed until
+		// all durable handlers have finished.
+		if n.subs != nil {
+			for _, entry := range n.subs.takeAll() {
+				_ = entry.close()
+			}
+			for _, durable := range n.subs.takeAllDurables() {
+				_ = durable.Unsubscribe()
+			}
+		}
+		if n.nc != nil {
+			n.nc.Close()
+		}
 		n.closeMu.Unlock()
 	}
 	// Cancel background go routines first
 	if n.cancel != nil {
 		n.cancel()
 	}
-	if n.subs != nil {
-		n.subs.teardown.Lock()
-		for _, entry := range n.subs.takeAll() {
-			_ = entry.close()
-		}
-		for _, durable := range n.subs.takeAllDurables() {
-			_ = durable.Unsubscribe()
-		}
-		n.subs.teardown.Unlock()
-	}
 	if n.wg != nil {
 		n.wg.Wait()
-	}
-	if n.nc != nil {
-		n.nc.Close()
 	}
 }
 
