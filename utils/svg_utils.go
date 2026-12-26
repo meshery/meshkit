@@ -22,8 +22,11 @@ var newXMLTokenEncoder = func(w io.Writer) xmlTokenEncoder {
 // UpdateSVGString updates the width and height attributes of an SVG file and returns the modified SVG as a string.
 func UpdateSVGString(svgStr string, width, height int, skipHeader bool) (string, error) {
 	// Create a reader for the SVG string. A byte order mark would end up in the
-	// middle of the output, after the header, so it is removed first.
-	r := strings.NewReader(strings.TrimPrefix(svgStr, "\ufeff"))
+	// middle of the output, after the header, so it is removed when the header is added.
+	if !skipHeader {
+		svgStr = strings.TrimPrefix(svgStr, "\ufeff")
+	}
+	r := strings.NewReader(svgStr)
 
 	// Create a decoder for the SVG string.
 	d := xml.NewDecoder(r)

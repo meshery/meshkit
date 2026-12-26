@@ -108,3 +108,15 @@ func TestUpdateSVGString_DoesNotRepeatProlog(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateSVGString_SkipHeaderKeepsByteOrderMark(t *testing.T) {
+	const input = "\ufeff" + `<svg xmlns="http://www.w3.org/2000/svg"></svg>`
+
+	result, err := UpdateSVGString(input, 200, 200, true)
+	if err != nil {
+		t.Fatalf("UpdateSVGString() returned error: %v", err)
+	}
+	if !strings.HasPrefix(result, "\ufeff<svg") {
+		t.Errorf("byte order mark not kept: %q", result)
+	}
+}
