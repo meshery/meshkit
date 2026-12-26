@@ -759,8 +759,17 @@ func TestSubscribeDurableInvalidJSONDLQFailureRedelivers(t *testing.T) {
 		t.Fatalf("Flush: %v", err)
 	}
 
-	// Give the first delivery time to fail DLQ publish, then verify message was not terminated.
-	time.Sleep(150 * time.Millisecond)
+	// Wait for the first delivery to be observed: the message is delivered,
+	// dead-lettering fails because the DLQ is down, and nothing acks it, so it
+	// stays pending. That confirms the DLQ publish failure happened before we
+	// restore the DLQ.
+	deadline := time.Now().Add(receiveTimeout)
+	for testConsumerInfo(t, h).NumAckPending == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("first delivery did not happen")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if count := streamMessageCount(t, h, testStream.StreamName); count != 1 {
 		t.Fatalf("primary stream count = %d after invalid JSON with downed DLQ, want 1", count)
 	}
