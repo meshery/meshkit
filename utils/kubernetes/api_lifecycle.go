@@ -3,12 +3,15 @@ package kubernetes
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 
+	"go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -294,6 +297,12 @@ func CheckDeprecatedAPIs(contents []byte, targetVersion string) (*APILifecycleRe
 		}
 		documentIndex++
 
+		// The Kubernetes serializer reads only the first YAML document. Check
+		// that the entire segment is consumed, including content after "...".
+		if err := validateLifecycleDocument(manifest); err != nil {
+			return nil, ErrDecodeManifestLifecycle(documentIndex, err)
+		}
+
 		_, obj, err := GetObjectFromManifest(manifest)
 		if err != nil {
 			return nil, ErrDecodeManifestLifecycle(documentIndex, err)
@@ -307,6 +316,21 @@ func CheckDeprecatedAPIs(contents []byte, targetVersion string) (*APILifecycleRe
 	}
 
 	return report, nil
+}
+
+func validateLifecycleDocument(manifest string) error {
+	decoder := yaml.NewDecoder(strings.NewReader(manifest))
+	var document yaml.Node
+	if err := decoder.Decode(&document); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&document); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("unexpected additional YAML document")
+	}
+	return nil
 }
 
 func collectObjectFindings(obj *unstructured.Unstructured, documentIndex, targetMinor int, catalog *apiLifecycleCatalog) ([]APILifecycleFinding, error) {

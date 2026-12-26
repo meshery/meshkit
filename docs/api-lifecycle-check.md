@@ -33,7 +33,7 @@ Manifests are split with the existing `splitManifests` helper and filtered with 
 - For recognized typed lists (for example, `v1 PodList`), items omitting both `apiVersion` and `kind` inherit the wrapper's API version and the kind without the `List` suffix. Explicit item types are preserved. Generic `v1 List` items and partially specified item types must supply both fields.
 - Recognized list wrappers require array-valued `items`; omitted or null `items` represent an empty list. Other values return `ErrDecodeManifestLifecycle`. Unrecognized list GVKs, including core `v2 List`, remain single `unchecked` findings.
 - `APILifecycleFinding.DocumentIndex` is the 1-based index of non-empty documents (matching `ApplyManifest`).
-- Decode failures and documents missing `apiVersion` or `kind` return `ErrDecodeManifestLifecycle` naming the 1-based document index.
+- Decode failures and documents missing `apiVersion` or `kind` return `ErrDecodeManifestLifecycle` naming the 1-based document index. A YAML document-end marker (`...`) may terminate a document, followed by comments or a new document introduced with `---`. Content after `...` without a new document-start marker is rejected rather than silently skipped; no partial report is returned.
 
 ## Status Semantics
 
@@ -61,6 +61,16 @@ When `status` is `deprecated` or `removed`, findings include `deprecatedIn` / `r
 The checked-in catalogue lives at [api_lifecycle_catalog.json](../utils/kubernetes/api_lifecycle_catalog.json) and is embedded into the package via `//go:embed`.
 
 The catalogue includes APIs deprecated within the supported range even when their recorded removal is later than `maxVersion`. Consult the [catalogue entries](../utils/kubernetes/api_lifecycle_catalog.json) for lifecycle dates, replacements, guidance, and upstream metadata references in `sourceRef`.
+
+The catalogue also covers deprecations recorded only in upstream `types.go` comments:
+
+| API version | Kinds | Deprecated | Removed |
+| --- | --- | --- | --- |
+| `rbac.authorization.k8s.io/v1alpha1` | `Role`, `RoleBinding`, `ClusterRole`, `ClusterRoleBinding` | 1.17 | 1.23 |
+| `scheduling.k8s.io/v1alpha1` | `PriorityClass` | Undated upstream | 1.23 |
+| Core `v1` | `ComponentStatus` | 1.19 | No announced removal |
+
+The [Kubernetes 1.23 changelog](https://github.com/kubernetes/kubernetes/blob/v1.23.0/CHANGELOG/CHANGELOG-1.23.md) records the alpha RBAC and PriorityClass removals. The alpha RBAC comments project removal in 1.22; the actual removal in 1.23 takes precedence. PriorityClass has no dated deprecation notice in the pinned comments, so its entry records only removal: before 1.23 it reports `current` under the catalogue's date-based semantics, without certifying that it was not deprecated. ComponentStatus has no direct replacement GVK; check individual control-plane health endpoints instead.
 
 An omitted replacement does not assert that no newer API exists; consult the entry's guidance for metadata limitations. Generated future lifecycle dates describe this snapshot and do not independently verify future server behavior. The catalogue's `maxVersion` remains the target-version limit.
 
@@ -100,9 +110,10 @@ Numeric code allocations are defined in [error.go](../utils/kubernetes/error.go)
 ## Updating for a New Kubernetes Release
 
 1. Review the upstream [Kubernetes Deprecated API Migration Guide](https://kubernetes.io/docs/reference/using-api/deprecation-guide/) and the release announcement for newly deprecated or removed GVKs.
-2. Cross-check `deprecatedIn`, `removedIn`, and `replacement` against the upstream `zz_generated.prerelease-lifecycle.go` or `types.go` deprecation notices for the target Kubernetes tag.
+2. Cross-check `deprecatedIn`, `removedIn`, and `replacement` against the upstream `zz_generated.prerelease-lifecycle.go` **and also check `types.go` comments**, including types recognized by the built-in scheme but absent from the catalogue. Some deprecations exist only in comments. When projected removal dates conflict with actual server behavior, verify release changelogs and API server storage registration for the relevant tags; cite the source establishing the actual removal. Do not infer a deprecation date from an undated notice.
 3. Update `utils/kubernetes/api_lifecycle_catalog.json`:
    - Advance `maxVersion` and `catalogVersion`.
    - Add new entries or update existing entries with verified `sourceRef` URLs.
-4. Run `go test ./utils/kubernetes -run TestAPILifecycleCatalogIntegrity -race -count=1` and the full test suite (`make test`).
-5. Update any `targetVersion` upper-bound assertions in `utils/kubernetes/api_lifecycle_test.go` and this doc.
+4. Add behavioral tests at the release before and at each known deprecation/removal boundary, including entries without a removal date. Avoid a test that scans upstream comment text for catalogue completeness.
+5. Run `go test ./utils/kubernetes -run TestAPILifecycleCatalogIntegrity -race -count=1` and the full test suite (`make test`).
+6. Update any `targetVersion` upper-bound assertions in `utils/kubernetes/api_lifecycle_test.go` and this doc.

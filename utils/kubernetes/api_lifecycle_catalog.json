@@ -975,6 +975,82 @@
       },
       "guidance": "v1 Endpoints is deprecated as of v1.33. Migrate workloads and scripts to discovery.k8s.io/v1 EndpointSlice.",
       "sourceRef": "https://kubernetes.io/blog/2025/04/24/endpoints-deprecation/"
+    },
+    {
+      "group": "rbac.authorization.k8s.io",
+      "version": "v1alpha1",
+      "kind": "ClusterRole",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.23",
+      "replacement": {
+        "group": "rbac.authorization.k8s.io",
+        "version": "v1",
+        "kind": "ClusterRole"
+      },
+      "guidance": "Migrate manifests to rbac.authorization.k8s.io/v1 ClusterRole (available since v1.8). The types.go comment projects removal in v1.22, but the v1.23 changelog records the actual removal.",
+      "sourceRef": "https://github.com/kubernetes/kubernetes/blob/v1.23.0/CHANGELOG/CHANGELOG-1.23.md"
+    },
+    {
+      "group": "rbac.authorization.k8s.io",
+      "version": "v1alpha1",
+      "kind": "ClusterRoleBinding",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.23",
+      "replacement": {
+        "group": "rbac.authorization.k8s.io",
+        "version": "v1",
+        "kind": "ClusterRoleBinding"
+      },
+      "guidance": "Migrate manifests to rbac.authorization.k8s.io/v1 ClusterRoleBinding (available since v1.8). The types.go comment projects removal in v1.22, but the v1.23 changelog records the actual removal.",
+      "sourceRef": "https://github.com/kubernetes/kubernetes/blob/v1.23.0/CHANGELOG/CHANGELOG-1.23.md"
+    },
+    {
+      "group": "rbac.authorization.k8s.io",
+      "version": "v1alpha1",
+      "kind": "Role",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.23",
+      "replacement": {
+        "group": "rbac.authorization.k8s.io",
+        "version": "v1",
+        "kind": "Role"
+      },
+      "guidance": "Migrate manifests to rbac.authorization.k8s.io/v1 Role (available since v1.8). The types.go comment projects removal in v1.22, but the v1.23 changelog records the actual removal.",
+      "sourceRef": "https://github.com/kubernetes/kubernetes/blob/v1.23.0/CHANGELOG/CHANGELOG-1.23.md"
+    },
+    {
+      "group": "rbac.authorization.k8s.io",
+      "version": "v1alpha1",
+      "kind": "RoleBinding",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.23",
+      "replacement": {
+        "group": "rbac.authorization.k8s.io",
+        "version": "v1",
+        "kind": "RoleBinding"
+      },
+      "guidance": "Migrate manifests to rbac.authorization.k8s.io/v1 RoleBinding (available since v1.8). The types.go comment projects removal in v1.22, but the v1.23 changelog records the actual removal.",
+      "sourceRef": "https://github.com/kubernetes/kubernetes/blob/v1.23.0/CHANGELOG/CHANGELOG-1.23.md"
+    },
+    {
+      "group": "scheduling.k8s.io",
+      "version": "v1alpha1",
+      "kind": "PriorityClass",
+      "removedIn": "1.23",
+      "replacement": {
+        "group": "scheduling.k8s.io",
+        "version": "v1",
+        "kind": "PriorityClass"
+      },
+      "guidance": "Migrate manifests to scheduling.k8s.io/v1 PriorityClass (available since v1.14). The upstream types.go comment does not date its deprecation; the v1.23 changelog records its removal.",
+      "sourceRef": "https://github.com/kubernetes/kubernetes/blob/v1.23.0/CHANGELOG/CHANGELOG-1.23.md"
+    },
+    {
+      "version": "v1",
+      "kind": "ComponentStatus",
+      "deprecatedIn": "1.19",
+      "guidance": "ComponentStatus is deprecated with no direct replacement GVK or announced removal release. Use the health endpoints of individual control-plane components instead.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/core/v1/types.go#L8016-L8018"
     }
   ]
 }

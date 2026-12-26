@@ -38,9 +38,9 @@ var (
 	ErrInvalidAPIServer                   = errors.New(ErrInvalidAPIServerCode, errors.Alert, []string{"Invalid API Server URL"}, []string{}, []string{}, []string{})
 	ErrRestConfigFromKubeConfigCode       = "meshkit-11205"
 	ErrGetClusterIDCode                   = "meshkit-11353"
-	ErrInvalidTargetKubeVersionCode       = "meshkit-11377"
-	ErrDecodeManifestLifecycleCode        = "meshkit-11378"
-	ErrAPILifecycleCatalogCode            = "meshkit-11379"
+	ErrInvalidTargetKubeVersionCode       = "meshkit-11387"
+	ErrDecodeManifestLifecycleCode        = "meshkit-11388"
+	ErrAPILifecycleCatalogCode            = "meshkit-11389"
 )
 
 func ErrApplyManifest(err error) error {
