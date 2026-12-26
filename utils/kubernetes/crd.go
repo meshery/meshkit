@@ -52,7 +52,8 @@ func GetAllCustomResourcesInCluster(ctx context.Context, client rest.Interface) 
 	return gvks, nil
 }
 
-// GetGVRForCustomResources returns nil for a nil CRD and an empty version when the CRD has no versions.
+// GetGVRForCustomResources returns nil for a nil CRD, and a GroupVersionResource with an
+// empty version when the CRD declares no spec.versions.
 func GetGVRForCustomResources(crd *CRDItem) *schema.GroupVersionResource {
 	if crd == nil {
 		return nil
