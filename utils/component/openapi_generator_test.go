@@ -471,9 +471,10 @@ var scopeTestSchemas = []map[string]string{
 // PersistentVolume are cluster-scoped, yet every namespaced path contains
 // "namespace" and the PVC path contains "persistentvolume"; NetworkPolicy is
 // namespaced, yet its path segment "networkpolicies" does not contain
-// "networkpolicy". SubjectAccessReview is cluster-scoped, but
-// LocalSubjectAccessReview is namespaced and its path contains
-// "subjectaccessreview".
+// "networkpolicy"; CSIStorageCapacity is namespaced, yet
+// "csistoragecapacities" does not contain "csistoragecapacity".
+// SubjectAccessReview is cluster-scoped, but LocalSubjectAccessReview
+// is namespaced and its path contains "subjectaccessreview".
 var scopeTestPaths = []scopeTestPath{
 	{path: "/api/v1/"},
 	{path: "/api/v1/namespaces", gvk: testGVK("", "v1", "Namespace")},
