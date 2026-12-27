@@ -64,6 +64,9 @@ func (c *CSV[E]) Parse(ch chan E, errorChan chan error) error {
 	if err != nil {
 		return utils.ErrReadFile(err, c.filePath)
 	}
+	for index, columnName := range columnNames {
+		columnNames[index] = strings.TrimSpace(columnName)
+	}
 	for {
 		data := make(map[string]interface{})
 		values, err := c.reader.Read()

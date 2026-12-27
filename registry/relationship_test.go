@@ -13,7 +13,9 @@ import (
 )
 
 func TestProcessRelationshipsWritesV1Beta2SchemaVersion(t *testing.T) {
+	previousLog := Log
 	Log = SetupLogger("relationship-test", false, io.Discard)
+	t.Cleanup(func() { Log = previousLog })
 
 	outputDir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(outputDir, "kubernetes", "v1.0.0", "v1.0.0"), 0o755))
@@ -45,7 +47,9 @@ func TestProcessRelationshipsWritesV1Beta2SchemaVersion(t *testing.T) {
 }
 
 func TestProcessRelationshipsReportsGeneratedFilenameOnce(t *testing.T) {
+	previousLog := Log
 	Log = SetupLogger("relationship-test", false, io.Discard)
+	t.Cleanup(func() { Log = previousLog })
 
 	outputDir := t.TempDir()
 	for _, dir := range []string{"v1.0.0", filepath.Join("v1.1.0", "v1.0.0"), filepath.Join("v1.2.0", "v1.0.0")} {

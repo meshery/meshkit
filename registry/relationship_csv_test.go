@@ -76,6 +76,30 @@ func TestParseRelationshipsSheet(t *testing.T) {
 	}
 }
 
+func TestParseRelationshipsSheetKeepsFilenamesUnderPaddedHeader(t *testing.T) {
+	previousLog := Log
+	Log = SetupLogger("relationship-csv-test", false, io.Discard)
+	t.Cleanup(func() { Log = previousLog })
+
+	helper, err := NewRelationshipCSVHelper("", "Relationships", 0, filepath.Join("testdata", "relationships-padded-header.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := helper.ParseRelationshipsSheet(""); err != nil {
+		t.Fatal(err)
+	}
+	if helper.filenameColumn != "F" {
+		t.Errorf("filename column = %q, want %q", helper.filenameColumn, "F")
+	}
+	var got []string
+	for _, relationship := range helper.Relationships {
+		got = append(got, relationship.Filename)
+	}
+	if want := []string{"edge-hierarchical-inventory.json", ""}; !reflect.DeepEqual(got, want) {
+		t.Errorf("filenames = %#v, want %#v", got, want)
+	}
+}
+
 func TestUpdateRelationshipSheetWritesToFilenameCell(t *testing.T) {
 	previousLog := Log
 	Log = SetupLogger("relationship-csv-test", false, io.Discard)

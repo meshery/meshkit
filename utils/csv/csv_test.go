@@ -113,6 +113,39 @@ func TestParseAppliesPredicateAndColumnMapping(t *testing.T) {
 	}
 }
 
+func TestParseTrimsColumnNames(t *testing.T) {
+	path := writeCSVFixture(t, " Name ,Age \nAlice,30\n")
+	var gotColumns []string
+	parser, err := NewCSVParser[mappedRow](
+		path,
+		0,
+		map[string]string{"Age": "person_age"},
+		func(columns []string, currentRow []string) bool {
+			gotColumns = columns
+			return true
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewCSVParser() returned error: %v", err)
+	}
+
+	rows := make(chan mappedRow, 1)
+	errs := make(chan error, 1)
+	if err := parser.Parse(rows, errs); err != nil {
+		t.Fatalf("Parse() returned error: %v", err)
+	}
+
+	if len(gotColumns) != 2 || gotColumns[0] != "Name" || gotColumns[1] != "Age" {
+		t.Fatalf("unexpected columns passed to the predicate: %q", gotColumns)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 parsed row, got %d", len(rows))
+	}
+	if row := <-rows; row.Name != "Alice" || row.Age != "30" {
+		t.Fatalf("unexpected row: %#v", row)
+	}
+}
+
 func TestParseSendsMarshalErrorsToErrorChannel(t *testing.T) {
 	path := writeCSVFixture(t, "Name,Age\nAlice,not-a-number\n")
 	parser, err := NewCSVParser[numericAgeRow](
