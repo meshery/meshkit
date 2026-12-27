@@ -118,9 +118,10 @@ func CreateK8sResourceStructure(comp *component.ComponentDefinition) map[string]
 // clusterScopedKinds are the cluster-scoped kinds that Kubernetes ships, by API
 // group. The list matches Kubernetes 1.38: the types marked genclient:nonNamespaced
 // in k8s.io/api v0.38.0, without the review requests, which are never stored, plus
-// CustomResourceDefinition and APIService. A component's IsNamespaced cannot be used instead: false also means
-// that the scope was never recorded, and a namespaced resource must not lose its
-// namespace. Custom cluster-scoped kinds therefore still get "default".
+// CustomResourceDefinition and APIService. A component's IsNamespaced cannot be
+// used instead: false also means that the scope was never recorded, and a
+// namespaced resource must not lose its namespace. Custom cluster-scoped kinds
+// therefore still get "default".
 var clusterScopedKinds = map[string][]string{
 	"": {"ComponentStatus", "Namespace", "Node", "PersistentVolume"},
 	"admissionregistration.k8s.io": {
