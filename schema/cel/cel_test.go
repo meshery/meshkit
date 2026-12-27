@@ -265,7 +265,8 @@ func TestValidate_DuplicateReasonHasAMessage(t *testing.T) {
 	if len(res.Warnings) != 1 {
 		t.Fatalf("expected 1 warning, got %+v", res)
 	}
-	if want := `/ports: Duplicate value: "array"`; res.Warnings[0].String() != want {
+	// k8s.io/apiextensions-apiserver v0.35+ omits the "array" value placeholder for FieldValueDuplicate.
+	if want := `/ports: Duplicate value`; res.Warnings[0].String() != want {
 		t.Fatalf("warning = %q, want %q", res.Warnings[0].String(), want)
 	}
 }

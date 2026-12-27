@@ -5,9 +5,11 @@ import (
 
 	"github.com/gofrs/uuid"
 	"github.com/meshery/meshkit/database"
+	models "github.com/meshery/meshkit/models/meshmodel/core/v1beta1"
 	"github.com/meshery/meshkit/models/meshmodel/entity"
 	"github.com/meshery/schemas/models/v1beta1"
 	"github.com/meshery/schemas/models/v1beta1/category"
+	connectionv1beta1 "github.com/meshery/schemas/models/v1beta1/connection"
 	"github.com/meshery/schemas/models/v1beta1/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -60,5 +62,65 @@ func TestUpdateEntityStatusReturnsErrorForInvalidUUID(t *testing.T) {
 
 	err := rm.UpdateEntityStatus("not-a-uuid", string(entity.Ignored), "models")
 
+	require.Error(t, err)
+}
+
+func TestGetRegistrants_PaginationFilterAndPolicies(t *testing.T) {
+	db, err := database.New(database.Options{
+		Engine:   database.SQLITE,
+		Filename: ":memory:",
+	})
+	require.NoError(t, err)
+
+	rm, err := NewRegistryManager(&db)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		rm.Cleanup()
+		assert.NoError(t, db.DBClose())
+	})
+	require.NoError(t, db.AutoMigrate(&connectionv1beta1.Connection{}))
+
+	// Seed two non-registrant connections whose kinds sort before the registrants,
+	// so post-pagination filtering in Go would have returned an empty page 1.
+	nonReg1 := connectionv1beta1.Connection{ID: uuid.Must(uuid.NewV4()), Kind: "aaa-cluster-1", Name: "cluster-1"}
+	nonReg2 := connectionv1beta1.Connection{ID: uuid.Must(uuid.NewV4()), Kind: "aab-cluster-2", Name: "cluster-2"}
+	regA := connectionv1beta1.Connection{ID: uuid.Must(uuid.NewV4()), Kind: "artifacthub", Name: "ah-1"}
+	regB := connectionv1beta1.Connection{ID: uuid.Must(uuid.NewV4()), Kind: "github", Name: "gh-1"}
+	for _, c := range []connectionv1beta1.Connection{nonReg1, nonReg2, regA, regB} {
+		require.NoError(t, db.Create(&c).Error)
+	}
+
+	entries := []Registry{
+		{ID: uuid.Must(uuid.NewV4()), RegistrantID: regA.ID, Entity: uuid.Must(uuid.NewV4()), Type: entity.Model},
+		{ID: uuid.Must(uuid.NewV4()), RegistrantID: regA.ID, Entity: uuid.Must(uuid.NewV4()), Type: entity.ComponentDefinition},
+		{ID: uuid.Must(uuid.NewV4()), RegistrantID: regA.ID, Entity: uuid.Must(uuid.NewV4()), Type: entity.RelationshipDefinition},
+		{ID: uuid.Must(uuid.NewV4()), RegistrantID: regA.ID, Entity: uuid.Must(uuid.NewV4()), Type: entity.PolicyDefinition},
+		{ID: uuid.Must(uuid.NewV4()), RegistrantID: regB.ID, Entity: uuid.Must(uuid.NewV4()), Type: entity.Model},
+	}
+	for _, entry := range entries {
+		require.NoError(t, db.Create(&entry).Error)
+	}
+
+	// Page 1 with Limit 1 must return the first actual registrant (not non-registrants) and total=2.
+	page1, total, err := rm.GetRegistrants(&models.HostFilter{Limit: 1, Offset: 0})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	require.Len(t, page1, 1)
+	assert.Equal(t, "artifacthub", page1[0].Kind)
+	assert.Equal(t, int64(1), page1[0].Summary.Models)
+	assert.Equal(t, int64(1), page1[0].Summary.Components)
+	assert.Equal(t, int64(1), page1[0].Summary.Relationships)
+	assert.Equal(t, int64(1), page1[0].Summary.Policies)
+
+	// Filtering by DisplayName must update total count to match filtered registrants.
+	filtered, filteredTotal, err := rm.GetRegistrants(&models.HostFilter{DisplayName: "git"})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), filteredTotal)
+	require.Len(t, filtered, 1)
+	assert.Equal(t, "github", filtered[0].Kind)
+
+	// Nil RegistryManager returns an error instead of panicking.
+	var nilRM *RegistryManager
+	_, _, err = nilRM.GetRegistrants(&models.HostFilter{})
 	require.Error(t, err)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
@@ -51,6 +52,12 @@ func GenerateFromOpenAPI(resource string, pkg models.Package) ([]component.Compo
 		return nil, err
 	}
 	components := make([]component.ComponentDefinition, 0)
+
+	// Parsing the spec is expensive, so do it at most once, and only when a
+	// component does not declare its own scope.
+	specPaths := sync.OnceValues(func() (map[string]interface{}, error) {
+		return parseSpecPaths(resource)
+	})
 
 	for fields.Next() {
 		fieldVal := fields.Value()
@@ -119,9 +126,10 @@ func GenerateFromOpenAPI(resource string, pkg models.Package) ([]component.Compo
 				}
 			}
 		} else {
-			isNamespaced, err = getResourceScope(resource, group, version, kind)
-			if err != nil {
-				isNamespaced = false
+			// Without usable paths the component stays cluster-scoped.
+			paths, err := specPaths()
+			if err == nil {
+				isNamespaced = getResourceScope(paths, group, version, kind)
 			}
 		}
 
@@ -161,8 +169,26 @@ func GenerateFromOpenAPI(resource string, pkg models.Package) ([]component.Compo
 // Kubernetes API path carries before its resource segment.
 const namespacedPathMarker = "/namespaces/{namespace}/"
 
+// parseSpecPaths returns the paths object of an OpenAPI spec. It returns an
+// error when the spec cannot be parsed or has no paths object.
+func parseSpecPaths(manifest string) (map[string]interface{}, error) {
+	var m map[string]interface{}
+
+	err := yaml.Unmarshal([]byte(manifest), &m)
+	if err != nil {
+		return nil, utils.ErrDecodeYaml(err)
+	}
+
+	paths, ok := m["paths"].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("paths not found in manifest")
+	}
+	return paths, nil
+}
+
 // getResourceScope reports whether the resource identified by group, version
-// and kind is namespace-scoped, by looking at the API paths of the spec.
+// and kind is namespace-scoped, by looking at the API paths of the spec, as
+// returned by parseSpecPaths.
 //
 // Kubernetes OpenAPI specs tag every resource operation with
 // x-kubernetes-group-version-kind, so a kind is namespaced exactly when one of
@@ -179,19 +205,7 @@ const namespacedPathMarker = "/namespaces/{namespace}/"
 // Namespace and PersistentVolume as namespaced (every namespaced path contains
 // "namespace", and "persistentvolumeclaims" contains "persistentvolume") and
 // misses NetworkPolicy, whose path segment is "networkpolicies".
-func getResourceScope(manifest string, group string, version string, kind string) (bool, error) {
-	var m map[string]interface{}
-
-	err := yaml.Unmarshal([]byte(manifest), &m)
-	if err != nil {
-		return false, utils.ErrDecodeYaml(err)
-	}
-
-	paths, ok := m["paths"].(map[string]interface{})
-	if !ok {
-		return false, fmt.Errorf("paths not found in manifest")
-	}
-
+func getResourceScope(paths map[string]interface{}, group string, version string, kind string) bool {
 	tagged := false
 	for path, item := range paths {
 		operations, ok := item.(map[string]interface{})
@@ -206,21 +220,21 @@ func getResourceScope(manifest string, group string, version string, kind string
 			tagged = true
 			if opGVK == (groupVersionKind{group: group, version: version, kind: kind}) &&
 				strings.Contains(path, namespacedPathMarker) {
-				return true, nil
+				return true
 			}
 		}
 	}
 	if tagged {
-		return false, nil
+		return false
 	}
 
 	plurals := pluralForms(kind)
 	for path := range paths {
 		if segment := namespacedResourceSegment(path); segment != "" && plurals[segment] {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 type groupVersionKind struct {
