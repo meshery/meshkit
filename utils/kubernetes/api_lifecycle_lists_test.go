@@ -84,6 +84,12 @@ func TestCheckDeprecatedAPIsListItemsRequireCompleteType(t *testing.T) {
 		{"typed item empty fields", "PodList", `{"apiVersion":"","kind":""}`},
 		{"typed item blank apiVersion", "PodList", `{"apiVersion":" ","kind":"Pod"}`},
 		{"typed item blank kind", "PodList", `{"apiVersion":"v1","kind":" "}`},
+		{"typed item empty group", "PodList", `{"apiVersion":"/v1","kind":"Pod"}`},
+		{"typed item padded version", "PodList", `{"apiVersion":"v1 ","kind":"Pod"}`},
+		{"typed item padded kind", "PodList", `{"apiVersion":"v1","kind":"Pod "}`},
+		{"typed item whitespace in group", "PodList", `{"apiVersion":"example .com/v1","kind":"Widget"}`},
+		{"typed item whitespace in kind", "PodList", `{"apiVersion":"v1","kind":"P\u00a0od"}`},
+		{"nested typed item empty group", "List", `{"apiVersion":"v1","kind":"PodList","items":[{"apiVersion":"/v1","kind":"Pod"}]}`},
 		{"nested typed item blank kind", "List", `{"apiVersion":"v1","kind":"PodList","items":[{"apiVersion":"v1","kind":"\t"}]}`},
 	}
 	for _, tt := range tests {

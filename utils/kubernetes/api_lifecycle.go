@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -334,8 +335,12 @@ func validateLifecycleDocument(manifest string) error {
 }
 
 func collectObjectFindings(obj *unstructured.Unstructured, documentIndex, targetMinor int, catalog *apiLifecycleCatalog) ([]APILifecycleFinding, error) {
+	apiVersion := obj.GetAPIVersion()
+	if strings.HasPrefix(apiVersion, "/") || strings.ContainsFunc(apiVersion, unicode.IsSpace) || strings.ContainsFunc(obj.GetKind(), unicode.IsSpace) {
+		return nil, fmt.Errorf("invalid apiVersion or kind")
+	}
 	gvk := obj.GetObjectKind().GroupVersionKind()
-	if strings.TrimSpace(gvk.Version) == "" || strings.TrimSpace(gvk.Kind) == "" {
+	if gvk.Version == "" || gvk.Kind == "" {
 		return nil, fmt.Errorf("missing required apiVersion or kind")
 	}
 
@@ -354,16 +359,16 @@ func collectObjectFindings(obj *unstructured.Unstructured, documentIndex, target
 				return nil, fmt.Errorf("list item %d is not a Kubernetes object", i+1)
 			}
 			item := &unstructured.Unstructured{Object: itemMap}
-			apiVersion, hasAPIVersion := itemMap["apiVersion"]
+			itemAPIVersion, hasAPIVersion := itemMap["apiVersion"]
 			kind, hasKind := itemMap["kind"]
-			if _, ok := apiVersion.(string); hasAPIVersion && !ok {
+			if _, ok := itemAPIVersion.(string); hasAPIVersion && !ok {
 				return nil, fmt.Errorf("list item %d: apiVersion must be a string", i+1)
 			}
 			if _, ok := kind.(string); hasKind && !ok {
 				return nil, fmt.Errorf("list item %d: kind must be a string", i+1)
 			}
 			if gvk.Kind != "List" && !hasAPIVersion && !hasKind {
-				item.SetAPIVersion(obj.GetAPIVersion())
+				item.SetAPIVersion(apiVersion)
 				item.SetKind(strings.TrimSuffix(gvk.Kind, "List"))
 			}
 			itemFindings, err := collectObjectFindings(item, documentIndex, targetMinor, catalog)
@@ -375,7 +380,6 @@ func collectObjectFindings(obj *unstructured.Unstructured, documentIndex, target
 		return findings, nil
 	}
 
-	apiVersion, _ := gvk.ToAPIVersionAndKind()
 	entry, inCatalog := catalog.index[gvk]
 	status := classifyGVK(gvk, targetMinor, entry, inCatalog)
 
