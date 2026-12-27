@@ -36,6 +36,9 @@ type Handler interface {
 	DeepCopyObject() Handler
 	DeepCopyInto(Handler)
 	IsEmpty() bool
+	// CloseConnection stops active subscriptions and waits for in-flight
+	// durable handlers to finish before closing the connection. Do not call it
+	// from inside a durable handler callback (it will deadlock).
 	CloseConnection()
 	ConnectedEndpoints() []string //To get the IP addresses of connected endpoints
 	IsConnected() bool            //Whether the underlying connection is currently live
