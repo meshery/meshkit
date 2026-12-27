@@ -15,9 +15,10 @@ const (
 	// DefaultPendingReleaseTimeout is how long, by default, the latest revision of a release may
 	// stay pending-install, pending-upgrade or pending-rollback before an INSTALL with
 	// UpgradeIfInstalled treats the operation that left it there as abandoned and recovers the
-	// release. It is twice Helm's default operation timeout (5m), so an operation that is still
-	// running elsewhere with Helm's defaults is never mistaken for an abandoned one. MeshKit's own
-	// operations do not wait for resources and finish well within it.
+	// release. It is twice DefaultHelmActionTimeout (5m), giving wait-bounded operations using
+	// default timeouts headroom before they are treated as abandoned. Very large charts with slow
+	// sequential Create/Update API calls can still overlap recovery unless callers raise it or
+	// disable recovery with a negative value.
 	DefaultPendingReleaseTimeout = 10 * time.Minute
 
 	// DefaultHelmMaxHistory is the number of revisions an UPGRADE keeps for a release by default,

@@ -60,6 +60,10 @@ var (
 	// ErrHelmReleaseStateCode is the error raised when the latest revision of a release is in
 	// a state that ApplyHelmChart does not install or upgrade over, such as uninstalling.
 	ErrHelmReleaseStateCode = "meshkit-11384"
+
+	// ErrHelmActionTimeoutCode is the error raised when a Helm install, upgrade or uninstall
+	// exceeds ActionTimeout (the overall operation deadline, including sequential hook waits).
+	ErrHelmActionTimeoutCode = "meshkit-11387"
 )
 
 func ErrApplyManifest(err error) error {
@@ -399,6 +403,25 @@ func ErrHelmReleaseState(releaseName, namespace, status string, revision int) er
 			}},
 		})
 	e.LongDescription = append(e.LongDescription, fmt.Sprintf("Helm release %q in namespace %q is %s at revision %d.", releaseName, namespace, status, revision))
+	return e
+}
+
+// ErrHelmActionTimeout is returned when a Helm install, upgrade or uninstall exceeds its
+// configured ActionTimeout deadline across hook and resource waits.
+func ErrHelmActionTimeout(releaseName, namespace string, action HelmChartAction, timeout time.Duration, err error) error {
+	e := errors.NewV3(ErrHelmActionTimeoutCode, errors.Alert,
+		[]string{"Helm operation timed out"},
+		[]string{},
+		[]errors.Cause{
+			{ID: "hook-wait-exceeded-timeout", Description: "A Helm hook wait or the combined duration of sequential hook waits exceeded the configured ActionTimeout deadline.", Remediations: []errors.Remediation{
+				{ID: "raise-or-disable-action-timeout", Description: "If the chart has hooks that legitimately run longer, raise ApplyHelmChartConfig.ActionTimeout (and raise PendingReleaseTimeout alongside it when automatic pending-release recovery is enabled), or set ActionTimeout to a negative value to disable the deadline."},
+			}},
+			{ID: "hook-workload-stuck", Description: "A hook Job or Pod never reached completion, for example because of a failing image pull, crash loop or missing dependency.", Remediations: []errors.Remediation{
+				{ID: "inspect-hook-workloads", Description: "Inspect hook workloads with kubectl get jobs,pods -n <namespace> and kubectl describe or kubectl logs, and check helm history <release> -n <namespace> before retrying."},
+			}},
+		})
+	e.LongDescription = append(e.LongDescription, fmt.Sprintf("Helm %s of release %q in namespace %q exceeded the %s action timeout.", helmActionName(action), releaseName, namespace, timeout))
+	e.LongDescription = append(e.LongDescription, instanceDescription(err)...)
 	return e
 }
 

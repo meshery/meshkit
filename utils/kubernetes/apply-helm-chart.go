@@ -149,14 +149,26 @@ type ApplyHelmChartConfig struct {
 	// It has no effect on any other Action.
 	UpgradeIfInstalled bool
 
+	// ActionTimeout sets both the explicit Helm SDK action timeout and the overall deadline
+	// across all sequential hook and resource waits for install, upgrade and uninstall.
+	//
+	// Zero selects DefaultHelmActionTimeout (5m), sized below DefaultPendingReleaseTimeout (10m)
+	// so normal wait-bounded operations finish before pending-release recovery triggers. Because
+	// Helm iterates over Create/Update resources sequentially without a context, very large charts
+	// with slow API calls can still exceed PendingReleaseTimeout. A positive value sets a custom
+	// deadline; raise PendingReleaseTimeout alongside it when automatic pending-release recovery
+	// is enabled. A negative value disables the overall deadline and restores the Helm SDK zero
+	// timeout.
+	ActionTimeout time.Duration
+
 	// PendingReleaseTimeout is how long the latest revision of a release may stay
 	// pending-install, pending-upgrade or pending-rollback before an INSTALL with
 	// UpgradeIfInstalled treats the operation that left it there as abandoned, marks the
 	// revision failed and upgrades (or, if never deployed, reinstalls) the release.
 	//
 	// Helm records no owner or heartbeat for an operation, so elapsed time is the only sign that
-	// one was abandoned. Raise it when other tools operate the same release with a longer Helm
-	// timeout; a negative value turns the recovery off, so a pending release is always reported
+	// one was abandoned. Raise it when the total duration of a deployment can exceed it;
+	// a negative value turns the recovery off, so a pending release is always reported
 	// as ErrHelmReleasePending.
 	//
 	// Defaults to DefaultPendingReleaseTimeout.
@@ -286,8 +298,9 @@ type ApplyHelmChartConfig struct {
 // ErrHelmChartFetch (the chart could not be located, downloaded or loaded),
 // ErrHelmClusterUnreachable (the API server could not be reached), ErrHelmReleaseStorage (the
 // release record could not be read or written), ErrHelmReleasePending and ErrHelmReleaseState
-// (the release is in a state that blocks the install, see UpgradeIfInstalled), and
-// ErrApplyHelmChart (Helm's install, upgrade or uninstall itself failed).
+// (the release is in a state that blocks the install, see UpgradeIfInstalled),
+// ErrHelmActionTimeout (the operation exceeded ActionTimeout), and ErrApplyHelmChart (Helm's
+// install, upgrade or uninstall itself failed).
 //
 // Calls for the same release in the same cluster and namespace are serialized within the
 // process. Across processes, Helm's release record is the only protection, which is what
@@ -528,17 +541,34 @@ func withHelmSQLConnectionString(connectionString string, initialize func() erro
 }
 
 // runHelmAction runs the Helm action the plan names against the release cfg.ReleaseName, and
-// reports its failure as ErrApplyHelmChart. ch is the loaded chart, unused (and possibly nil)
-// for an uninstall.
+// reports timeouts as ErrHelmActionTimeout and other failures as ErrApplyHelmChart. ch is the
+// loaded chart, unused (and possibly nil) for an uninstall.
 func runHelmAction(actionConfig *action.Configuration, cfg ApplyHelmChartConfig, plan helmReleasePlan, ch *chart.Chart) error {
+	return runHelmActionWithClock(actionConfig, cfg, plan, ch, time.Now)
+}
+
+func runHelmActionWithClock(actionConfig *action.Configuration, cfg ApplyHelmChartConfig, plan helmReleasePlan, ch *chart.Chart, now func() time.Time) error {
+	timeout := helmActionTimeout(cfg)
+	var budget *deadlineBudget
+	if timeout > 0 {
+		budget = newDeadlineBudget(timeout, now)
+		origKubeClient := actionConfig.KubeClient
+		actionConfig.KubeClient = wrapKubeClientWithDeadline(origKubeClient, budget)
+		defer func() {
+			actionConfig.KubeClient = origKubeClient
+		}()
+	}
+
 	var err error
 	switch plan.action {
 	case UNINSTALL:
 		act := action.NewUninstall(actionConfig)
+		act.Timeout = timeout
 		act.DryRun = cfg.DryRun
 		_, err = act.Run(cfg.ReleaseName)
 	case UPGRADE:
 		act := action.NewUpgrade(actionConfig)
+		act.Timeout = timeout
 		act.Namespace = cfg.Namespace
 		act.DryRun = cfg.DryRun
 		act.MaxHistory = helmMaxHistory(cfg)
@@ -546,6 +576,7 @@ func runHelmAction(actionConfig *action.Configuration, cfg ApplyHelmChartConfig,
 		_, err = act.Run(cfg.ReleaseName, ch, cfg.OverrideValues)
 	default:
 		act := action.NewInstall(actionConfig)
+		act.Timeout = timeout
 		act.ReleaseName = cfg.ReleaseName
 		act.CreateNamespace = cfg.CreateNamespace
 		act.Namespace = cfg.Namespace
@@ -554,6 +585,9 @@ func runHelmAction(actionConfig *action.Configuration, cfg ApplyHelmChartConfig,
 		_, err = act.Run(ch, cfg.OverrideValues)
 	}
 	if err != nil {
+		if budget != nil && budget.isExpired() {
+			return ErrHelmActionTimeout(cfg.ReleaseName, cfg.Namespace, plan.action, timeout, err)
+		}
 		return ErrApplyHelmChart(err)
 	}
 	return nil
