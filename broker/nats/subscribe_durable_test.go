@@ -976,6 +976,7 @@ func TestSubscribeDurablePreservesExistingConsumerOnLateClose(t *testing.T) {
 	if err := sub.Unsubscribe(); err != nil {
 		t.Fatalf("Unsubscribe: %v", err)
 	}
+	waitForAcks(t, h)
 	before := testConsumerInfo(t, h)
 	if before.AckFloor.Stream == 0 {
 		t.Fatalf("expected non-zero ack floor before late-close subscribe, got %d", before.AckFloor.Stream)

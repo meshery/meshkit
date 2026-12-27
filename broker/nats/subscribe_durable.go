@@ -197,6 +197,12 @@ func (subscription *durableSubscription) onConsumeError(_ jetstream.ConsumeConte
 		if subscription.natsHandler != nil && subscription.natsHandler.subs != nil {
 			go func() {
 				subscription.handlers.Wait()
+				// Serialize with attachConsumer (which holds closeMu across Consume
+				// and registerDurable) so removal cannot run before addDurable.
+				if mu := subscription.natsHandler.closeMu; mu != nil {
+					mu.Lock()
+					defer mu.Unlock()
+				}
 				subscription.natsHandler.subs.removeDurable(subscription)
 			}()
 		}
