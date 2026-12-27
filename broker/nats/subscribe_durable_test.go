@@ -15,6 +15,7 @@ import (
 
 	"github.com/meshery/meshkit/broker"
 	"github.com/meshery/meshkit/errors"
+	"github.com/meshery/meshkit/logger"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -770,6 +771,18 @@ func TestSubscribeDurableInvalidJSONDLQFailureRedelivers(t *testing.T) {
 		t.Fatalf("DeleteStream DLQ: %v", err)
 	}
 
+	// Signal as soon as deadLetter logs the failed DLQ publish so we only
+	// restore the DLQ stream after the failure path has actually executed.
+	dlqFailed := make(chan struct{})
+	var dlqFailedOnce sync.Once
+	h.log = &signalWarnLogger{
+		Handler: h.log,
+		match:   "failed to move message on " + testSubject + " to DLQ " + testDLQSubject,
+		onMatch: func() {
+			dlqFailedOnce.Do(func() { close(dlqFailed) })
+		},
+	}
+
 	sub, err := h.SubscribeDurable(context.Background(), testSubject, testDurableName, func(m *broker.DurableMessage) {
 		t.Errorf("handler should not be called for invalid JSON")
 	})
@@ -785,16 +798,10 @@ func TestSubscribeDurableInvalidJSONDLQFailureRedelivers(t *testing.T) {
 		t.Fatalf("Flush: %v", err)
 	}
 
-	// Wait for the first delivery to be observed: the message is delivered,
-	// dead-lettering fails because the DLQ is down, and nothing acks it, so it
-	// stays pending. That confirms the DLQ publish failure happened before we
-	// restore the DLQ.
-	deadline := time.Now().Add(receiveTimeout)
-	for testConsumerInfo(t, h).NumAckPending == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("first delivery did not happen")
-		}
-		time.Sleep(20 * time.Millisecond)
+	select {
+	case <-dlqFailed:
+	case <-time.After(receiveTimeout):
+		t.Fatal("timed out waiting for DLQ publish failure log for invalid JSON")
 	}
 	if count := streamMessageCount(t, h, testStream.StreamName); count != 1 {
 		t.Fatalf("primary stream count = %d after invalid JSON with downed DLQ, want 1", count)
@@ -803,6 +810,81 @@ func TestSubscribeDurableInvalidJSONDLQFailureRedelivers(t *testing.T) {
 	// Recreate DLQ and wait for redelivery to land the invalid message in DLQ.
 	ensureTestStream(t, h, opts)
 	waitForDeadLetters(t, h, 1)
+}
+
+type signalWarnLogger struct {
+	logger.Handler
+	match   string
+	onMatch func()
+}
+
+func (l *signalWarnLogger) Warnf(format string, args ...interface{}) {
+	msg := fmt.Sprintf(format, args...)
+	if strings.Contains(msg, l.match) && l.onMatch != nil {
+		l.onMatch()
+	}
+	if l.Handler != nil {
+		l.Handler.Warnf(format, args...)
+	}
+}
+
+func TestCloseConnectionDoesNotDeadlockWhenDurableHandlerCallsSubscribeDurable(t *testing.T) {
+	h := newTestHandler(t, true)
+	ensureTestStream(t, h, streamOptions(0, 3, testDLQSubject))
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var subErr atomic.Value
+	var ackErr atomic.Value
+
+	_, err := h.SubscribeDurable(context.Background(), testSubject, testDurableName, func(m *broker.DurableMessage) {
+		close(started)
+		<-release
+		if _, err := h.SubscribeDurable(context.Background(), testSubject, "other-durable", func(*broker.DurableMessage) {}); err != nil {
+			subErr.Store(err)
+		}
+		if err := m.Ack(); err != nil {
+			ackErr.Store(err)
+		}
+	})
+	if err != nil {
+		t.Fatalf("SubscribeDurable: %v", err)
+	}
+
+	publishNamed(t, h, "reentrant-close")
+
+	select {
+	case <-started:
+	case <-time.After(receiveTimeout):
+		t.Fatal("timed out waiting for durable handler to start")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		h.CloseConnection()
+		close(closeDone)
+	}()
+
+	// Let CloseConnection enter its wait on durable.Unsubscribe().
+	select {
+	case <-closeDone:
+		t.Fatal("CloseConnection returned before in-flight durable handler finished")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case <-closeDone:
+	case <-time.After(receiveTimeout):
+		t.Fatal("CloseConnection deadlocked while durable handler called SubscribeDurable")
+	}
+
+	if subErr.Load() == nil {
+		t.Fatal("expected SubscribeDurable inside handler during CloseConnection to return an error")
+	}
+	if v := ackErr.Load(); v != nil {
+		t.Fatalf("in-flight Ack failed because connection closed early: %v", v)
+	}
 }
 
 func TestCloseConnectionStopsAndWaitsForDurableHandler(t *testing.T) {

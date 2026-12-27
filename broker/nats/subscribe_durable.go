@@ -290,13 +290,15 @@ func (subscription *durableSubscription) Drain() error {
 // case Closed cannot: CloseConnection invalidating the subscription first.
 func (subscription *durableSubscription) stopAndWait(stop func()) error {
 	subscription.stopOnce.Do(func() {
-		if subscription.natsHandler != nil && subscription.natsHandler.subs != nil {
-			subscription.natsHandler.subs.removeDurable(subscription)
-		}
 		closed := subscription.consumeContext.Closed()
 		stop()
 		<-closed
 		subscription.handlers.Wait()
+		// Keep the durable tracked until both waits finish so a concurrent
+		// CloseConnection joins this stop before closing n.nc.
+		if subscription.natsHandler != nil && subscription.natsHandler.subs != nil {
+			subscription.natsHandler.subs.removeDurable(subscription)
+		}
 	})
 	return nil
 }
