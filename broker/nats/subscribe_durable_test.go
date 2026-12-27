@@ -948,3 +948,72 @@ func TestSubscribeDurableAfterCloseConnectionReturnsError(t *testing.T) {
 		t.Fatal("expected error from SubscribeDurable after CloseConnection, got nil")
 	}
 }
+
+func TestSubscribeDurablePreservesExistingConsumerOnLateClose(t *testing.T) {
+	h := newTestHandler(t, true)
+	ensureTestStream(t, h, streamOptions(0, 3, testDLQSubject))
+
+	acked := make(chan struct{}, 1)
+	sub, err := h.SubscribeDurable(context.Background(), testSubject, testDurableName, func(m *broker.DurableMessage) {
+		if err := m.Ack(); err != nil {
+			t.Errorf("Ack: %v", err)
+			return
+		}
+		select {
+		case acked <- struct{}{}:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatalf("SubscribeDurable: %v", err)
+	}
+	publishNamed(t, h, "before-late-close")
+	select {
+	case <-acked:
+	case <-time.After(receiveTimeout):
+		t.Fatal("timed out waiting for first message ack")
+	}
+	if err := sub.Unsubscribe(); err != nil {
+		t.Fatalf("Unsubscribe: %v", err)
+	}
+	before := testConsumerInfo(t, h)
+	if before.AckFloor.Stream == 0 {
+		t.Fatalf("expected non-zero ack floor before late-close subscribe, got %d", before.AckFloor.Stream)
+	}
+
+	// Simulate CloseConnection latching closed after ensureConsumer runs while
+	// n.nc is still open: CreateConsumer succeeds with the matching existing
+	// config, and the late-close error path must preserve the durable.
+	js, err := jetstream.New(h.nc)
+	if err != nil {
+		t.Fatalf("jetstream.New: %v", err)
+	}
+	streamName, settings, err := streamSettings(context.Background(), js, testSubject)
+	if err != nil {
+		t.Fatalf("streamSettings: %v", err)
+	}
+	attempt := &durableSubscription{
+		natsHandler:     h,
+		jetStreamClient: js,
+		streamName:      streamName,
+		subject:         testSubject,
+		durableName:     testDurableName,
+		settings:        settings,
+	}
+	consumer, err := attempt.ensureConsumer(context.Background(), attempt.consumerConfig())
+	if err != nil {
+		t.Fatalf("ensureConsumer: %v", err)
+	}
+	h.closed.Store(true)
+	_, attachErr := h.attachConsumer(attempt, consumer)
+	// Restore before t.Cleanup calls CloseConnection so it does not wait on closeDone forever.
+	h.closed.Store(false)
+	if attachErr == nil {
+		t.Fatal("expected error from attachConsumer when connection is closed")
+	}
+
+	after := testConsumerInfo(t, h)
+	if after.AckFloor.Stream != before.AckFloor.Stream {
+		t.Fatalf("durable ack floor changed after late-close error: got %d, want %d", after.AckFloor.Stream, before.AckFloor.Stream)
+	}
+}
