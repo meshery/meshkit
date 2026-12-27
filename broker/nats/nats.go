@@ -91,12 +91,63 @@ type subscriptions struct {
 	mu sync.Mutex
 	// teardown serializes Unsubscribe and CloseConnection so concurrent
 	// callers wait for any in-flight teardown to finish.
-	teardown sync.Mutex
-	items    map[string][]subscription
+	teardown  sync.Mutex
+	items     map[string][]subscription
+	durables  []*durableSubscription
+	closeDone chan struct{}
 }
 
 func newSubscriptions() *subscriptions {
-	return &subscriptions{items: make(map[string][]subscription)}
+	return &subscriptions{
+		items:     make(map[string][]subscription),
+		closeDone: make(chan struct{}),
+	}
+}
+
+// addDurable records an active durable subscription so CloseConnection can stop
+// and drain it before closing the underlying NATS connection.
+func (s *subscriptions) addDurable(sub *durableSubscription) {
+	if s == nil || sub == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.durables = append(s.durables, sub)
+}
+
+// removeDurable unregisters a durable subscription after it has stopped and
+// its in-flight handlers have returned.
+func (s *subscriptions) removeDurable(sub *durableSubscription) {
+	if s == nil || sub == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, existing := range s.durables {
+		if existing == sub {
+			copy(s.durables[i:], s.durables[i+1:])
+			s.durables[len(s.durables)-1] = nil
+			s.durables = s.durables[:len(s.durables)-1]
+			return
+		}
+	}
+}
+
+// snapshotDurables returns a copy of all tracked durable subscriptions without
+// removing them, so concurrent CloseConnection calls still join any durable
+// whose stopAndWait is already in progress.
+func (s *subscriptions) snapshotDurables() []*durableSubscription {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.durables) == 0 {
+		return nil
+	}
+	out := make([]*durableSubscription, len(s.durables))
+	copy(out, s.durables)
+	return out
 }
 
 // add records a subscription for a subject and reports whether it was tracked.
@@ -263,27 +314,69 @@ func (n *Nats) CloseConnection() {
 	if n == nil {
 		return
 	}
+	var first bool
+	var ordinary []subscription
+	var durables []*durableSubscription
+	var closeDone chan struct{}
+	if n.subs != nil {
+		// Match SubscribeWithChannel's lock order: subs.teardown before closeMu.
+		n.subs.teardown.Lock()
+		closeDone = n.subs.closeDone
+	}
 	if n.closeMu != nil && n.closed != nil {
 		n.closeMu.Lock()
-		n.closed.Store(true)
+		if !n.closed.Load() {
+			first = true
+			n.closed.Store(true)
+			if n.subs != nil {
+				ordinary = n.subs.takeAll()
+				durables = n.subs.snapshotDurables()
+			}
+		}
 		n.closeMu.Unlock()
+	}
+	for _, entry := range ordinary {
+		_ = entry.close()
+	}
+	if n.subs != nil {
+		n.subs.teardown.Unlock()
+	}
+	// Neither subs.teardown nor closeMu is held while waiting for durable
+	// handlers, so an in-flight handler may call SubscribeDurable,
+	// SubscribeWithChannel, or PublishWithChannel without deadlocking.
+	if n.closeMu != nil && n.closed != nil {
+		if !first {
+			if closeDone != nil {
+				<-closeDone
+			}
+			return
+		}
+		// Cancel blocking operations (e.g. Subscribe waiting on n.ctx.Done())
+		// before waiting on durable handlers, while keeping n.nc open until
+		// handlers and publishers finish so acks and DLQ publishes can complete.
+		if n.cancel != nil {
+			n.cancel()
+		}
+		for _, durable := range durables {
+			_ = durable.Unsubscribe()
+		}
+		if n.wg != nil {
+			n.wg.Wait()
+		}
+		if n.nc != nil {
+			n.nc.Close()
+		}
+		if closeDone != nil {
+			close(closeDone)
+		}
+		return
 	}
 	// Cancel background go routines first
 	if n.cancel != nil {
 		n.cancel()
 	}
-	if n.subs != nil {
-		n.subs.teardown.Lock()
-		for _, entry := range n.subs.takeAll() {
-			_ = entry.close()
-		}
-		n.subs.teardown.Unlock()
-	}
 	if n.wg != nil {
 		n.wg.Wait()
-	}
-	if n.nc != nil {
-		n.nc.Close()
 	}
 }
 
