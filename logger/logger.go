@@ -143,7 +143,8 @@ func (l *Logger) Warnf(format string, args ...interface{}) {
 }
 
 // Error logs MeshKit errors graded None at WarnLevel and all other errors
-// at ErrorLevel. Both levels use the configured error output.
+// at ErrorLevel. Both levels use the configured error output, so a
+// None-graded error is filtered out when LogLevel is ErrorLevel.
 func (l *Logger) Error(err error) {
 	if err == nil {
 		return

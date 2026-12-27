@@ -17,6 +17,8 @@ func TestLookupSeverity(t *testing.T) {
 	}{
 		{"graded None", &Error{Severity: None}, None, true},
 		{"wrapped V2", fmt.Errorf("wrapped: %w", &ErrorV2{Severity: Alert}), Alert, true},
+		{"joined V1 None and V2 Critical", stderrors.Join(&Error{Severity: None}, &ErrorV2{Severity: Critical}), Critical, true},
+		{"joined V1 Alert and V2 None", stderrors.Join(&Error{Severity: Alert}, &ErrorV2{Severity: None}), None, true},
 		{"zero value", &Error{}, Emergency, true},
 		{"plain", stderrors.New("plain"), None, false},
 		{"nil", nil, None, false},
