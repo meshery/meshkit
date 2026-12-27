@@ -135,19 +135,26 @@ func (l *Logger) Warn(err error) {
 		return
 	}
 
-	l.defaultHandler.WithFields(errorFields(err)).Log(logrus.WarnLevel, err.Error())
+	l.defaultHandler.WithFields(errorFields(err, errors.GetSeverity(err))).Log(logrus.WarnLevel, err.Error())
 }
 
 func (l *Logger) Warnf(format string, args ...interface{}) {
 	l.defaultHandler.Log(logrus.WarnLevel, fmt.Sprintf(format, args...))
 }
 
+// Error logs MeshKit errors graded None at WarnLevel and all other errors
+// at ErrorLevel. Both levels use the configured error output.
 func (l *Logger) Error(err error) {
 	if err == nil {
 		return
 	}
 
-	l.errorHandler.WithFields(errorFields(err)).Log(logrus.ErrorLevel, err.Error())
+	severity, ok := errors.LookupSeverity(err)
+	level := logrus.ErrorLevel
+	if ok && severity == errors.None {
+		level = logrus.WarnLevel
+	}
+	l.errorHandler.WithFields(errorFields(err, severity)).Log(level, err.Error())
 }
 
 func (l *Logger) Errorf(format string, args ...interface{}) {
@@ -159,7 +166,7 @@ func (l *Logger) Fatal(err error) {
 		return
 	}
 
-	l.errorHandler.WithFields(errorFields(err)).Log(logrus.FatalLevel, err.Error())
+	l.errorHandler.WithFields(errorFields(err, errors.GetSeverity(err))).Log(logrus.FatalLevel, err.Error())
 	os.Exit(1)
 }
 
@@ -189,10 +196,10 @@ func (l *Logger) UpdateErrorLogOutput(output io.Writer) {
 // flat fields every MeshKit error carries and, for an error created with
 // errors.NewV3, "probable-causes" with each cause nested with its remediations
 // in the schemas error construct's JSON shape.
-func errorFields(err error) logrus.Fields {
+func errorFields(err error, severity errors.Severity) logrus.Fields {
 	fields := logrus.Fields{
 		"code":                  errors.GetCode(err),
-		"severity":              errors.GetSeverity(err),
+		"severity":              severity,
 		"short-description":     errors.GetSDescription(err),
 		"probable-cause":        errors.GetCause(err),
 		"suggested-remediation": errors.GetRemedy(err),

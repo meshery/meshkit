@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -166,6 +167,47 @@ func TestTerminalFormatter_Format(t *testing.T) {
 	b, err = formatter.Format(entry)
 	assert.NoError(t, err)
 	assert.Contains(t, string(b), "[main.go:10] test message")
+}
+
+func TestLogger_ErrorSeverity(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		err      error
+		level    logrus.Level
+		severity meshkitError.Severity
+	}{
+		{"graded None", &meshkitError.Error{Severity: meshkitError.None}, logrus.WarnLevel, meshkitError.None},
+		{"wrapped None", fmt.Errorf("wrapped: %w", &meshkitError.ErrorV2{Severity: meshkitError.None}), logrus.WarnLevel, meshkitError.None},
+		{"unset severity", &meshkitError.Error{}, logrus.ErrorLevel, meshkitError.Emergency},
+		{"plain error", errors.New("plain"), logrus.ErrorLevel, meshkitError.None},
+		{"loud severity", &meshkitError.Error{Severity: meshkitError.Fatal}, logrus.ErrorLevel, meshkitError.Fatal},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var output, errorOutput bytes.Buffer
+			log, err := New("testapp", Options{
+				Format:      JsonLogFormat,
+				LogLevel:    int(logrus.InfoLevel),
+				Output:      &output,
+				ErrorOutput: &errorOutput,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			log.Error(tt.err)
+
+			assert.Empty(t, output.String())
+			var entry struct {
+				Level    string                `json:"level"`
+				Severity meshkitError.Severity `json:"severity"`
+			}
+			if err := json.Unmarshal(errorOutput.Bytes(), &entry); err != nil {
+				t.Fatal(err)
+			}
+			assert.Equal(t, tt.level.String(), entry.Level)
+			assert.Equal(t, tt.severity, entry.Severity)
+		})
+	}
 }
 
 func TestLogger_Error_MeshkitError(t *testing.T) {
