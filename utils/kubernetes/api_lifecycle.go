@@ -268,7 +268,7 @@ func parseTargetKubeVersion(raw string, catalog *apiLifecycleCatalog) (int, stri
 //
 // Classification matches strictly by full GroupVersionKind (never Kind alone):
 // catalogue entries take precedence, followed by built-in APIs recognized by
-// a private scheme of client-go built-in types (reflecting k8s.io/api v0.34.3).
+// a private scheme of client-go built-in types (reflecting k8s.io/api v0.35.12).
 // Unrecognized APIs (including CRDs and custom groups) are reported as
 // APILifecycleUnchecked.
 func CheckDeprecatedAPIs(contents []byte, targetVersion string) (*APILifecycleReport, error) {
@@ -335,7 +335,7 @@ func validateLifecycleDocument(manifest string) error {
 
 func collectObjectFindings(obj *unstructured.Unstructured, documentIndex, targetMinor int, catalog *apiLifecycleCatalog) ([]APILifecycleFinding, error) {
 	gvk := obj.GetObjectKind().GroupVersionKind()
-	if gvk.Version == "" || gvk.Kind == "" {
+	if strings.TrimSpace(gvk.Version) == "" || strings.TrimSpace(gvk.Kind) == "" {
 		return nil, fmt.Errorf("missing required apiVersion or kind")
 	}
 

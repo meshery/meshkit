@@ -112,8 +112,8 @@ metadata:
 			wantKind:      "Ingress",
 		},
 		{
-			// Pins the documented scheme-fallback limitation: scheme.Scheme
-			// reflects k8s.io/api v0.34.3 and does not track API introduction
+			// The private built-in scheme used for fallback recognition
+			// reflects k8s.io/api v0.35.12 and does not track API introduction
 			// releases, so networking.k8s.io/v1 Ingress (introduced in 1.19)
 			// reports current at pre-introduction target 1.18.
 			name: "networking.k8s.io/v1 Ingress at pre-introduction target 1.18 reports current",

@@ -82,6 +82,9 @@ func TestCheckDeprecatedAPIsListItemsRequireCompleteType(t *testing.T) {
 		{"typed item null apiVersion", "PodList", `{"apiVersion":null}`},
 		{"typed item null kind", "PodList", `{"kind":null}`},
 		{"typed item empty fields", "PodList", `{"apiVersion":"","kind":""}`},
+		{"typed item blank apiVersion", "PodList", `{"apiVersion":" ","kind":"Pod"}`},
+		{"typed item blank kind", "PodList", `{"apiVersion":"v1","kind":" "}`},
+		{"nested typed item blank kind", "List", `{"apiVersion":"v1","kind":"PodList","items":[{"apiVersion":"v1","kind":"\t"}]}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
