@@ -354,7 +354,15 @@ func collectObjectFindings(obj *unstructured.Unstructured, documentIndex, target
 				return nil, fmt.Errorf("list item %d is not a Kubernetes object", i+1)
 			}
 			item := &unstructured.Unstructured{Object: itemMap}
-			if gvk.Kind != "List" && item.GetAPIVersion() == "" && item.GetKind() == "" {
+			apiVersion, hasAPIVersion := itemMap["apiVersion"]
+			kind, hasKind := itemMap["kind"]
+			if _, ok := apiVersion.(string); hasAPIVersion && !ok {
+				return nil, fmt.Errorf("list item %d: apiVersion must be a string", i+1)
+			}
+			if _, ok := kind.(string); hasKind && !ok {
+				return nil, fmt.Errorf("list item %d: kind must be a string", i+1)
+			}
+			if gvk.Kind != "List" && !hasAPIVersion && !hasKind {
 				item.SetAPIVersion(obj.GetAPIVersion())
 				item.SetKind(strings.TrimSuffix(gvk.Kind, "List"))
 			}

@@ -78,6 +78,10 @@ func TestCheckDeprecatedAPIsListItemsRequireCompleteType(t *testing.T) {
 		{"generic list cannot infer type", "List", `{"metadata":{"name":"sample"}}`},
 		{"typed item missing apiVersion", "PodList", `{"kind":"Pod","metadata":{"name":"sample"}}`},
 		{"typed item missing kind", "PodList", `{"apiVersion":"v1","metadata":{"name":"sample"}}`},
+		{"typed item non-string fields", "PodList", `{"apiVersion":123,"kind":false}`},
+		{"typed item null apiVersion", "PodList", `{"apiVersion":null}`},
+		{"typed item null kind", "PodList", `{"kind":null}`},
+		{"typed item empty fields", "PodList", `{"apiVersion":"","kind":""}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
