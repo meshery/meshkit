@@ -60,9 +60,9 @@ type DurableSubscriber interface {
 // a handler can call them without a nil check. The handler calls exactly one.
 type DurableMessage struct {
 	*Message
-	Ack  func() error                    // processed successfully, do not redeliver
-	Nak  func(delay time.Duration) error // transient failure, redeliver after delay
-	Term func(reason string) error       // permanent failure, do not redeliver
+	Ack  func() error                    // processed successfully, do not redeliver; a returned error means the outcome was not applied and the message remains unacked
+	Nak  func(delay time.Duration) error // transient failure, redeliver after delay; a returned error means the outcome was not applied and the message remains unacked (redelivered only while below MaxDeliver)
+	Term func(reason string) error       // permanent failure, do not redeliver; a returned error means the outcome was not applied and the message remains unacked (redelivered only while below MaxDeliver)
 }
 
 // Subscription stops a durable subscription. The consumer itself is kept.
