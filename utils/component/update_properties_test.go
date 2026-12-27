@@ -74,3 +74,46 @@ func TestUpdatePropertiesPreserveUnknownFieldsFalse(t *testing.T) {
 		t.Errorf("x-kubernetes-preserve-unknown-fields: false should leave the node unchanged, got %#v", props["a"])
 	}
 }
+
+// A node that preserves unknown fields but also declares properties keeps its
+// declared fields and their CEL rules, so it must stay an object.
+func TestUpdatePropertiesPreserveUnknownFieldsWithProperties(t *testing.T) {
+	props := specProperties(t, `{"properties": {"spec": {"type": "object", "properties": {
+		"config": {
+			"type": "object",
+			"x-kubernetes-preserve-unknown-fields": true,
+			"properties": {"replicas": {"type": "integer"}},
+			"x-kubernetes-validations": [{"rule": "self.replicas <= 10", "message": "replicas must be at most 10"}]
+		}
+	}}}}`)
+
+	cfg, ok := props["config"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("spec.config should be a schema, got %#v", props["config"])
+	}
+	if cfg["type"] != "object" || cfg["format"] != nil {
+		t.Errorf("spec.config should stay an object, got %#v", cfg)
+	}
+	if cfg["x-kubernetes-preserve-unknown-fields"] != true {
+		t.Errorf("spec.config should keep x-kubernetes-preserve-unknown-fields, got %#v", cfg)
+	}
+	declared, ok := cfg["properties"].(map[string]interface{})
+	if !ok || declared["replicas"] == nil {
+		t.Errorf("spec.config should keep its declared properties, got %#v", cfg["properties"])
+	}
+	if _, ok := cfg["x-kubernetes-validations"].([]interface{}); !ok {
+		t.Errorf("spec.config should keep its CEL rules, got %#v", cfg["x-kubernetes-validations"])
+	}
+}
+
+// An empty properties map declares nothing, so the node is still free-form.
+func TestUpdatePropertiesPreserveUnknownFieldsEmptyProperties(t *testing.T) {
+	props := specProperties(t, `{"properties": {"spec": {"type": "object", "properties": {
+		"config": {"type": "object", "x-kubernetes-preserve-unknown-fields": true, "properties": {}}
+	}}}}`)
+
+	cfg, ok := props["config"].(map[string]interface{})
+	if !ok || cfg["type"] != "string" || cfg["format"] != "textarea" {
+		t.Errorf("spec.config should be rewritten to a textarea string, got %#v", props["config"])
+	}
+}
