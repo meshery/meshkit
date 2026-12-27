@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/meshery/meshkit/encoding"
 	"github.com/meshery/meshkit/files"
@@ -25,6 +27,7 @@ type RelationshipCSVHelper struct {
 	CSVPath              string
 	Relationships        []RelationshipCSV
 	UpdatedRelationships []RelationshipCSV
+	filenameColumn       string
 }
 
 type RelationshipCSV struct {
@@ -74,7 +77,10 @@ func (mrh *RelationshipCSVHelper) ParseRelationshipsSheet(modelName string) erro
 	// Each row must be consumed before the parser can signal completion.
 	ch := make(chan RelationshipCSV)
 	errorChan := make(chan error, 1)
-	csvReader, err := csv.NewCSVParser[RelationshipCSV](mrh.CSVPath, rowIndex, nil, func(_ []string, _ []string) bool {
+	csvReader, err := csv.NewCSVParser[RelationshipCSV](mrh.CSVPath, rowIndex, nil, func(columns []string, _ []string) bool {
+		mrh.filenameColumn = columnName(slices.IndexFunc(columns, func(column string) bool {
+			return strings.EqualFold(column, "filename")
+		}))
 		return true
 	})
 
@@ -99,11 +105,11 @@ func (mrh *RelationshipCSVHelper) ParseRelationshipsSheet(modelName string) erro
 	for {
 		select {
 		case data := <-ch:
+			data.RowIndex = currentRow
+			currentRow++
 			if modelName != "" && data.Model != modelName {
 				continue
 			}
-			data.RowIndex = currentRow
-			currentRow++
 			mrh.Relationships = append(mrh.Relationships, data)
 		case err, open := <-errorChan:
 			// Parse cancels its context before returning its error. Wait for
@@ -146,6 +152,7 @@ func ProcessRelationships(relationshipCSVHelper *RelationshipCSVHelper, spreadsh
 			versions = []string{relationship.Version}
 		}
 
+		filenameGenerated := false
 		for _, version := range versions {
 			if relationship.Model == "" {
 				continue
@@ -202,7 +209,6 @@ func ProcessRelationships(relationshipCSVHelper *RelationshipCSVHelper, spreadsh
 				rel.Selectors = &selectorSet
 			}
 
-			filenameGenerated := false
 			if relationship.Filename == "" {
 				relationship.Filename = fmt.Sprintf("%s-%s-%s-%s.json", rel.Kind, rel.RelationshipType, rel.SubType, utils.GetRandomAlphabetsOfDigit(5))
 				filenameGenerated = true
@@ -229,6 +235,7 @@ func ProcessRelationships(relationshipCSVHelper *RelationshipCSVHelper, spreadsh
 
 			if filenameGenerated {
 				spreadsheetUpdateChan <- relationship
+				filenameGenerated = false
 			}
 		}
 	}

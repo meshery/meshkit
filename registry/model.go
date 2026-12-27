@@ -1101,7 +1101,9 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 		close(relationshipUpdateChan)
 		wgForRelationshipUpdates.Wait()
 		err = relationshipCSVHelper.UpdateRelationshipSheet(srv, spreadsheeetCred, spreadsheeetID, relationshipCSVFilePath)
-		if err == nil {
+		if err != nil {
+			Log.Error(err)
+		} else {
 			Log.Info("Updated relationship to sheet.")
 		}
 	}

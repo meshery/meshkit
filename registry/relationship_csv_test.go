@@ -1,13 +1,19 @@
 package registry
 
 import (
+	"context"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"testing"
 
 	meshkiterrors "github.com/meshery/meshkit/errors"
 	"github.com/meshery/meshkit/utils"
+	"google.golang.org/api/option"
+	"google.golang.org/api/sheets/v4"
 )
 
 func TestParseRelationshipsSheet(t *testing.T) {
@@ -67,5 +73,92 @@ func TestParseRelationshipsSheet(t *testing.T) {
 				t.Fatalf("parsed relationships = %#v, want %#v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestUpdateRelationshipSheetWritesToFilenameCell(t *testing.T) {
+	previousLog := Log
+	Log = SetupLogger("relationship-csv-test", false, io.Discard)
+	t.Cleanup(func() { Log = previousLog })
+
+	for _, test := range []struct {
+		name    string
+		fixture string
+		model   string
+		want    []string
+		wantErr bool
+	}{
+		{
+			name:    "every model",
+			fixture: "relationships-filename.csv",
+			want:    []string{"Relationships!F3", "Relationships!F4", "Relationships!F5"},
+		},
+		{
+			name:    "one model after rows of another model",
+			fixture: "relationships-filename.csv",
+			model:   "istio",
+			want:    []string{"Relationships!F4"},
+		},
+		{
+			name:    "one model with rows of another model in between",
+			fixture: "relationships-filename.csv",
+			model:   "kubernetes",
+			want:    []string{"Relationships!F3", "Relationships!F5"},
+		},
+		{
+			name:    "no filename column",
+			fixture: "relationships.csv",
+			wantErr: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var got []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body sheets.BatchUpdateValuesRequest
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				for _, data := range body.Data {
+					got = append(got, data.Range)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, "{}")
+			}))
+			defer server.Close()
+			srv, err := sheets.NewService(context.Background(), option.WithEndpoint(server.URL), option.WithoutAuthentication())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			path := filepath.Join("testdata", test.fixture)
+			helper, err := NewRelationshipCSVHelper("", "Relationships", 0, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := helper.ParseRelationshipsSheet(test.model); err != nil {
+				t.Fatal(err)
+			}
+			helper.UpdatedRelationships = helper.Relationships
+
+			err = helper.UpdateRelationshipSheet(srv, "", "sheet-id", path)
+			if test.wantErr {
+				if code := meshkiterrors.GetCode(err); code != ErrUpdateToSheetCode {
+					t.Fatalf("expected error code %q, got %q: %v", ErrUpdateToSheetCode, code, err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("updated ranges = %#v, want %#v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestColumnName(t *testing.T) {
+	for index, want := range map[int]string{-1: "", 0: "A", 13: "N", 25: "Z", 26: "AA", 51: "AZ", 52: "BA", 701: "ZZ", 702: "AAA"} {
+		if got := columnName(index); got != want {
+			t.Errorf("columnName(%d) = %q, want %q", index, got, want)
+		}
 	}
 }

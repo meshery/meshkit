@@ -165,12 +165,14 @@ func (mrh *RelationshipCSVHelper) UpdateRelationshipSheet(srv *sheets.Service, c
 		return nil
 	}
 
+	if mrh.filenameColumn == "" {
+		return ErrUpdateToSheet(fmt.Errorf("the Relationships sheet has no filename column"), sheetId)
+	}
+
 	var dataToUpdate []*sheets.ValueRange
 
 	for _, rel := range mrh.UpdatedRelationships {
-		row := rel.RowIndex
-		// Column O corresponds to column 15 in A1 notation (O is the 15th letter)
-		rangeStr := fmt.Sprintf("Relationships!O%d", row)
+		rangeStr := fmt.Sprintf("Relationships!%s%d", mrh.filenameColumn, rel.RowIndex)
 		valueRange := &sheets.ValueRange{
 			Range:  rangeStr,
 			Values: [][]interface{}{{rel.Filename}},
@@ -188,6 +190,14 @@ func (mrh *RelationshipCSVHelper) UpdateRelationshipSheet(srv *sheets.Service, c
 		return ErrUpdateToSheet(err, sheetId)
 	}
 	return nil
+}
+
+func columnName(index int) string {
+	name := ""
+	for n := index + 1; n > 0; n = (n - 1) / 26 {
+		name = string(rune('A'+(n-1)%26)) + name
+	}
+	return name
 }
 
 func updateModelsSheet(srv *sheets.Service, cred, sheetId string, values []*ModelCSV) error {
