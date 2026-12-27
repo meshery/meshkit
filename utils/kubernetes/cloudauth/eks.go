@@ -136,7 +136,7 @@ func newEKSTokenSource(awsCfg aws.Config, clusterID string) *cachingTokenSource 
 		return &oauth2.Token{
 			AccessToken: token,
 			TokenType:   "Bearer",
-			Expiry:      now.Add(eksTokenLifetime),
+			Expiry:      now.Truncate(time.Second).Add(eksTokenLifetime),
 		}, nil
 	})
 }

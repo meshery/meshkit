@@ -21,7 +21,7 @@ const (
 	ErrUntrustedClusterEndpointFallbackCode = "meshkit-11350"
 	ErrCloudAuthTimeoutCode                 = "meshkit-11351"
 	ErrInProcessGKEIPMintingCode            = "meshkit-11352"
-	ErrInvalidEKSTokenRequestCode           = "meshkit-11377"
+	ErrInvalidEKSTokenRequestCode           = "meshkit-11390"
 )
 
 // errNoCredentialProvider is the cause reported when the AWS SDK returns a

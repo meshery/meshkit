@@ -201,3 +201,30 @@ func TestMintEKSTokenCancellation(t *testing.T) {
 		}
 	})
 }
+
+func TestMintEKSTokenFractionalExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(500 * time.Millisecond)
+
+		cfg := aws.Config{
+			Credentials: credentials.NewStaticCredentialsProvider("EXAMPLE", "secret", ""),
+		}
+
+		token, err := cloudauth.MintEKSToken(
+			t.Context(), cfg, "demo", &rest.Config{Host: eksServer},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		query := eksTokenQuery(t, token.AccessToken)
+		signed, err := time.Parse("20060102T150405Z", query.Get("X-Amz-Date"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if want := signed.Add(15 * time.Minute); !token.Expiry.Equal(want) {
+			t.Fatalf("expiry = %v, want %v", token.Expiry, want)
+		}
+	})
+}
