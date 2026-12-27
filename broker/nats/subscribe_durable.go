@@ -24,6 +24,9 @@ func (n *Nats) SubscribeDurable(ctx context.Context, subject, durableName string
 	if handler == nil {
 		return nil, ErrSubscribeDurable(fmt.Errorf("handler is nil"))
 	}
+	if n.isClosed() {
+		return nil, ErrSubscribeDurable(fmt.Errorf("nats connection is closed"))
+	}
 	jetStreamClient, err := jetstream.New(n.nc)
 	if err != nil {
 		return nil, ErrSubscribeDurable(err)
@@ -45,12 +48,67 @@ func (n *Nats) SubscribeDurable(ctx context.Context, subject, durableName string
 	if err != nil {
 		return nil, err
 	}
+	return n.attachConsumer(subscription, consumer)
+}
+
+// attachConsumer holds closeMu across the closed check, Consume, and
+// registration so CloseConnection cannot mark the connection closed or close
+// n.nc in between. It intentionally never deletes the durable on failure:
+// CreateConsumer in nats.go succeeds without ErrConsumerExists when a matching
+// consumer already exists, and another subscriber may share or reuse it.
+func (n *Nats) attachConsumer(subscription *durableSubscription, consumer jetstream.Consumer) (broker.Subscription, error) {
+	if n.closeMu != nil {
+		n.closeMu.Lock()
+	}
+	if n.closed != nil && n.closed.Load() {
+		if n.closeMu != nil {
+			n.closeMu.Unlock()
+		}
+		return nil, ErrSubscribeDurable(fmt.Errorf("nats connection is closed"))
+	}
+	var err error
 	subscription.consumeContext, err = consumer.Consume(subscription.deliver,
 		jetstream.ConsumeErrHandler(subscription.onConsumeError))
 	if err != nil {
+		if n.closeMu != nil {
+			n.closeMu.Unlock()
+		}
 		return nil, ErrSubscribeDurable(err)
 	}
+	if !n.registerDurable(subscription) {
+		if n.closeMu != nil {
+			n.closeMu.Unlock()
+		}
+		_ = subscription.Unsubscribe()
+		return nil, ErrSubscribeDurable(fmt.Errorf("nats connection is closed"))
+	}
+	if n.closeMu != nil {
+		n.closeMu.Unlock()
+	}
 	return subscription, nil
+}
+
+func (n *Nats) isClosed() bool {
+	if n == nil || n.closed == nil {
+		return false
+	}
+	if n.closeMu != nil {
+		n.closeMu.Lock()
+		defer n.closeMu.Unlock()
+	}
+	return n.closed.Load()
+}
+
+func (n *Nats) registerDurable(sub *durableSubscription) bool {
+	// The caller must hold n.closeMu so Consume and registration are atomic
+	// with respect to CloseConnection.
+	if n.closed != nil && n.closed.Load() {
+		return false
+	}
+	if n.subs != nil {
+		n.subs.addDurable(sub)
+	}
+	return true
 }
 
 func streamSettings(ctx context.Context, jetStreamClient jetstream.JetStream, subject string) (string, consumerSettings, error) {
@@ -134,6 +192,20 @@ func (subscription *durableSubscription) onConsumeError(_ jetstream.ConsumeConte
 	if errors.Is(err, jetstream.ErrConsumerDeleted) {
 		subscription.natsHandler.logWarnf("durable consumer %s on %s was deleted, delivery stopped until SubscribeDurable is called again",
 			subscription.durableName, subscription.subject)
+		// Wait for any in-flight handler and unregister so a naturally stopped
+		// subscription does not remain retained in n.subs.durables until close.
+		if subscription.natsHandler != nil && subscription.natsHandler.subs != nil {
+			go func() {
+				subscription.handlers.Wait()
+				// Serialize with attachConsumer (which holds closeMu across Consume
+				// and registerDurable) so removal cannot run before addDurable.
+				if mu := subscription.natsHandler.closeMu; mu != nil {
+					mu.Lock()
+					defer mu.Unlock()
+				}
+				subscription.natsHandler.subs.removeDurable(subscription)
+			}()
+		}
 		return
 	}
 	subscription.natsHandler.logWarnf("durable consumer %s on %s: %v", subscription.durableName, subscription.subject, err)
@@ -145,7 +217,15 @@ func (subscription *durableSubscription) deliver(msg jetstream.Msg) {
 	var message broker.Message
 	if err := json.Unmarshal(msg.Data(), &message); err != nil {
 		subscription.natsHandler.logWarnf("failed to decode durable message on %s: %v", msg.Subject(), err)
-		_ = subscription.deadLetter(msg, "invalid message payload")
+		// If dead-lettering fails, leave the message unacked so JetStream
+		// redelivers it after AckWait. That redelivery guarantee only holds
+		// below MaxDeliver: JetStream does not redeliver past MaxDeliver, so
+		// the message stays preserved (unterminated) in the primary stream for
+		// replay/manual recovery after DLQ recovery instead of being lost or
+		// silently destroyed.
+		if dlErr := subscription.deadLetter(msg, "invalid message payload"); dlErr != nil {
+			subscription.natsHandler.logWarnf("leaving invalid message on %s unacked after dead-letter failure: %v", msg.Subject(), dlErr)
+		}
 		return
 	}
 	var answered atomic.Bool
@@ -168,7 +248,7 @@ func (subscription *durableSubscription) deliver(msg jetstream.Msg) {
 		},
 	}
 	// nats.go does not recover, so a handler panic would crash the process.
-	// The wrapped Nak sends the message to the DLQ on its last delivery.
+	// The wrapped Nak dead-letters the message on its last delivery.
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			subscription.natsHandler.logWarnf("durable handler panicked on %s: %v\n%s", msg.Subject(), recovered, debug.Stack())
@@ -196,9 +276,14 @@ func (subscription *durableSubscription) deadLetter(msg jetstream.Msg, reason st
 	if dlqSubject != "" {
 		if err := subscription.publishDeadLetter(msg); err != nil {
 			subscription.natsHandler.logWarnf("failed to move message on %s to DLQ %s: %v", msg.Subject(), dlqSubject, err)
-		} else {
-			subscription.natsHandler.logWarnf("moved message on %s to DLQ %s: %s", msg.Subject(), dlqSubject, reason)
+			// Do not terminate the message when DLQ publish failed; returning the
+			// error leaves it unacked in the primary stream. JetStream does not
+			// redeliver past MaxDeliver, so the message stays preserved in the
+			// primary stream for replay/manual recovery after DLQ recovery rather
+			// than being silently destroyed.
+			return fmt.Errorf("failed to move message on %s to DLQ %s: %w", msg.Subject(), dlqSubject, err)
 		}
+		subscription.natsHandler.logWarnf("moved message on %s to DLQ %s: %s", msg.Subject(), dlqSubject, reason)
 	}
 	return msg.TermWithReason(reason)
 }
@@ -233,6 +318,11 @@ func (subscription *durableSubscription) stopAndWait(stop func()) error {
 		stop()
 		<-closed
 		subscription.handlers.Wait()
+		// Keep the durable tracked until both waits finish so a concurrent
+		// CloseConnection joins this stop before closing n.nc.
+		if subscription.natsHandler != nil && subscription.natsHandler.subs != nil {
+			subscription.natsHandler.subs.removeDurable(subscription)
+		}
 	})
 	return nil
 }
