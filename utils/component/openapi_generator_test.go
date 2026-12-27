@@ -492,8 +492,20 @@ var scopeTestPaths = []scopeTestPath{
 	{path: "/apis/authorization.k8s.io/v1/namespaces/{namespace}/localsubjectaccessreviews", gvk: testGVK("authorization.k8s.io", "v1", "LocalSubjectAccessReview")},
 }
 
+func mustParseSpecPaths(t *testing.T, spec string) map[string]interface{} {
+	t.Helper()
+	paths, err := parseSpecPaths(spec)
+	if err != nil {
+		t.Fatalf("parseSpecPaths() error = %v", err)
+	}
+	return paths
+}
+
 func TestGetResourceScope(t *testing.T) {
-	specs := map[bool]string{true: scopeTestSpec(t, true), false: scopeTestSpec(t, false)}
+	specs := map[bool]map[string]interface{}{
+		true:  mustParseSpecPaths(t, scopeTestSpec(t, true)),
+		false: mustParseSpecPaths(t, scopeTestSpec(t, false)),
+	}
 
 	tests := []struct {
 		name                 string
@@ -527,10 +539,7 @@ func TestGetResourceScope(t *testing.T) {
 				continue
 			}
 			t.Run(fmt.Sprintf("tagged=%v/%s", tagged, tt.name), func(t *testing.T) {
-				got, err := getResourceScope(specs[tagged], tt.group, tt.version, tt.kind)
-				if err != nil {
-					t.Fatalf("getResourceScope() error = %v", err)
-				}
+				got := getResourceScope(specs[tagged], tt.group, tt.version, tt.kind)
 				if got != tt.want {
 					t.Errorf("getResourceScope(%q, %q, %q) = %v, want %v", tt.group, tt.version, tt.kind, got, tt.want)
 				}
@@ -559,10 +568,7 @@ func TestGetResourceScopeExtensionShapes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := `{"paths": {"/api/v1/namespaces/{namespace}/pods": {"get": {"x-kubernetes-group-version-kind": ` + tt.ext + `}}}}`
-			got, err := getResourceScope(spec, "", "v1", "Pod")
-			if err != nil {
-				t.Fatalf("getResourceScope() error = %v", err)
-			}
+			got := getResourceScope(mustParseSpecPaths(t, spec), "", "v1", "Pod")
 			if got != tt.want {
 				t.Errorf("getResourceScope() = %v, want %v", got, tt.want)
 			}
@@ -570,9 +576,32 @@ func TestGetResourceScopeExtensionShapes(t *testing.T) {
 	}
 }
 
-func TestGetResourceScopeWithoutPaths(t *testing.T) {
-	if _, err := getResourceScope(`{"openapi": "3.0.0"}`, "", "v1", "Pod"); err == nil {
-		t.Fatal("getResourceScope() error = nil, want an error for a spec without paths")
+func TestParseSpecPathsWithoutPaths(t *testing.T) {
+	if _, err := parseSpecPaths(`{"openapi": "3.0.0"}`); err == nil {
+		t.Fatal("parseSpecPaths() error = nil, want an error for a spec without paths")
+	}
+}
+
+// TestGenerateFromOpenAPIWithoutPaths checks that a spec without paths still
+// generates its components, as cluster-scoped, instead of failing.
+func TestGenerateFromOpenAPIWithoutPaths(t *testing.T) {
+	spec := `{
+		"openapi": "3.0.0",
+		"info": {"title": "test", "version": "1.0"},
+		"components": {"schemas": {"Pod": {
+			"type": "object",
+			"x-kubernetes-group-version-kind": [{"group": "", "version": "v1", "kind": "Pod"}]
+		}}}
+	}`
+	comps, err := GenerateFromOpenAPI(spec, scopeTestPackage{})
+	if err != nil {
+		t.Fatalf("GenerateFromOpenAPI() error = %v", err)
+	}
+	if len(comps) != 1 {
+		t.Fatalf("GenerateFromOpenAPI() returned %d components, want 1", len(comps))
+	}
+	if comps[0].Metadata.IsNamespaced {
+		t.Error("IsNamespaced = true, want false for a spec without paths")
 	}
 }
 
