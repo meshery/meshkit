@@ -21,11 +21,22 @@ const (
 	ErrUntrustedClusterEndpointFallbackCode = "meshkit-11350"
 	ErrCloudAuthTimeoutCode                 = "meshkit-11351"
 	ErrInProcessGKEIPMintingCode            = "meshkit-11352"
+	ErrInvalidEKSTokenRequestCode           = "meshkit-11377"
 )
 
 // errNoCredentialProvider is the cause reported when the AWS SDK returns a
 // config without any credential provider at all.
 var errNoCredentialProvider = stderrors.New("the AWS SDK resolved no credential provider")
+
+// The exec request may contain secrets. Only report a fixed reason, never
+// the cluster identifier, server URL or an error containing either of them.
+func errInvalidEKSTokenRequest(reason string) error {
+	return errors.New(ErrInvalidEKSTokenRequestCode, errors.Alert,
+		[]string{"Invalid EKS token request"},
+		[]string{"Refusing to mint an EKS token for this exec credential request", reason},
+		[]string{"The cluster identifier or EKS endpoint is missing, invalid or inconsistent with the signing region"},
+		[]string{"Supply the EKS cluster name or Outposts cluster ID and the matching HTTPS cluster endpoint with TLS verification enabled and no proxy or TLS name override"})
+}
 
 // ErrInProcessCloudAuthUnavailable is returned by Authenticator.Apply when a
 // kubeconfig names a recognized cloud exec plugin, in-process token minting

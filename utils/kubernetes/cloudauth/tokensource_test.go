@@ -5,7 +5,10 @@ import (
 	"encoding/base64"
 	stderrors "errors"
 	"fmt"
+	"log"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -399,7 +402,7 @@ func TestCachingTokenSourceMintTimeoutCancels(t *testing.T) {
 // isolateAWSEnvironment points the AWS default credential chain at nothing,
 // so tests exercise the missing-credentials path without touching the
 // developer's AWS configuration or the network.
-func isolateAWSEnvironment(t *testing.T) {
+func isolateAWSEnvironment(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("AWS_CONFIG_FILE", dir+"/config")
@@ -412,6 +415,52 @@ func isolateAWSEnvironment(t *testing.T) {
 		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
 	} {
 		t.Setenv(name, "")
+	}
+	return dir
+}
+
+func TestMintEKSTokenDoesNotLogOrPersist(t *testing.T) {
+	dir := isolateAWSEnvironment(t)
+	t.Chdir(dir)
+	for _, name := range []string{"HOME", "USERPROFILE", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, dir)
+	}
+	t.Setenv("KUBECONFIG", filepath.Join(dir, "kubeconfig"))
+	t.Setenv("AWS_ACCESS_KEY_ID", "EXAMPLE")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	t.Setenv("AWS_SESSION_TOKEN", "session")
+
+	// Capture stderr before loading the SDK's default logger.
+	output, err := os.CreateTemp(t.TempDir(), "output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, writer := os.Stdout, os.Stderr, log.Writer()
+	t.Cleanup(func() {
+		os.Stdout, os.Stderr = stdout, stderr
+		log.SetOutput(writer)
+		output.Close()
+	})
+	os.Stdout, os.Stderr = output, output
+	log.SetOutput(output)
+	cfg, err := loadAWSConfig(t.Context(), EKSConfig{Region: "us-west-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ClientLogMode = aws.LogSigning | aws.LogRequestWithBody
+	cluster := eksConfig(nil)
+	token, err := MintEKSToken(t.Context(), cfg, "demo", cluster)
+	if err != nil || token == nil || token.AccessToken == "" {
+		t.Fatal("expected a token")
+	}
+	if info, err := output.Stat(); err != nil || info.Size() != 0 {
+		t.Fatal("minting must be silent even with AWS signing logs enabled")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatal("minting must leave the isolated home, working and cache directories empty")
+	}
+	if cluster.BearerToken != "" || cluster.BearerTokenFile != "" || cluster.WrapTransport != nil {
+		t.Fatal("minting must not install credentials on the caller's cluster config")
 	}
 }
 

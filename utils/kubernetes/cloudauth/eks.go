@@ -3,15 +3,19 @@ package cloudauth
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"golang.org/x/oauth2"
+	"k8s.io/client-go/rest"
 )
 
 const (
@@ -32,6 +36,66 @@ const (
 	// metadata probes that time out off EC2) or call STS AssumeRole.
 	awsCredentialCheckTimeout = 15 * time.Second
 )
+
+var (
+	eksClusterIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$`)
+	// URL parsing can discard empty query, fragment and port delimiters.
+	eksOriginPattern = regexp.MustCompile(`^[^:]+://[a-zA-Z0-9.-]+(:443)?/?$`)
+)
+
+// MintEKSToken returns one bearer token for an EKS cluster name or Outposts
+// cluster ID. It uses cfg.Credentials and signs for cfg.Region, defaulting
+// to the region in the cluster endpoint. The caller must verify the cluster
+// identity and protect the token after issuance.
+func MintEKSToken(ctx context.Context, cfg aws.Config, clusterID string, cluster *rest.Config) (*oauth2.Token, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !eksClusterIDPattern.MatchString(clusterID) {
+		return nil, errInvalidEKSTokenRequest("Expected an EKS cluster name or Outposts cluster ID")
+	}
+	if cluster == nil {
+		return nil, errInvalidEKSTokenRequest("Missing exec cluster information")
+	}
+	spec, err := bindEndpoint(cluster, Spec{Provider: ProviderEKS, EKS: EKSConfig{Region: cfg.Region}}, clusterHint{})
+	if err != nil {
+		return nil, errInvalidEKSTokenRequest("Expected a verified HTTPS EKS endpoint in the signing region without a proxy")
+	}
+	if cluster.ServerName != "" || !eksOriginPattern.MatchString(cluster.Host) {
+		return nil, errInvalidEKSTokenRequest("Expected the original EKS server URL without a TLS name override")
+	}
+	if cfg.Credentials == nil {
+		return nil, ErrAWSCredentialsUnavailable(errNoCredentialProvider, "[redacted]")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, awsCredentialCheckTimeout)
+	defer cancel()
+	creds, err := runBounded(ctx, cfg.Credentials.Retrieve)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil || !creds.HasKeys() || creds.Expired() {
+		return nil, ErrAWSCredentialsUnavailable(errors.New("The provider returned no usable credentials"), "[redacted]")
+	}
+
+	// Pin the checked credentials and exclude SDK debug logging and endpoint overrides.
+	source := newEKSTokenSource(aws.Config{
+		Region:      spec.EKS.Region,
+		Credentials: credentials.StaticCredentialsProvider{Value: creds},
+	}, clusterID)
+	// Token() would replace the caller's context with a background deadline.
+	token, err := requireAccessToken(source.mint(ctx, time.Now()))
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, ErrMintEKSToken(errors.New("STS presigning failed"), "[redacted]")
+	}
+	if creds.CanExpire && creds.Expires.Before(token.Expiry) {
+		token.Expiry = creds.Expires
+	}
+	return token, nil
+}
 
 // setupEKSTokenSource resolves AWS credentials for cfg through the AWS SDK
 // default chain (plus an STS AssumeRole when cfg.RoleARN is set), verifies
