@@ -17,7 +17,7 @@ for _, f := range report.Findings {
 
 ### Target version format
 
-`targetVersion` accepts explicit Kubernetes releases in `major.minor` or `major.minor.patch` form with an optional leading `v` (for example `"1.21"`, `"v1.21"`, `"1.22.0"`, or `"v1.22.3"`). Values are normalized to `major.minor` in `APILifecycleReport.TargetVersion`.
+`targetVersion` accepts explicit Kubernetes releases in `major.minor` or `major.minor.patch` form with an optional leading `v` (for example `"1.21"`, `"v1.21"`, `"1.22.0"`, or `"v1.22.3"`). The checker trims surrounding whitespace and normalizes the result to `major.minor` in `APILifecycleReport.TargetVersion`.
 
 Empty strings, malformed values, prerelease/build suffixes (such as `"1.22.0-rc.1"`), major versions other than `1`, and versions outside the catalogue's supported range (`minVersion`..`maxVersion`, currently `1.16`..`1.34`) return `ErrInvalidTargetKubeVersion`.
 
@@ -31,10 +31,10 @@ Manifests are split with the existing `splitManifests` helper and filtered with 
 - Kubernetes `List` documents (such as `v1 List` and built-in `*List` item collections recognized by the checker's private built-in scheme) expand `items` and classify each contained resource while preserving the containing `DocumentIndex` and each item's identity.
 - Discovery objects such as `v1 APIResourceList` and `v1 APIGroupList` are assessed as single objects. Their registered types contain `resources` or `groups`, not an `Items` collection, so they are not expanded as resource lists.
 - For recognized typed lists (for example, `v1 PodList`), items omitting both `apiVersion` and `kind` inherit the wrapper's API version and the kind without the `List` suffix. Generic `v1 List` items always require both fields. Explicit item types are preserved.
-- When either type field is present, both must be non-empty strings without whitespace. Core API versions use `v1`, for example. An explicit empty group such as `/v1` is invalid. Violations return `ErrDecodeManifestLifecycle` with the document index and any enclosing list item indices.
+- When either type field is present, both must be non-empty strings without whitespace. A `null` value counts as a present key and fails validation. Core API versions use `v1`, for example. An explicit empty group such as `/v1` is invalid. These rules apply at every nesting level.
 - Recognized list wrappers require array-valued `items`; omitted or null `items` represent an empty list. Other values return `ErrDecodeManifestLifecycle`. Unrecognized list GVKs, including core `v2 List`, remain single `unchecked` findings.
 - `APILifecycleFinding.DocumentIndex` is the 1-based index of non-empty documents (matching `ApplyManifest`).
-- Decode failures and documents missing `apiVersion` or `kind` return `ErrDecodeManifestLifecycle` naming the 1-based document index. A YAML document-end marker (`...`) may terminate a document, followed by comments or a new document introduced with `---`. Content after `...` without a new document-start marker is rejected rather than silently skipped; no partial report is returned.
+- A YAML document-end marker (`...`) may terminate a document, followed by comments or a new document introduced with `---`. The checker rejects additional content after `...` unless a new document starts with `---`.
 
 ## Status Semantics
 
@@ -99,7 +99,7 @@ Numeric code allocations are defined in [error.go](../utils/kubernetes/error.go)
 | Code Symbol | When Returned |
 | --- | --- |
 | `ErrInvalidTargetKubeVersionCode` | Invalid, malformed, prerelease, or out-of-range `targetVersion`. |
-| `ErrDecodeManifestLifecycleCode` | A non-empty document cannot be decoded as a Kubernetes object (includes 1-based document index). |
+| `ErrDecodeManifestLifecycleCode` | A document fails decoding or a resource or list fails the [parsing rules](#document-parsing). The checker returns no partial report. The error identifies the 1-based document index and, for an invalid item, the 1-based item index at each list level. |
 | `ErrAPILifecycleCatalogCode` | Defensive error if the embedded catalogue fails JSON decoding or integrity checks. |
 
 ## Updating for a New Kubernetes Release
