@@ -66,8 +66,8 @@ type DurableMessage struct {
 }
 
 // Subscription stops a durable subscription. The consumer itself is kept.
-// Both calls return once the handler call in progress has finished, so calling
-// them from inside the handler deadlocks.
+// Both calls (and Handler.CloseConnection) wait for the handler call in
+// progress to finish, so calling them from inside the handler deadlocks.
 type Subscription interface {
 	Unsubscribe() error // stop now, fetched but undelivered messages are redelivered later
 	Drain() error       // stop after the messages already fetched are handled

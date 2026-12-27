@@ -44,7 +44,7 @@ func (n *Nats) SubscribeDurable(ctx context.Context, subject, durableName string
 		settings:        settings,
 		handler:         handler,
 	}
-	consumer, err := subscription.ensureConsumer(ctx, subscription.consumerConfig())
+	consumer, created, err := subscription.ensureConsumer(ctx, subscription.consumerConfig())
 	if err != nil {
 		return nil, err
 	}
@@ -58,6 +58,9 @@ func (n *Nats) SubscribeDurable(ctx context.Context, subject, durableName string
 		if n.closeMu != nil {
 			n.closeMu.Unlock()
 		}
+		if created {
+			_ = subscription.jetStreamClient.DeleteConsumer(ctx, subscription.streamName, subscription.durableName)
+		}
 		return nil, ErrSubscribeDurable(fmt.Errorf("nats connection is closed"))
 	}
 	subscription.consumeContext, err = consumer.Consume(subscription.deliver,
@@ -66,9 +69,11 @@ func (n *Nats) SubscribeDurable(ctx context.Context, subject, durableName string
 		if n.closeMu != nil {
 			n.closeMu.Unlock()
 		}
-		// Consume never started: remove the consumer so it does not orphan
-		// the durable and pile up undelivered messages.
-		_ = subscription.jetStreamClient.DeleteConsumer(ctx, subscription.streamName, subscription.durableName)
+		// Consume never started: only remove the consumer if this call created
+		// it, so a pre-existing durable's ack floor and pending state survive.
+		if created {
+			_ = subscription.jetStreamClient.DeleteConsumer(ctx, subscription.streamName, subscription.durableName)
+		}
 		return nil, ErrSubscribeDurable(err)
 	}
 	if !n.registerDurable(subscription) {
@@ -152,15 +157,17 @@ func (subscription *durableSubscription) consumerConfig() jetstream.ConsumerConf
 }
 
 // Not CreateOrUpdateConsumer: it would silently move a consumer to another subject.
-func (subscription *durableSubscription) ensureConsumer(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+// The bool reports whether this call created the consumer (true) or reused an existing one (false).
+func (subscription *durableSubscription) ensureConsumer(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, bool, error) {
 	consumer, err := subscription.jetStreamClient.CreateConsumer(ctx, subscription.streamName, config)
 	if errors.Is(err, jetstream.ErrConsumerExists) {
-		return subscription.updateConsumer(ctx, config)
+		updated, uerr := subscription.updateConsumer(ctx, config)
+		return updated, false, uerr
 	}
 	if err != nil {
-		return nil, ErrSubscribeDurable(err)
+		return nil, false, ErrSubscribeDurable(err)
 	}
-	return consumer, nil
+	return consumer, true, nil
 }
 
 // The server refuses to change the deliver policy of an existing consumer.
@@ -188,6 +195,14 @@ func (subscription *durableSubscription) onConsumeError(_ jetstream.ConsumeConte
 	if errors.Is(err, jetstream.ErrConsumerDeleted) {
 		subscription.natsHandler.logWarnf("durable consumer %s on %s was deleted, delivery stopped until SubscribeDurable is called again",
 			subscription.durableName, subscription.subject)
+		// Wait for any in-flight handler and unregister so a naturally stopped
+		// subscription does not remain retained in n.subs.durables until close.
+		if subscription.natsHandler != nil && subscription.natsHandler.subs != nil {
+			go func() {
+				subscription.handlers.Wait()
+				subscription.natsHandler.subs.removeDurable(subscription)
+			}()
+		}
 		return
 	}
 	subscription.natsHandler.logWarnf("durable consumer %s on %s: %v", subscription.durableName, subscription.subject, err)

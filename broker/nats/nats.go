@@ -351,13 +351,14 @@ func (n *Nats) CloseConnection() {
 			}
 			return
 		}
-		for _, durable := range durables {
-			_ = durable.Unsubscribe()
-		}
-		// Cancel background publishers and wait for them to finish before
-		// closing n.nc so in-flight PublishWithChannel calls are not dropped.
+		// Cancel blocking operations (e.g. Subscribe waiting on n.ctx.Done())
+		// before waiting on durable handlers, while keeping n.nc open until
+		// handlers and publishers finish so acks and DLQ publishes can complete.
 		if n.cancel != nil {
 			n.cancel()
+		}
+		for _, durable := range durables {
+			_ = durable.Unsubscribe()
 		}
 		if n.wg != nil {
 			n.wg.Wait()
