@@ -202,7 +202,8 @@ defer subscription.Drain()
 - The handler must call exactly one of `Ack`, `Nak(delay)` or `Term(reason)` on
   every message. A message with no call is redelivered after `AckWait`. A
   handler panic is logged with its stack trace and the message is Nak'd unless
-  the handler already answered it, so on its last delivery it goes to the DLQ.
+  the handler already answered it, so on its last delivery it enters the
+  dead-letter path.
   Delivery is at least once, so the handler must be idempotent.
 - `Unsubscribe` stops now. `Drain` first handles the messages already fetched.
   Both return once the handler call in progress has finished, so do not call

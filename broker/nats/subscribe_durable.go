@@ -230,7 +230,7 @@ func (subscription *durableSubscription) deliver(msg jetstream.Msg) {
 		},
 	}
 	// nats.go does not recover, so a handler panic would crash the process.
-	// The wrapped Nak sends the message to the DLQ on its last delivery.
+	// The wrapped Nak dead-letters the message on its last delivery.
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			subscription.natsHandler.logWarnf("durable handler panicked on %s: %v\n%s", msg.Subject(), recovered, debug.Stack())
