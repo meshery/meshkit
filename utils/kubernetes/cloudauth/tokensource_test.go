@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -40,11 +41,15 @@ func TestEKSTokenFormat(t *testing.T) {
 	if token.Type() != "Bearer" {
 		t.Fatalf("token type = %q, want Bearer", token.Type())
 	}
-	if want := clock.Now().Add(15 * time.Minute); !token.Expiry.Equal(want) {
-		t.Fatalf("token expiry = %v, want %v", token.Expiry, want)
-	}
 
 	presignedURL := decodeEKSToken(t, token.AccessToken)
+	signed, err := time.Parse("20060102T150405Z", presignedURL.Query().Get("X-Amz-Date"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := signed.Add(15 * time.Minute); !token.Expiry.Equal(want) {
+		t.Fatalf("token expiry = %v, want signed time plus 15 minutes %v", token.Expiry, want)
+	}
 	if presignedURL.Scheme != "https" {
 		t.Fatalf("presigned URL scheme = %q, want https", presignedURL.Scheme)
 	}
@@ -507,4 +512,20 @@ func TestNewEKSTokenSourceWithProcessEnvCredentials(t *testing.T) {
 	if got := presignedURL.Query().Get("X-Amz-Credential"); !strings.HasPrefix(got, "AKIDPROCESS/") {
 		t.Fatalf("X-Amz-Credential = %q, want the process env access key", got)
 	}
+}
+
+func TestEKSRejectsExpiredSessionWithinSigningSecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(500 * time.Millisecond)
+		cfg := aws.Config{
+			Region: "us-west-2",
+			Credentials: credentials.StaticCredentialsProvider{Value: aws.Credentials{
+				AccessKeyID: "EXAMPLE", SecretAccessKey: "secret", SessionToken: "session",
+				CanExpire: true, Expires: time.Now().Add(-time.Millisecond),
+			}},
+		}
+		if tok, err := newEKSTokenSource(cfg, "demo").Token(); err == nil || tok != nil {
+			t.Fatal("expected an error and no token for an expired session")
+		}
+	})
 }

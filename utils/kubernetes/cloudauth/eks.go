@@ -91,9 +91,6 @@ func MintEKSToken(ctx context.Context, cfg aws.Config, clusterID string, cluster
 	if err != nil {
 		return nil, ErrMintEKSToken(errors.New("STS presigning failed"), "[redacted]")
 	}
-	if creds.CanExpire && creds.Expires.Before(token.Expiry) {
-		token.Expiry = creds.Expires
-	}
 	return token, nil
 }
 
@@ -119,8 +116,12 @@ func setupEKSTokenSource(ctx context.Context, cfg EKSConfig) (oauth2.TokenSource
 
 	checkCtx, cancel := context.WithTimeout(ctx, awsCredentialCheckTimeout)
 	defer cancel()
-	if _, err := awsCfg.Credentials.Retrieve(checkCtx); err != nil {
+	creds, err := awsCfg.Credentials.Retrieve(checkCtx)
+	if err != nil {
 		return nil, ErrAWSCredentialsUnavailable(err, cfg.ClusterID)
+	}
+	if !creds.HasKeys() || creds.Expired() {
+		return nil, ErrAWSCredentialsUnavailable(errors.New("The provider returned no usable credentials"), cfg.ClusterID)
 	}
 
 	return newEKSTokenSource(awsCfg, cfg.ClusterID), nil
@@ -128,48 +129,81 @@ func setupEKSTokenSource(ctx context.Context, cfg EKSConfig) (oauth2.TokenSource
 
 func newEKSTokenSource(awsCfg aws.Config, clusterID string) *cachingTokenSource {
 	presignClient := sts.NewPresignClient(sts.NewFromConfig(awsCfg))
-	return newCachingTokenSource(func(ctx context.Context, now time.Time) (*oauth2.Token, error) {
-		token, err := presignEKSToken(ctx, presignClient, clusterID)
+	return newCachingTokenSource(func(ctx context.Context, _ time.Time) (*oauth2.Token, error) {
+		result, err := presignEKSToken(ctx, presignClient, clusterID)
 		if err != nil {
 			return nil, ErrMintEKSToken(err, clusterID)
 		}
+		expiry := result.signingTime.Add(eksTokenLifetime)
+		if result.credentialExpiry != nil {
+			if !result.credentialExpiry.After(time.Now()) {
+				return nil, ErrAWSCredentialsUnavailable(errors.New("Temporary credentials expired during presigning"), clusterID)
+			}
+			if result.credentialExpiry.Before(expiry) {
+				expiry = *result.credentialExpiry
+			}
+		}
 		return &oauth2.Token{
-			AccessToken: token,
+			AccessToken: result.token,
 			TokenType:   "Bearer",
-			Expiry:      now.Truncate(time.Second).Add(eksTokenLifetime),
+			Expiry:      expiry,
 		}, nil
 	})
+}
+
+type eksPresignResult struct {
+	token            string
+	signingTime      time.Time
+	credentialExpiry *time.Time
 }
 
 // presignEKSToken presigns an STS GetCallerIdentity GET request with the
 // cluster ID header signed in, and encodes the URL as an EKS bearer token.
 // Presigning is a local computation; it makes no network call unless the
 // credentials themselves need refreshing.
-func presignEKSToken(ctx context.Context, client *sts.PresignClient, clusterID string) (string, error) {
+func presignEKSToken(ctx context.Context, client *sts.PresignClient, clusterID string) (*eksPresignResult, error) {
+	presigner := eksPresigner{clusterID: clusterID}
 	request, err := client.PresignGetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, func(o *sts.PresignOptions) {
-		o.Presigner = eksPresigner{base: o.Presigner, clusterID: clusterID}
+		presigner.base = o.Presigner
+		o.Presigner = &presigner
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return eksTokenPrefix + base64.RawURLEncoding.EncodeToString([]byte(request.URL)), nil
+	result := &eksPresignResult{
+		token: eksTokenPrefix + base64.RawURLEncoding.EncodeToString([]byte(request.URL)),
+	}
+	if presigner.signingTime == nil {
+		return nil, errors.New("STS presigner did not provide a signing time")
+	}
+	result.signingTime = *presigner.signingTime
+	result.credentialExpiry = presigner.credentialExpiry
+	return result, nil
 }
 
 // eksPresigner adds the headers EKS token validation requires before
 // delegating to the SDK's SigV4 presigner. The signer keeps x-k8s-aws-id as
 // a signed header and hoists X-Amz-Expires into the query string.
 type eksPresigner struct {
-	base      sts.HTTPPresignerV4
-	clusterID string
+	base             sts.HTTPPresignerV4
+	clusterID        string
+	signingTime      *time.Time
+	credentialExpiry *time.Time
 }
 
-func (p eksPresigner) PresignHTTP(
+func (p *eksPresigner) PresignHTTP(
 	ctx context.Context, credentials aws.Credentials, r *http.Request,
 	payloadHash string, service string, region string, signingTime time.Time,
 	optFns ...func(*v4.SignerOptions),
 ) (string, http.Header, error) {
 	r.Header.Set(eksClusterIDHeader, p.clusterID)
 	r.Header.Set("X-Amz-Expires", eksPresignExpiresSeconds)
+	signedAt := signingTime.UTC().Truncate(time.Second)
+	p.signingTime = &signedAt
+	if credentials.CanExpire {
+		expiry := credentials.Expires
+		p.credentialExpiry = &expiry
+	}
 	return p.base.PresignHTTP(ctx, credentials, r, payloadHash, service, region, signingTime, optFns...)
 }
 
