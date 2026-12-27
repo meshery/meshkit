@@ -154,6 +154,11 @@ type deadlineKubeClientFull struct {
 	res     kube.InterfaceResources
 }
 
+// wrapKubeClientWithDeadline wraps base with deadline enforcement. Because Go does not support
+// dynamic interface composition, it preserves all five Helm optional interfaces when base
+// implements all of them (as *kube.Client does), and otherwise preserves only InterfaceExt (when
+// implemented) alongside kube.Interface. Partial subsets omitting any of the other four optional
+// interfaces fall back to kube.Interface (plus InterfaceExt if implemented).
 func wrapKubeClientWithDeadline(base kube.Interface, budget *deadlineBudget) kube.Interface {
 	if base == nil || budget == nil {
 		return base

@@ -68,15 +68,19 @@ run instead of an upgrade quietly taking over.
 `ApplyHelmChartConfig.ActionTimeout` defaults to `DefaultHelmActionTimeout` (5 minutes), matching
 the Helm CLI default, and applies to `INSTALL`, `UPGRADE`, and `UNINSTALL` (including calls
 through `InstallHelmChartOnce`). Zero selects the default; a positive duration sets a custom
-timeout; a negative duration opts out by restoring Helm's zero SDK timeout and disabling the
-overall deadline for charts whose hooks legitimately run longer.
+timeout; a negative duration disables MeshKit's overall deadline and restores Helm's legacy zero
+SDK timeout.
 
 In Helm v3.19.4, `Action.Timeout` is passed separately to each hook's `WatchUntilReady` and
 `WaitForDelete` call, so sequential hooks can cumulatively outlive a per-wait timeout. In addition,
 Helm's zero timeout means infinite wait for `WatchUntilReady` (via
 `watchtools.ContextWithOptionalTimeout`) while `WaitForDelete` passes `0` directly to
 `context.WithTimeout` and expires immediately. Consequently, a negative `ActionTimeout` does not
-make delete-hook waits unbounded; those waits still expire immediately.
+make delete-hook waits unbounded; those waits still expire immediately. MeshKit keeps Helm's exact
+legacy zero value rather than substituting a multi-century timer on `WaitForDelete`, which would
+change existing behavior and risk holding the release lock indefinitely on stuck finalizers. For
+charts with hooks that legitimately run longer and rely on delete waits, pass a large positive
+`ActionTimeout` (and raise `PendingReleaseTimeout` alongside it when automatic recovery is enabled).
 
 MeshKit therefore sets `act.Timeout` explicitly **and** enforces a shared overall operation
 deadline across all waits and mutations (`WatchUntilReady`, `WaitForDelete`, `Wait`, `WaitWithJobs`,
@@ -87,10 +91,20 @@ each batch receives only the remaining budget and stops once the budget expires.
 the minimum of its requested timeout and the remaining deadline budget. Once exhausted, subsequent
 waits and the pre-checked `Create`/`Update`/`UpdateThreeWayMerge` calls fail immediately with
 `context.DeadlineExceeded`. Delete calls are delegated so Helm can complete its cleanup, then
-checked against the deadline when they succeed. Errors observed after the overall deadline are
-classified as `ErrHelmActionTimeout` (whose remediation names the hook wait and how to raise or
-disable `ActionTimeout`). Failures from shorter SDK waits (such as Helm's fixed 60-second CRD wait)
-remain `ErrApplyHelmChart` while the overall deadline has not elapsed.
+checked against the deadline when they succeed. If `act.Run` itself returns `nil` after Helm has
+already persisted `deployed` or `uninstalled`, MeshKit returns `nil` rather than contradicting
+cluster state with a timeout error; non-wait calls such as `Build`, `Get`, `IsReachable`, and
+release-storage writes are not wrapped. Errors observed after the overall deadline are classified
+as `ErrHelmActionTimeout` (covering both hook waits and slow resource API operations, with
+remediations for raising `ActionTimeout` and inspecting hook or release workloads). Failures from
+shorter SDK waits (such as Helm's fixed 60-second CRD wait) remain `ErrApplyHelmChart` while the
+overall deadline has not elapsed.
+
+`wrapKubeClientWithDeadline` preserves all five Helm optional interfaces (`InterfaceExt`,
+`InterfaceThreeWayMerge`, `InterfaceLogs`, `InterfaceDeletionPropagation`, `InterfaceResources`)
+when the base client implements all of them (as `*kube.Client` does), and preserves `InterfaceExt`
+otherwise; partial subsets that omit any of the other four fall back to `Interface` +
+`InterfaceExt`.
 
 MeshKit enforces this deadline at the `kube.Interface` boundary rather than through Helm v3's
 `RunWithContext` because Helm v3.19.4 does not cancel the underlying `performInstall` or

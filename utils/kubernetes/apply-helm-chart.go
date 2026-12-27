@@ -157,8 +157,10 @@ type ApplyHelmChartConfig struct {
 	// Helm iterates over Create/Update resources sequentially without a context, very large charts
 	// with slow API calls can still exceed PendingReleaseTimeout. A positive value sets a custom
 	// deadline; raise PendingReleaseTimeout alongside it when automatic pending-release recovery
-	// is enabled. A negative value disables the overall deadline and restores the Helm SDK zero
-	// timeout.
+	// is enabled. A negative value disables the overall deadline and restores Helm's legacy zero
+	// SDK timeout (WatchUntilReady waits indefinitely, while WaitForDelete expires immediately in
+	// Helm v3.19.4). For long-running hooks that rely on delete waits, pass a large positive
+	// ActionTimeout and raise PendingReleaseTimeout alongside it.
 	ActionTimeout time.Duration
 
 	// PendingReleaseTimeout is how long the latest revision of a release may stay
@@ -590,6 +592,8 @@ func runHelmActionWithClock(actionConfig *action.Configuration, cfg ApplyHelmCha
 		}
 		return ErrApplyHelmChart(err)
 	}
+	// Do not turn a nil return from act.Run into ErrHelmActionTimeout: Helm has already persisted
+	// StatusDeployed or StatusUninstalled, and returning an error would contradict release state.
 	return nil
 }
 

@@ -407,17 +407,20 @@ func ErrHelmReleaseState(releaseName, namespace, status string, revision int) er
 }
 
 // ErrHelmActionTimeout is returned when a Helm install, upgrade or uninstall exceeds its
-// configured ActionTimeout deadline across hook and resource waits.
+// configured ActionTimeout deadline across hook waits or resource operations.
 func ErrHelmActionTimeout(releaseName, namespace string, action HelmChartAction, timeout time.Duration, err error) error {
 	e := errors.NewV3(ErrHelmActionTimeoutCode, errors.Alert,
 		[]string{"Helm operation timed out"},
 		[]string{},
 		[]errors.Cause{
 			{ID: "hook-wait-exceeded-timeout", Description: "A Helm hook wait or the combined duration of sequential hook waits exceeded the configured ActionTimeout deadline.", Remediations: []errors.Remediation{
-				{ID: "raise-or-disable-action-timeout", Description: "If the chart has hooks that legitimately run longer, raise ApplyHelmChartConfig.ActionTimeout (and raise PendingReleaseTimeout alongside it when automatic pending-release recovery is enabled), or set ActionTimeout to a negative value to disable the deadline."},
+				{ID: "raise-or-disable-action-timeout", Description: "If the chart has hooks that legitimately run longer, raise ApplyHelmChartConfig.ActionTimeout (and raise PendingReleaseTimeout alongside it when automatic pending-release recovery is enabled). A negative ActionTimeout disables the deadline and restores Helm's zero timeout, where WatchUntilReady waits indefinitely but WaitForDelete expires immediately in Helm v3.19.4."},
 			}},
 			{ID: "hook-workload-stuck", Description: "A hook Job or Pod never reached completion, for example because of a failing image pull, crash loop or missing dependency.", Remediations: []errors.Remediation{
 				{ID: "inspect-hook-workloads", Description: "Inspect hook workloads with kubectl get jobs,pods -n <namespace> and kubectl describe or kubectl logs, and check helm history <release> -n <namespace> before retrying."},
+			}},
+			{ID: "resource-operation-exceeded-timeout", Description: "A slow or blocked resource API operation (Create, Update or Delete) exceeded the configured ActionTimeout deadline.", Remediations: []errors.Remediation{
+				{ID: "check-cluster-and-raise-action-timeout", Description: "Check Kubernetes API server latency, webhooks and finalizers affecting the release resources, and raise ApplyHelmChartConfig.ActionTimeout (and PendingReleaseTimeout alongside it when automatic recovery is enabled) if the operation legitimately needs more time."},
 			}},
 		})
 	e.LongDescription = append(e.LongDescription, fmt.Sprintf("Helm %s of release %q in namespace %q exceeded the %s action timeout.", helmActionName(action), releaseName, namespace, timeout))

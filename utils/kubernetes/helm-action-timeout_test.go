@@ -910,3 +910,108 @@ func TestHelmActionTimeoutThenPendingReleaseRecovery(t *testing.T) {
 		t.Fatalf("latest release = %+v (%v), want deployed", rel, err)
 	}
 }
+
+// zeroDeleteExpiryClient models Helm v3.19.4's WaitForDelete, which passes timeout directly to
+// context.WithTimeout and therefore expires immediately when timeout == 0.
+type zeroDeleteExpiryClient struct {
+	*hookWaitRecorder
+}
+
+func (z *zeroDeleteExpiryClient) WaitForDelete(resources kube.ResourceList, timeout time.Duration) error {
+	z.deleteWaits = append(z.deleteWaits, timeout)
+	if timeout == 0 {
+		return context.DeadlineExceeded
+	}
+	return z.hookWaitRecorder.WaitForDelete(resources, timeout)
+}
+
+func TestHelmActionNegativeTimeoutZeroWaitForDeleteExpiresImmediately(t *testing.T) {
+	ac, _ := memoryActionConfig()
+	client := &zeroDeleteExpiryClient{
+		hookWaitRecorder: &hookWaitRecorder{PrintingKubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}},
+	}
+	ac.KubeClient = client
+	cfg := ApplyHelmChartConfig{
+		Namespace:     "default",
+		ReleaseName:   "example",
+		ActionTimeout: -1,
+	}
+
+	err := runHelmAction(ac, cfg, helmReleasePlan{action: INSTALL}, chartWithTimeoutHooks())
+	if got := meshkiterrors.GetCode(err); got != ErrApplyHelmChartCode {
+		t.Fatalf("error code = %q (%v), want %q (legacy zero-timeout error, not ActionTimeout)", got, err, ErrApplyHelmChartCode)
+	}
+	if !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
+		t.Fatalf("error %q should carry context.DeadlineExceeded from zero-timeout WaitForDelete", err)
+	}
+	if len(client.deleteWaits) == 0 || client.deleteWaits[0] != 0 {
+		t.Fatalf("deleteWaits = %v, want initial 0 timeout passed to WaitForDelete", client.deleteWaits)
+	}
+}
+
+type partialKubeClient struct {
+	kube.Interface
+	ext kube.InterfaceExt
+	twm kube.InterfaceThreeWayMerge
+}
+
+func (p *partialKubeClient) WaitForDelete(resources kube.ResourceList, timeout time.Duration) error {
+	return p.ext.WaitForDelete(resources, timeout)
+}
+
+func (p *partialKubeClient) UpdateThreeWayMerge(orig, target kube.ResourceList, force bool) (*kube.Result, error) {
+	return p.twm.UpdateThreeWayMerge(orig, target, force)
+}
+
+func TestWrapKubeClientOptionalInterfacesAllOrNothing(t *testing.T) {
+	clock := &fakeClock{now: time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)}
+	budget := newDeadlineBudget(5*time.Minute, clock.Now)
+
+	// Full client preserves all five optional interfaces.
+	full := &fullFakeKubeClient{
+		hookWaitRecorder: &hookWaitRecorder{PrintingKubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}, clock: clock},
+	}
+	wrappedFull := wrapKubeClientWithDeadline(full, budget)
+	if _, ok := wrappedFull.(kube.InterfaceExt); !ok {
+		t.Fatal("full client wrapper lost InterfaceExt")
+	}
+	if _, ok := wrappedFull.(kube.InterfaceThreeWayMerge); !ok {
+		t.Fatal("full client wrapper lost InterfaceThreeWayMerge")
+	}
+	if _, ok := wrappedFull.(kube.InterfaceLogs); !ok {
+		t.Fatal("full client wrapper lost InterfaceLogs")
+	}
+	if _, ok := wrappedFull.(kube.InterfaceDeletionPropagation); !ok {
+		t.Fatal("full client wrapper lost InterfaceDeletionPropagation")
+	}
+	if _, ok := wrappedFull.(kube.InterfaceResources); !ok {
+		t.Fatal("full client wrapper lost InterfaceResources")
+	}
+
+	// Partial client omitting InterfaceLogs preserves InterfaceExt only (documented all-or-nothing behavior).
+	partial := &partialKubeClient{Interface: full, ext: full, twm: full}
+	wrappedPartial := wrapKubeClientWithDeadline(partial, budget)
+	if _, ok := wrappedPartial.(kube.InterfaceExt); !ok {
+		t.Fatal("partial client wrapper should preserve InterfaceExt")
+	}
+	if _, ok := wrappedPartial.(kube.InterfaceThreeWayMerge); ok {
+		t.Fatal("partial client wrapper unexpectedly advertised InterfaceThreeWayMerge without all optional interfaces")
+	}
+}
+
+func TestHelmActionTimeoutErrorCoversHookAndResourceCauses(t *testing.T) {
+	err := ErrHelmActionTimeout("example", "default", UNINSTALL, 5*time.Minute, context.DeadlineExceeded)
+	causes := meshkiterrors.GetCauses(err)
+	if verr := meshkiterrors.ValidateCauses(causes); verr != nil {
+		t.Fatalf("invalid causes: %v", verr)
+	}
+	var ids []string
+	for _, c := range causes {
+		ids = append(ids, c.ID)
+	}
+	for _, want := range []string{"hook-wait-exceeded-timeout", "hook-workload-stuck", "resource-operation-exceeded-timeout"} {
+		if !slices.Contains(ids, want) {
+			t.Fatalf("causes %v missing expected id %q", ids, want)
+		}
+	}
+}
