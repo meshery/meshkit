@@ -94,3 +94,36 @@ func TestRegisterStoresOneModelRowForModelAndComponents(t *testing.T) {
 	assert.Equal(t, v1beta3.ModelSchemaVersion, string(cd.Model.SchemaVersion))
 	assert.Equal(t, "github", cd.Model.Registrant.Kind)
 }
+
+// A component definition without a status is reported and skipped, and the
+// components after it are still registered.
+func TestRegisterSkipsComponentWithoutStatus(t *testing.T) {
+	db, err := database.New(database.Options{Engine: database.SQLITE, Filename: ":memory:"})
+	require.NoError(t, err)
+	rm, err := meshmodel.NewRegistryManager(&db)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		rm.Cleanup()
+		assert.NoError(t, db.DBClose())
+	})
+
+	pkg := identityTestPackage()
+	noStatus := pkg.Components[0]
+	noStatus.DisplayName = "NoStatus"
+	noStatus.Status = nil
+	pkg.Components = append([]component.ComponentDefinition{noStatus}, pkg.Components...)
+
+	errStore := &recordingErrStore{}
+	rh := NewRegistrationHelper(t.TempDir(), rm, errStore)
+	rh.register(pkg)
+
+	require.Len(t, errStore.errs, 1)
+	require.Len(t, rh.PkgUnits, 1)
+	require.Len(t, rh.PkgUnits[0].Components, 1)
+	assert.Equal(t, "Widget", rh.PkgUnits[0].Components[0].DisplayName)
+
+	var comps []component.ComponentDefinition
+	require.NoError(t, db.Find(&comps).Error)
+	require.Len(t, comps, 1)
+	assert.Equal(t, "Widget", comps[0].DisplayName)
+}
