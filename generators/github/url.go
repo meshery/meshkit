@@ -97,8 +97,9 @@ func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error
 }
 
 // convertArchive converts the files at the top level of an unpacked archive,
-// every Helm chart, once and as a directory, and the CRDs and OpenAPI documents
-// of the YAML and JSON files in folders.
+// every Helm chart, once and as a directory, and the YAML and JSON files in
+// folders. Of a file in a folder and of a chart in a folder below the top level,
+// only the CRDs and OpenAPI documents are kept.
 //
 // A file in a folder, a chart in a folder below the top level, or a folder that
 // cannot be read is reported and skipped. Its error is returned only when the
@@ -130,24 +131,28 @@ func convertArchive(w io.Writer, root string) error {
 			return nil
 		}
 
-		if nested && !isChart {
-			documents, err := readCRDsAndOpenAPI(path)
+		if nested {
+			var content []byte
+			if isChart {
+				var output bytes.Buffer
+				err = helm.ConvertToK8sManifest(path, "", &output)
+				content = output.Bytes()
+			} else if content, err = os.ReadFile(path); err != nil {
+				err = utils.ErrReadFile(err, path)
+			}
+			if err == nil {
+				content, err = readCRDsAndOpenAPI(content)
+				manifest.Write(content)
+			}
 			if err != nil {
 				skip(path, err)
 			}
-			manifest.Write(documents)
-			return nil
+			return next
 		}
 
 		start := manifest.Len()
 		if err := helm.ConvertToK8sManifest(path, "", &manifest); err != nil {
-			if !nested {
-				return err
-			}
-			// A chart can fail after it has written a part of its output.
-			manifest.Truncate(start)
-			skip(path, err)
-			return next
+			return err
 		}
 		// A file written to w after a chart, from this archive or later in a
 		// repository walk, must start a new document.
@@ -171,20 +176,16 @@ func convertArchive(w io.Writer, root string) error {
 	return nil
 }
 
-// readCRDsAndOpenAPI returns the CRDs and the OpenAPI documents of a file.
+// readCRDsAndOpenAPI returns the CRDs and the OpenAPI documents of a manifest.
 // GenerateComponents reads whatever is not a CRD as OpenAPI and fails the whole
 // package if it cannot, so any other document is left out.
 //
 // An error is about what could not be read. The documents returned with it are
 // still good.
-func readCRDsAndOpenAPI(path string) ([]byte, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, utils.ErrReadFile(err, path)
-	}
+func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
 	var documents bytes.Buffer
 	var unreadable error
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
 	for {
 		var value any
 		if err := decoder.Decode(&value); err == io.EOF {

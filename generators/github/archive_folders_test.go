@@ -19,7 +19,9 @@ const (
 	// Valid YAML that fails GenerateComponents when it is read as OpenAPI,
 	// where "components" is an object.
 	componentsList = "components:\n  - name: widgets\n"
-	namespace      = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: widgets\n"
+	// Only a comment makes these values look like a CRD to the chart reader.
+	commentedValues = "# kind: CustomResourceDefinition\n" + componentsList
+	namespace       = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: widgets\n"
 	// The OpenAPI loader rejects a list of webhooks.
 	webhookConfiguration = "apiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingWebhookConfiguration\nmetadata:\n  name: widgets\nwebhooks:\n  - name: widgets.example.com\n"
 	// The "openapi" of a kustomization is an object.
@@ -139,6 +141,8 @@ func TestProcessContentReadsTheFoldersOfAnArchive(t *testing.T) {
 		{name: "top-level CRD and a broken chart two folders deep", files: []tarFile{{"repo/broken/Chart.yaml", brokenChart}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}, skipped: "repo/broken"},
 		{name: "top-level CRD and a kustomization in a folder", files: []tarFile{{"config/crd/kustomization.yaml", kustomization}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}},
 		{name: "top-level CRD and an OpenAPI document with an external reference in a folder", files: []tarFile{{"api/openapi.yaml", externalRefOpenAPI}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}, skipped: "api/openapi.yaml"},
+		{name: "top-level CRD and a chart two folders deep without a CRD", files: []tarFile{{"gadget.yaml", gadgetCRD}, {"repo/widgets/Chart.yaml", widgetChart}, {"repo/widgets/values.yaml", commentedValues}}, want: []string{"Gadget"}},
+		{name: "top-level CRD and a chart two folders deep with a CRD", files: []tarFile{{"gadget.yaml", gadgetCRD}, {"repo/widgets/Chart.yaml", widgetChart}, {"repo/widgets/crds/widget.yaml", widgetCRD}, {"repo/widgets/values.yaml", commentedValues}}, want: []string{"Gadget", "Widget"}},
 		{name: "Namespace, then a CRD in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(namespace, widgetCRD)}}, want: []string{"Widget"}},
 		{name: "two CRDs in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, gadgetCRD)}}, want: []string{"Widget", "Gadget"}},
 		{name: "CRDs around other documents in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, webhookConfiguration, componentsList, "- a\n- b\n", gadgetCRD)}}, want: []string{"Widget", "Gadget"}},
