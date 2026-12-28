@@ -80,6 +80,14 @@ spec:
 		t.Fatal(err)
 	}
 	apply(manifest("        env: [{name: OWNED, value: present}]"), opts)
+	dep, err = cs.AppsV1().Deployments(ns).Get(ctx, "web", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := dep.Spec.Template.Spec.Containers[0].Env
+	if len(env) != 1 || env[0].Name != "OWNED" || env[0].Value != "present" {
+		t.Fatalf("SSA did not create OWNED=present: %+v", env)
+	}
 	apply(manifest(""), opts)
 	dep, err = cs.AppsV1().Deployments(ns).Get(ctx, "web", metav1.GetOptions{})
 	if err != nil {

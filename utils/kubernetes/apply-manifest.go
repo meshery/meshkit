@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -51,12 +52,7 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 }
 
 // ApplyManifestContext applies manifests with cancellation and optional server-side apply.
-func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte, recvOptions ApplyOptions) (result error) {
-	defer func() {
-		if ctx.Err() != nil {
-			result = ctx.Err()
-		}
-	}()
+func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte, recvOptions ApplyOptions) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -82,7 +78,7 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 		restConfig.Wrap(func(rt http.RoundTripper) http.RoundTripper { return &manifestContextTransport{ctx: ctx, next: rt} })
 		if kubeClient != nil {
 			var err error
-			kubeClient, err = kubernetes.NewForConfig(&restConfig)
+			kubeClient, err = manifestClientWithContext(ctx, client.KubeClient)
 			if err != nil {
 				return err
 			}
@@ -93,13 +89,15 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 	cache.ctx = ctx
 	ensuredNamespaces := make(map[string]struct{})
 
+	completedDocument := true
 	for _, manifest := range manifests {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		if isEmptyDocument(manifest) {
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		completedDocument = false
 		document++
 
 		// create a fresh options var at each run
@@ -170,7 +168,7 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 		}
 
 		if options.ServerSideApply {
-			_, err = applyObjectContext(ctx, helper, options.Namespace, object, options)
+			applied, err := applyObjectContext(ctx, helper, options.Namespace, object, options)
 			if err != nil {
 				if options.IgnoreErrors {
 					continue
@@ -178,8 +176,8 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 				name, _ := meta.NewAccessor().Name(object)
 				return fmt.Errorf("document %d: %s %s/%s: %w", document, object.GetObjectKind().GroupVersionKind().Kind, options.Namespace, name, err)
 			}
-			if !options.DryRun && object.GetObjectKind().GroupVersionKind().Kind == "CustomResourceDefinition" {
-				cache.recordAppliedCRD(object)
+			if !options.DryRun && object.GetObjectKind().GroupVersionKind().GroupKind() == (schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}) {
+				cache.recordAppliedCRD(applied)
 			}
 		} else if options.Delete {
 			_, err = deleteObject(helper, options.Namespace, object)
@@ -203,8 +201,14 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 				cache.recordAppliedCRD(object)
 			}
 		}
+		completedDocument = true
 	}
 
+	// An ignored error on the final document must not hide cancellation.
+	// A completed final operation retains its result if cancellation arrives later.
+	if !completedDocument {
+		return ctx.Err()
+	}
 	return nil
 }
 
@@ -339,12 +343,17 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 		if _, ok := c.pendingCRDs[gk]; ok {
 			// CRD writes return before establishment and discovery publication.
 			// Only retry kinds introduced by this manifest, and honor cancellation.
-			retryErr := wait.PollUntilContextTimeout(c.ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+			var lastRefreshErr error
+			retryErr := wait.PollUntilContextCancel(c.ctx, 100*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 				if err := ctx.Err(); err != nil {
 					return false, err
 				}
 				if refreshErr := c.refreshMapper(); refreshErr != nil {
-					return false, refreshErr
+					if kubeerror.IsUnauthorized(refreshErr) || kubeerror.IsForbidden(refreshErr) || kubeerror.IsBadRequest(refreshErr) {
+						return false, refreshErr
+					}
+					lastRefreshErr = refreshErr
+					return false, nil
 				}
 				mapping, err = c.restMapper.RESTMapping(gk, gvk.Version)
 				if meta.IsNoMatchError(err) {
@@ -353,7 +362,7 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 				return err == nil, err
 			})
 			if retryErr != nil {
-				return nil, fmt.Errorf("waiting for discovery of %s: %w", gvk, retryErr)
+				return nil, fmt.Errorf("waiting for discovery of %s: %w", gvk, errors.Join(retryErr, lastRefreshErr))
 			}
 			delete(c.pendingCRDs, gk)
 		}

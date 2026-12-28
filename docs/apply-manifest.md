@@ -3,7 +3,9 @@
 `ApplyManifest` retains its create, update and delete behavior by default. Call
 `ApplyManifestContext(ctx, contents, opts)` to cancel discovery, namespace setup
 and resource requests. Cancellation always stops subsequent documents, including
-when `IgnoreErrors` is enabled.
+when `IgnoreErrors` is enabled. A completed final write retains its success or
+specific API error if cancellation arrives after the response is read.
+`ApplyManifestContext` returns only an error, matching `ApplyManifest`.
 
 ## Server-Side Apply
 
@@ -22,11 +24,23 @@ Callers need Kubernetes permissions for patch and, when creating, create.
 Namespace creation is attempted when needed, with existing restricted namespace
 credentials allowed through to the resource operation.
 
+For namespaced resources, SSA chooses the namespace in this order. A nonempty
+`ApplyOptions.Namespace` overrides the manifest namespace. Otherwise, SSA uses
+the manifest namespace, then `default` if neither supplies one. The chosen
+namespace is used in both the request URL and the object. Cluster-scoped
+resources ignore the option and have any manifest namespace removed.
+
 `DryRun: true` sends `dryRun=All` on the resource and namespace writes. Nothing
 persists. A namespace preview does not create a usable namespace for subsequent
 requests, so the resource preview can fail if its namespace does not exist.
 Likewise previewing a CRD does not install it for later custom resources.
-Successful live CRD applies retain discovery refresh for following resources.
+Successful live CRD applies refresh discovery for following resources. Discovery
+retries transient refresh failures and missing mappings until the API is
+available or the caller cancels or reaches its deadline. Set a context deadline
+to bound this wait. The legacy wrapper uses a background context with no deadline.
+Permanent discovery authentication, authorization and bad-request errors return
+immediately. On cancellation or deadline expiry, the error also retains the last discovery
+refresh failure, if one occurred.
 
 Conflicts return the original Kubernetes HTTP 409 status, with document and
 resource identity. Use `apierrors.IsConflict(err)` or `errors.As` to inspect the

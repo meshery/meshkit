@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/cli-runtime/pkg/resource"
-	"net/http"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 // Bind helper and discovery requests to this call without modifying shared clients.
@@ -92,3 +96,43 @@ func validateApplyOptions(opts ApplyOptions) error {
 	}
 	return nil
 }
+
+// Namespace requests already accept ctx. Clone only discovery's HTTP client,
+// retaining the caller's credentials, transport policy and discovery settings.
+func manifestClientWithContext(ctx context.Context, client *kubernetes.Clientset) (kubernetes.Interface, error) {
+	original := client.Discovery()
+	originalREST, ok := original.RESTClient().(*rest.RESTClient)
+	if !ok || originalREST == nil {
+		return nil, fmt.Errorf("discovery REST client is not initialized")
+	}
+	httpClient := http.DefaultClient
+	if originalREST.Client != nil {
+		httpClient = originalREST.Client
+	}
+	clonedHTTP := *httpClient
+	transport := clonedHTTP.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	clonedHTTP.Transport = &manifestContextTransport{ctx: ctx, next: transport}
+	scoped, err := discovery.NewDiscoveryClientForConfigAndClient(&rest.Config{
+		Host:        originalREST.Get().URL().String(),
+		RateLimiter: originalREST.GetRateLimiter(),
+	}, &clonedHTTP)
+	if err != nil {
+		return nil, err
+	}
+	if settings, ok := original.(*discovery.DiscoveryClient); ok {
+		scoped.LegacyPrefix = settings.LegacyPrefix
+		scoped.UseLegacyDiscovery = settings.UseLegacyDiscovery
+		scoped.NoPeerDiscovery = settings.NoPeerDiscovery
+	}
+	return &manifestScopedClient{Interface: client, discovery: scoped}, nil
+}
+
+type manifestScopedClient struct {
+	kubernetes.Interface
+	discovery discovery.DiscoveryInterface
+}
+
+func (c *manifestScopedClient) Discovery() discovery.DiscoveryInterface { return c.discovery }

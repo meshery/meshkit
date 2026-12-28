@@ -4,22 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
+
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 func TestApplyManifestSSARefreshesDiscoveryAfterCRD(t *testing.T) {
-	t.Run("delayed discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, false) })
-	t.Run("canceled discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, true) })
+	t.Run("partial SSA uses returned CRD identity", func(t *testing.T) { testSSARefreshAfterCRD(t, false, true) })
+	t.Run("delayed discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, false, false) })
+	t.Run("canceled discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, true, false) })
 }
 
-func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool) {
+func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var (
@@ -95,7 +98,7 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool) {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"widgets.example.com"}}`))
+			_, _ = w.Write([]byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"widgets.example.com"},"spec":{"group":"example.com","names":{"kind":"Widget"}}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -128,6 +131,9 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool) {
 		"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: my-widget\n  namespace: demo\n",
 	}, "---\n")
 
+	if partial {
+		manifest = strings.Replace(manifest, "spec:\n  group: example.com\n  names:\n    kind: Widget\n", "", 1)
+	}
 	err = client.ApplyManifestContext(ctx, []byte(manifest), ApplyOptions{ServerSideApply: true})
 	if cancelDiscovery {
 		if !errors.Is(err, context.Canceled) {
