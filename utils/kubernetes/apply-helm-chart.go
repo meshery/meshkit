@@ -1,11 +1,14 @@
 package kubernetes
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 
 	"github.com/meshery/meshkit/utils"
 	"gopkg.in/yaml.v3"
@@ -13,8 +16,14 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/getter"
+	"helm.sh/helm/v3/pkg/kube"
+	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/repo"
+	"helm.sh/helm/v3/pkg/storage/driver"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
+	"k8s.io/cli-runtime/pkg/resource"
 )
 
 // HelmDriver is the type for helm drivers
@@ -52,6 +61,8 @@ const (
 
 	// Latest is the default version for helm charts
 	Latest = ">0.0.0-0"
+
+	helmDriverSQLConnectionStringEnv = "HELM_DRIVER_SQL_CONNECTION_STRING"
 )
 
 var (
@@ -59,6 +70,10 @@ var (
 	// will be stored. os.TempDir will ensure that the path is cross
 	// platform
 	downloadLocation = os.TempDir()
+	// Helm's SQL driver accepts its connection string only through the process
+	// environment. Serialize the set/init/restore sequence to prevent concurrent
+	// Helm initializations from reading one another's connection strings.
+	helmDriverEnvMu sync.Mutex
 )
 
 // HelmIndex holds the index.yaml data in the struct format
@@ -241,7 +256,7 @@ type ApplyHelmChartConfig struct {
 //		},
 //		OverrideValues: vals,
 //	})
-func (client *Client) ApplyHelmChart(cfg ApplyHelmChartConfig) error {
+func (c *Client) ApplyHelmChart(cfg ApplyHelmChartConfig) error {
 	setupDefaults(&cfg)
 
 	if err := setupChartVersion(&cfg); err != nil {
@@ -264,11 +279,10 @@ func (client *Client) ApplyHelmChart(cfg ApplyHelmChartConfig) error {
 		return ErrApplyHelmChart(err)
 	}
 
-	actionConfig, cleanup, err := createHelmActionConfig(client, cfg)
+	actionConfig, err := newHelmActionConfig(c, cfg, c.getRESTClientGetter())
 	if err != nil {
 		return ErrApplyHelmChart(err)
 	}
-	defer cleanup()
 
 	// Before installing a helm chart, check if it already exists in the cluster
 	// this is a workaround make the helm chart installation idempotent
@@ -278,8 +292,27 @@ func (client *Client) ApplyHelmChart(cfg ApplyHelmChartConfig) error {
 		}
 	}
 
-	if err := generateAction(actionConfig, cfg)(helmChart); err != nil {
+	var previousManifest string
+	if cfg.Action == UPGRADE && !cfg.DryRun {
+		previousRelease, err := getPreviousReleaseForUpgrade(actionConfig, cfg.ReleaseName)
+		if err != nil {
+			return ErrApplyHelmChart(err)
+		}
+		previousManifest = previousRelease.Manifest
+	}
+
+	upgradedRelease, err := generateAction(actionConfig, cfg)(helmChart)
+	if err != nil {
 		return ErrApplyHelmChart(err)
+	}
+
+	if cfg.Action == UPGRADE && !cfg.DryRun {
+		if upgradedRelease == nil {
+			return ErrApplyHelmChart(fmt.Errorf("Helm release upgrade completed, but did not return an upgraded release for deletion verification"))
+		}
+		if err := verifyHelmUpgradeDeletions(actionConfig.KubeClient, previousManifest, upgradedRelease.Manifest, cfg.Namespace); err != nil {
+			return ErrApplyHelmChart(err)
+		}
 	}
 
 	return nil
@@ -407,97 +440,70 @@ func checkIfInstallable(ch *chart.Chart) error {
 	return ErrApplyHelmChart(fmt.Errorf("%s charts are not installable", ch.Metadata.Type))
 }
 
-// createHelmActionConfig generates the actionConfig with the appropriate defaults
-func createHelmActionConfig(c *Client, cfg ApplyHelmChartConfig) (*action.Configuration, func(), error) {
-	// Set the environment variable needed by the Init methods
-	_ = os.Setenv("HELM_DRIVER_SQL_CONNECTION_STRING", cfg.SQLConnectionString)
+// createHelmActionConfig initializes and returns a Helm action.Configuration
+// using restClientGetter to resolve Kubernetes credentials - this is what
+// allows exec-based credential plugins (e.g. `aws eks get-token`) to keep
+// working with Helm, since restClientGetter is queried afresh rather than
+// baking a single, static rest.Config into the configuration. When
+// cfg.HelmDriver is SQL and a connection string is supplied, the connection
+// string is exposed via the process environment only for the duration of
+// initialization, through withHelmSQLConnectionString.
+var newHelmActionConfig = (*Client).createHelmActionConfig
 
-	var tempFiles []string
-	cleanup := func() {
-		for _, f := range tempFiles {
-			_ = os.Remove(f)
-		}
+func setKubeClientNamespace(actionConfig *action.Configuration, namespace string) {
+	if actionConfig == nil || namespace == "" {
+		return
 	}
-
-	// KubeConfig setup
-	kubeConfig := genericclioptions.NewConfigFlags(false)
-	// Set KubeConfig to DevNull to prevent read from local kubeconfig
-	// to prevent conflicts between "data" and "files" properties (CAFile, CAData and KeyFile, KeyData)
-	// ConfigFlags only allows setting CAFile, KeyFile but not CAData, KeyData.
-	// When the library reads the original kubeconfig containing cert data / key data AND we specify cert file / key file, these configurations conflict
-	devNull := os.DevNull
-	kubeConfig.KubeConfig = &devNull
-	kubeConfig.APIServer = &c.RestConfig.Host
-	kubeConfig.BearerToken = &c.RestConfig.BearerToken
-	kubeConfig.Insecure = &c.RestConfig.Insecure
-
-	// Set username and password for basic auth if available
-	if c.RestConfig.Username != "" {
-		kubeConfig.Username = &c.RestConfig.Username
+	if kc, ok := actionConfig.KubeClient.(*kube.Client); ok {
+		kc.Namespace = namespace
 	}
-	if c.RestConfig.Password != "" {
-		kubeConfig.Password = &c.RestConfig.Password
-	}
-
-	// Only set CA file if not running in insecure mode
-	if !c.RestConfig.Insecure {
-		if len(c.RestConfig.CAData) > 0 {
-			caFileName, err := setDataAndReturnFilename(c.RestConfig.CAData)
-			if err != nil {
-				cleanup() // Clean up any files created so far
-				return nil, nil, err
-			}
-			tempFiles = append(tempFiles, caFileName)
-			kubeConfig.CAFile = &caFileName
-		}
-	}
-
-	// Set client certificate data if available
-	if len(c.RestConfig.CertData) > 0 {
-		certFileName, err := setDataAndReturnFilename(c.RestConfig.CertData)
-		if err != nil {
-			cleanup()
-			return nil, nil, err
-		}
-		tempFiles = append(tempFiles, certFileName)
-		kubeConfig.CertFile = &certFileName
-	}
-
-	// Set client key data if available
-	if len(c.RestConfig.KeyData) > 0 {
-		keyFileName, err := setDataAndReturnFilename(c.RestConfig.KeyData)
-		if err != nil {
-			cleanup() // Clean up any files created so far
-			return nil, nil, err
-		}
-		tempFiles = append(tempFiles, keyFileName)
-		kubeConfig.KeyFile = &keyFileName
-	}
-
-	actionConfig := new(action.Configuration)
-	if err := actionConfig.Init(kubeConfig, cfg.Namespace, string(cfg.HelmDriver), cfg.Logger); err != nil {
-		cleanup() // Clean up any files created so far
-		return nil, nil, ErrApplyHelmChart(err)
-	}
-
-	return actionConfig, cleanup, nil
 }
 
-// Populates a file in temp directory with the passed data and returns the filename
-func setDataAndReturnFilename(data []byte) (string, error) {
-	f, err := os.CreateTemp("", "")
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }() // Close file immediately after writing
-
-	_, err = f.Write(data)
-	if err != nil {
-		_ = os.Remove(f.Name()) // Clean up on write error
-		return "", err
+func (c *Client) createHelmActionConfig(cfg ApplyHelmChartConfig, restClientGetter genericclioptions.RESTClientGetter) (*action.Configuration, error) {
+	actionConfig := new(action.Configuration)
+	initialize := func() error {
+		return actionConfig.Init(restClientGetter, cfg.Namespace, string(cfg.HelmDriver), cfg.Logger)
 	}
 
-	return f.Name(), nil
+	var err error
+	if cfg.HelmDriver == SQL && cfg.SQLConnectionString != "" {
+		err = withHelmSQLConnectionString(cfg.SQLConnectionString, initialize)
+	} else {
+		err = initialize()
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	setKubeClientNamespace(actionConfig, cfg.Namespace)
+
+	return actionConfig, nil
+}
+
+// withHelmSQLConnectionString exposes the SQL connection string only while
+// Helm initializes its SQL storage driver, then restores the previous process
+// environment. Helm does not provide a direct configuration parameter for it.
+func withHelmSQLConnectionString(connectionString string, initialize func() error) (err error) {
+	helmDriverEnvMu.Lock()
+	defer helmDriverEnvMu.Unlock()
+
+	previousValue, wasSet := os.LookupEnv(helmDriverSQLConnectionStringEnv)
+	if err = os.Setenv(helmDriverSQLConnectionStringEnv, connectionString); err != nil {
+		return err
+	}
+	defer func() {
+		var restoreErr error
+		if wasSet {
+			restoreErr = os.Setenv(helmDriverSQLConnectionStringEnv, previousValue)
+		} else {
+			restoreErr = os.Unsetenv(helmDriverSQLConnectionStringEnv)
+		}
+		if err == nil {
+			err = restoreErr
+		}
+	}()
+
+	return initialize()
 }
 
 // generateAction generates an action function using action.Configuration
@@ -506,41 +512,186 @@ func setDataAndReturnFilename(data []byte) (string, error) {
 // The intention is to create a factory function which creates a layer of abstraction
 // on top of helm actions making them follow the same interface, hence easing extending
 // the number of supported helm actions
-func generateAction(actionConfig *action.Configuration, cfg ApplyHelmChartConfig) func(*chart.Chart) error {
+func generateAction(actionConfig *action.Configuration, cfg ApplyHelmChartConfig) func(*chart.Chart) (*release.Release, error) {
 	switch cfg.Action {
 	case UNINSTALL:
-		return func(c *chart.Chart) error {
+		return func(c *chart.Chart) (*release.Release, error) {
 			act := action.NewUninstall(actionConfig)
 
 			act.DryRun = cfg.DryRun
-			if _, err := act.Run(cfg.ReleaseName); err != nil {
-				return ErrApplyHelmChart(err)
-			}
-			return nil
+			_, err := act.Run(cfg.ReleaseName)
+			return nil, err
 		}
 	case UPGRADE:
-		return func(c *chart.Chart) error {
+		return func(c *chart.Chart) (*release.Release, error) {
 			act := action.NewUpgrade(actionConfig)
 			act.Namespace = cfg.Namespace
 			act.DryRun = cfg.DryRun
-			if _, err := act.Run(c.Name(), c, cfg.OverrideValues); err != nil {
-				return ErrApplyHelmChart(err)
+			releaseName := cfg.ReleaseName
+			if releaseName == "" {
+				releaseName = c.Name()
 			}
-			return nil
+			return act.Run(releaseName, c, cfg.OverrideValues)
 		}
 	default:
-		return func(c *chart.Chart) error {
+		return func(c *chart.Chart) (*release.Release, error) {
 			act := action.NewInstall(actionConfig)
 			act.ReleaseName = cfg.ReleaseName
 			act.CreateNamespace = cfg.CreateNamespace
 			act.Namespace = cfg.Namespace
 			act.DryRun = cfg.DryRun
-			if _, err := act.Run(c, cfg.OverrideValues); err != nil {
-				return ErrApplyHelmChart(err)
-			}
-			return nil
+			return act.Run(c, cfg.OverrideValues)
 		}
 	}
+}
+
+func getPreviousReleaseForUpgrade(actionConfig *action.Configuration, releaseName string) (*release.Release, error) {
+	latest, err := action.NewGet(actionConfig).Run(releaseName)
+	if err != nil {
+		return nil, err
+	}
+	if latest == nil {
+		return nil, fmt.Errorf("previous release %q not found", releaseName)
+	}
+	if latest.Info != nil && (latest.Info.Status == release.StatusFailed || latest.Info.Status == release.StatusSuperseded) && actionConfig.Releases != nil {
+		deployed, err := actionConfig.Releases.Deployed(releaseName)
+		if err == nil {
+			if deployed != nil {
+				return deployed, nil
+			}
+		} else if !errors.Is(err, driver.ErrNoDeployedReleases) {
+			return nil, err
+		}
+	}
+	return latest, nil
+}
+
+type helmResourceIdentity struct {
+	group     string
+	kind      string
+	namespace string
+	name      string
+}
+
+func verifyHelmUpgradeDeletions(kubeClient kube.Interface, previousManifest, upgradedManifest, namespace string) error {
+	previousResources, err := kubeClient.Build(strings.NewReader(previousManifest), false)
+	if err != nil {
+		return fmt.Errorf("Helm release upgrade completed, but unable to inspect the previous release manifest: %w", err)
+	}
+	upgradedResources, err := kubeClient.Build(strings.NewReader(upgradedManifest), false)
+	if err != nil {
+		return fmt.Errorf("Helm release upgrade completed, but unable to inspect the upgraded release manifest: %w", err)
+	}
+
+	upgradedIdentities := make(map[helmResourceIdentity]struct{}, len(upgradedResources))
+	for _, info := range upgradedResources {
+		identity, err := getHelmResourceIdentity(info, namespace)
+		if err != nil {
+			return fmt.Errorf("Helm release upgrade completed, but unable to identify an upgraded resource: %w", err)
+		}
+		upgradedIdentities[identity] = struct{}{}
+	}
+
+	var survivors []string
+	var lookupErrors []string
+	for _, info := range previousResources {
+		isHook, err := isHelmHook(info)
+		if err != nil {
+			return fmt.Errorf("Helm release upgrade completed, but unable to inspect a previous resource: %w", err)
+		}
+		if isHook {
+			continue
+		}
+
+		identity, err := getHelmResourceIdentity(info, namespace)
+		if err != nil {
+			return fmt.Errorf("Helm release upgrade completed, but unable to identify a previous resource: %w", err)
+		}
+		if _, stillInRelease := upgradedIdentities[identity]; stillInRelease {
+			continue
+		}
+
+		identifier := formatHelmResourceIdentity(identity, info)
+		if err := info.Get(); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			lookupErrors = append(lookupErrors, fmt.Sprintf("%s: %v", identifier, err))
+			continue
+		}
+
+		objectMeta, err := meta.Accessor(info.Object)
+		if err != nil {
+			lookupErrors = append(lookupErrors, fmt.Sprintf("%s: unable to inspect resource metadata: %v", identifier, err))
+			continue
+		}
+		if objectMeta.GetAnnotations()[kube.ResourcePolicyAnno] == kube.KeepPolicy {
+			continue
+		}
+		if objectMeta.GetAnnotations()[release.HookAnnotation] != "" {
+			continue
+		}
+		if objectMeta.GetDeletionTimestamp() != nil {
+			continue
+		}
+		survivors = append(survivors, identifier)
+	}
+
+	var problems []string
+	if len(lookupErrors) > 0 {
+		sort.Strings(lookupErrors)
+		problems = append(problems, "unable to verify deletion of previous resources: "+strings.Join(lookupErrors, "; "))
+	}
+	if len(survivors) > 0 {
+		sort.Strings(survivors)
+		problems = append(problems, "these removed resources remain and may not have been deleted: "+strings.Join(survivors, ", "))
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("Helm release upgrade completed, but %s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func isHelmHook(info *resource.Info) (bool, error) {
+	objectMeta, err := meta.Accessor(info.Object)
+	if err != nil {
+		return false, err
+	}
+	return objectMeta.GetAnnotations()[release.HookAnnotation] != "", nil
+}
+
+func getHelmResourceIdentity(info *resource.Info, defaultNamespace string) (helmResourceIdentity, error) {
+	if info == nil || info.Mapping == nil {
+		return helmResourceIdentity{}, fmt.Errorf("resource has no REST mapping")
+	}
+	gvk := info.Mapping.GroupVersionKind
+	resourceNamespace := info.Namespace
+	if !info.Namespaced() {
+		resourceNamespace = ""
+	} else if resourceNamespace == "" {
+		resourceNamespace = defaultNamespace
+	}
+	return helmResourceIdentity{
+		group:     gvk.Group,
+		kind:      gvk.Kind,
+		namespace: resourceNamespace,
+		name:      info.Name,
+	}, nil
+}
+
+func formatHelmResourceIdentity(identity helmResourceIdentity, info *resource.Info) string {
+	namespace := identity.namespace
+	if namespace == "" {
+		namespace = "<cluster>"
+	}
+	groupVersion := identity.group
+	if info != nil && info.Mapping != nil {
+		groupVersion = info.Mapping.GroupVersionKind.GroupVersion().String()
+	}
+	if groupVersion == "" {
+		return fmt.Sprintf("%s %s/%s", identity.kind, namespace, identity.name)
+	}
+	return fmt.Sprintf("%s/%s %s/%s", groupVersion, identity.kind, namespace, identity.name)
 }
 
 // createHelmPathFromHelmChartLocation takes in the HelmChartLocation and returns the
@@ -554,7 +705,8 @@ func createHelmPathFromHelmChartLocation(loc HelmChartLocation) (string, error) 
 		getter.Provider{
 			Schemes: []string{"http", "https"},
 			New:     getter.NewHTTPGetter,
-		}},
+		},
+	},
 	)
 	if err != nil {
 		return "", ErrApplyHelmChart(err)
@@ -610,12 +762,15 @@ func createHelmIndex(repo string) (*HelmIndex, error) {
 	// helm repository path will alaways be variable hence,
 	// #nosec
 	resp, err := http.Get(url)
-	if err != nil || resp.StatusCode != http.StatusOK {
+	if err != nil {
 		return nil, ErrHelmRepositoryNotFound(repo, err)
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
+	if resp.StatusCode != http.StatusOK {
+		return nil, ErrHelmRepositoryNotFound(repo, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, url))
+	}
 
 	var hi HelmIndex
 	dec := yaml.NewDecoder(resp.Body)
@@ -643,7 +798,7 @@ func (helmEntries HelmEntries) GetEntryWithAppVersion(entry, appVersion string) 
 	return HelmEntryMetadata{}, false
 }
 
-// GetEntryWithAppVersion takes in the entry name and the appversion and returns the corresponding
+// GetEntryWithChartVersion takes in the entry name and the chart version and returns the corresponding
 // metadata for the parameters if it exists
 func (helmEntries HelmEntries) GetEntryWithChartVersion(entry, chartVersion string) (HelmEntryMetadata, bool) {
 	hem, ok := helmEntries[entry]

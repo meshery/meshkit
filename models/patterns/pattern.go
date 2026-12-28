@@ -9,6 +9,7 @@ import (
 	"github.com/meshery/meshkit/models/meshmodel/registry"
 	regv1beta1 "github.com/meshery/meshkit/models/meshmodel/registry/v1beta1"
 	"github.com/meshery/meshkit/utils"
+	modelv1beta1 "github.com/meshery/schemas/models/v1beta1/model"
 	component "github.com/meshery/schemas/models/v1beta2/component"
 	registrycomponent "github.com/meshery/schemas/models/v1beta3/component"
 	pattern "github.com/meshery/schemas/models/v1beta3/design"
@@ -76,13 +77,26 @@ func DehydratePattern(pattern *pattern.PatternFile) {
 		comp.Component.Schema = ""
 		comp.Capabilities = nil
 		if comp.Model != nil {
-			comp.ModelReference = comp.Model.ToReference()
+			// Design components embed a v1beta2 model but still carry a
+			// v1beta1 ModelReference; the two are field-for-field identical.
+			ref := comp.Model.ToReference()
+			comp.ModelReference = modelv1beta1.ModelReference{
+				ID:          ref.ID,
+				Name:        ref.Name,
+				DisplayName: ref.DisplayName,
+				Version:     ref.Version,
+				Model:       modelv1beta1.Model(ref.Model),
+				Registrant:  modelv1beta1.RegistrantReference(ref.Registrant),
+			}
 		}
 		comp.Model = nil
 	}
 }
 
 // HydratePattern adds model and component (schema and capabilities) definitions to the pattern file
+// from the model version each component references. If that version is not registered, or the
+// component references none, any registered version of the model is used. A failed lookup is
+// returned as an error and never falls back to another version.
 func HydratePattern(pattern *pattern.PatternFile, registryManager *registry.RegistryManager) []error {
 	entityCache := registry.RegistryEntityCache{}
 
@@ -94,9 +108,19 @@ func HydratePattern(pattern *pattern.PatternFile, registryManager *registry.Regi
 			Name:       comp.Component.Kind,
 			APIVersion: comp.Component.Version,
 			ModelName:  comp.ModelReference.Name,
+			Version:    comp.ModelReference.Model.Version,
 		}
 
-		componentList, _, _, _ := registryManager.GetEntitiesMemoized(&componentFilter, &entityCache)
+		componentList, _, _, err := registryManager.GetEntitiesMemoized(&componentFilter, &entityCache)
+		if err == nil && len(componentList) == 0 && componentFilter.Version != "" {
+			// The design's model version is not registered; use any registered version.
+			componentFilter.Version = ""
+			componentList, _, _, err = registryManager.GetEntitiesMemoized(&componentFilter, &entityCache)
+		}
+		if err != nil {
+			errors = append(errors, fmt.Errorf("failed to look up component %s:%s in registry: %w", comp.Component.Kind, comp.Component.Version, err))
+			continue
+		}
 		if len(componentList) == 0 {
 			errors = append(errors, fmt.Errorf("component %s:%s not found in registry", comp.Component.Kind, comp.Component.Version))
 			continue // component not found in registry
@@ -105,7 +129,7 @@ func HydratePattern(pattern *pattern.PatternFile, registryManager *registry.Regi
 		// casing, implements entity.Entity). design.PatternFile.Components is
 		// typed v1beta2/component.ComponentDefinition per the schemas type
 		// graph (see v1beta3/const.go). The inner Model pointer type
-		// (*modelv1beta1.ModelDefinition), Component struct, and Capabilities
+		// (*modelv1beta2.ModelDefinition), Component struct, and Capabilities
 		// slice are the same underlying types across both component versions,
 		// so these field assignments are safe.
 		componentDef := componentList[0].(*registrycomponent.ComponentDefinition)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
 	"gopkg.in/yaml.v3"
 )
@@ -11,10 +12,9 @@ import (
 // Unmarshal parses the JSON/YAML data and stores the result in the value pointed to by out
 func Unmarshal(data []byte, out interface{}) error {
 	if node, ok := out.(*yaml.Node); ok {
-		err := unmarshalYAML(data, node)
-		if err != nil {
-			return err
-		}
+		// A yaml.Node holds the parsed document tree; decoding the same bytes
+		// into it again as JSON would overwrite that tree.
+		return unmarshalYAML(data, node)
 	}
 
 	err := unmarshalJSON(data, out)
@@ -63,10 +63,7 @@ func Marshal(in interface{}) ([]byte, error) {
 	result, err := json.MarshalIndent(in, "", "  ")
 	if err != nil {
 		var buf bytes.Buffer
-		enc := yaml.NewEncoder(&buf)
-		enc.SetIndent(2)
-		err = enc.Encode(in)
-		if err != nil {
+		if err := yamlwrite.Encode(&buf, in, 2); err != nil {
 			return nil, utils.ErrMarshal(err)
 		}
 		result = buf.Bytes()

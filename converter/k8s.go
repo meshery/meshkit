@@ -3,11 +3,11 @@ package converter
 import (
 	"bytes"
 
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/models/patterns"
 	"github.com/meshery/meshkit/utils"
 	component "github.com/meshery/schemas/models/v1beta2/component"
 	pattern "github.com/meshery/schemas/models/v1beta3/design"
-	"gopkg.in/yaml.v3"
 )
 
 type K8sConverter struct{}
@@ -27,8 +27,7 @@ func NewK8sManifestsFromPatternfile(patternFile *pattern.PatternFile) (string, e
 
 	buf := bytes.NewBufferString("")
 
-	enc := yaml.NewEncoder(buf)
-	enc.SetIndent(2)
+	enc := yamlwrite.NewEncoder(buf, 2)
 	for _, comp := range patternFile.Components {
 		err := enc.Encode(CreateK8sResourceStructure(comp))
 		if err != nil {
@@ -38,10 +37,16 @@ func NewK8sManifestsFromPatternfile(patternFile *pattern.PatternFile) (string, e
 	return buf.String(), nil
 }
 
+// CreateK8sResourceStructure builds the Kubernetes resource for a component. Its
+// name is the component's display name, and is left out only when that is empty
+// and a generateName is configured. From the configured metadata it keeps the
+// labels, annotations, namespace, generateName and finalizers.
 func CreateK8sResourceStructure(comp *component.ComponentDefinition) map[string]interface{} {
 	annotations := map[string]interface{}{}
 	labels := map[string]interface{}{}
 	namespace := "default"
+	generateName := ""
+	var finalizers interface{}
 
 	_confMetadata, ok := comp.Configuration["metadata"]
 	if ok {
@@ -62,18 +67,33 @@ func CreateK8sResourceStructure(comp *component.ComponentDefinition) map[string]
 			if ok {
 				namespace, _ = utils.Cast[string](_ns)
 			}
+
+			generateName, _ = utils.Cast[string](confMetadata["generateName"])
+			finalizers = confMetadata["finalizers"]
 		}
+	}
+
+	// Fields that the cluster sets itself, like uid, are left out on purpose.
+	metadata := map[string]interface{}{
+		"name":        comp.DisplayName,
+		"annotations": annotations,
+		"labels":      labels,
+		"namespace":   namespace,
+	}
+	if generateName != "" {
+		metadata["generateName"] = generateName
+		if comp.DisplayName == "" {
+			delete(metadata, "name")
+		}
+	}
+	if finalizers != nil {
+		metadata["finalizers"] = finalizers
 	}
 
 	component := map[string]interface{}{
 		"apiVersion": comp.Component.Version,
 		"kind":       comp.Component.Kind,
-		"metadata": map[string]interface{}{
-			"name":        comp.DisplayName,
-			"annotations": annotations,
-			"labels":      labels,
-			"namespace":   namespace,
-		},
+		"metadata":   metadata,
 	}
 
 	for k, v := range comp.Configuration {

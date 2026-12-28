@@ -1,19 +1,18 @@
 package schema
 
 import (
-	stderrors "errors"
 	"fmt"
 
 	meshkiterrors "github.com/meshery/meshkit/errors"
 )
 
 var (
-	ErrInvalidRegistrationCode = "meshkit-11320"
-	ErrDetectSchemaVersionCode = "meshkit-11321"
-	ErrResolveSchemaCode       = "meshkit-11322"
-	ErrDecodeDocumentCode      = "meshkit-11323"
-	ErrCompileSchemaCode       = "meshkit-11324"
-	ErrValidateDocumentCode    = "meshkit-11325"
+	ErrInvalidRegistrationCode  = "meshkit-11320"
+	ErrDetectSchemaVersionCode  = "meshkit-11321"
+	ErrResolveSchemaCode        = "meshkit-11322"
+	ErrDecodeDocumentCode       = "meshkit-11323"
+	ErrCompileSchemaCode        = "meshkit-11324"
+	ErrValidateDocumentCode     = "meshkit-11325"
 	ErrDecodeTypedDocumentCode  = "meshkit-11326"
 	ErrUnmarshalSchemaAssetCode = "meshkit-11327"
 
@@ -34,19 +33,52 @@ type ValidationDetails struct {
 	Violations     []Violation `json:"violations,omitempty"`
 }
 
-// ValidationDetailsFromError extracts structured validation details from a MeshKit validation error.
+// ValidationDetailsFromError extracts structured validation details from a MeshKit validation error,
+// walking wrapped and joined error trees while skipping typed-nil *errors.ErrorV2 entries.
 func ValidationDetailsFromError(err error) (ValidationDetails, bool) {
-	var meshkitError *meshkiterrors.ErrorV2
-	if !stderrors.As(err, &meshkitError) {
+	if err == nil {
 		return ValidationDetails{}, false
 	}
 
-	details, ok := meshkitError.AdditionalInfo.(ValidationDetails)
-	if !ok {
-		return ValidationDetails{}, false
+	if meshkitError, ok := err.(*meshkiterrors.ErrorV2); ok {
+		if meshkitError != nil {
+			if details, ok := extractValidationDetails(meshkitError.AdditionalInfo); ok {
+				return details, true
+			}
+		}
+	} else if asErr, ok := err.(interface{ As(any) bool }); ok {
+		var meshkitError *meshkiterrors.ErrorV2
+		if asErr.As(&meshkitError) && meshkitError != nil {
+			if details, ok := extractValidationDetails(meshkitError.AdditionalInfo); ok {
+				return details, true
+			}
+		}
 	}
 
-	return details, true
+	switch x := err.(type) {
+	case interface{ Unwrap() error }:
+		return ValidationDetailsFromError(x.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, inner := range x.Unwrap() {
+			if details, ok := ValidationDetailsFromError(inner); ok {
+				return details, true
+			}
+		}
+	}
+
+	return ValidationDetails{}, false
+}
+
+func extractValidationDetails(info any) (ValidationDetails, bool) {
+	switch v := info.(type) {
+	case ValidationDetails:
+		return v, true
+	case *ValidationDetails:
+		if v != nil {
+			return *v, true
+		}
+	}
+	return ValidationDetails{}, false
 }
 
 func ErrInvalidRegistration(err error) error {

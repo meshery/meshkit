@@ -1,5 +1,10 @@
 package broker
 
+import (
+	"context"
+	"time"
+)
+
 var (
 	NotConnected = "not-connected"
 )
@@ -31,7 +36,42 @@ type Handler interface {
 	DeepCopyObject() Handler
 	DeepCopyInto(Handler)
 	IsEmpty() bool
+	// CloseConnection stops active subscriptions and waits for in-flight
+	// durable handlers to finish before closing the connection. Do not call it
+	// from inside a durable handler callback (it will deadlock).
 	CloseConnection()
 	ConnectedEndpoints() []string //To get the IP addresses of connected endpoints
 	IsConnected() bool            //Whether the underlying connection is currently live
+}
+
+// DurablePublisher is an optional Handler capability, found by type assertion.
+// PublishDurable returns once the broker has stored the message.
+// idempotencyKey drops repeated publishes, not redeliveries.
+type DurablePublisher interface {
+	PublishDurable(ctx context.Context, subject string, message *Message, idempotencyKey string) error
+}
+
+// DurableSubscriber is an optional Handler capability, found by type assertion.
+// Reusing durableName resumes after the last acked message. ctx covers setup
+// only. Stop the subscription through the returned Subscription.
+type DurableSubscriber interface {
+	SubscribeDurable(ctx context.Context, subject, durableName string, handler func(*DurableMessage)) (Subscription, error)
+}
+
+// DurableMessage is a Message plus its outcome calls. A DurableSubscriber
+// implementation MUST set Ack, Nak and Term on every message it delivers, so
+// a handler can call them without a nil check. The handler calls exactly one.
+type DurableMessage struct {
+	*Message
+	Ack  func() error                    // processed successfully, do not redeliver; a returned error means the outcome was not applied and the message remains unacked
+	Nak  func(delay time.Duration) error // transient failure, redeliver after delay; a returned error means the outcome was not applied and the message remains unacked (redelivered only while below MaxDeliver)
+	Term func(reason string) error       // permanent failure, do not redeliver; a returned error means the outcome was not applied and the message remains unacked (redelivered only while below MaxDeliver)
+}
+
+// Subscription stops a durable subscription. The consumer itself is kept.
+// Both calls (and Handler.CloseConnection) wait for the handler call in
+// progress to finish, so calling them from inside the handler deadlocks.
+type Subscription interface {
+	Unsubscribe() error // stop now, fetched but undelivered messages are redelivered later
+	Drain() error       // stop after the messages already fetched are handled
 }

@@ -22,7 +22,7 @@ func (tw *TarWriter) Compress(name string, data []byte) error {
 	header := tar.Header{
 		Name: name,
 		Size: int64(len(data)),
-		Mode: 777,
+		Mode: 0o777,
 	}
 	err := tw.Writer.WriteHeader(&header)
 	if err != nil {

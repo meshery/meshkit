@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	ErrUnknownFormatCode = "meshkit-11245"
+	ErrUnknownFormatCode = "meshkit-11366"
 )
 
 func ErrUnknownFormat(format DesignFormat) error {

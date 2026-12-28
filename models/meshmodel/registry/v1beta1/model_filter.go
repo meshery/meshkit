@@ -4,6 +4,7 @@ import (
 	"github.com/meshery/meshkit/database"
 	"github.com/meshery/meshkit/models/meshmodel/entity"
 	"github.com/meshery/meshkit/models/meshmodel/registry"
+	"github.com/meshery/schemas/models/core"
 	"github.com/meshery/schemas/models/v1alpha3/relationship"
 	"github.com/meshery/schemas/models/v1beta1/model"
 	"github.com/meshery/schemas/models/v1beta3/component"
@@ -92,10 +93,13 @@ func (mf *ModelFilter) Get(db *database.Handler) ([]entity.Entity, int64, int, e
 
 	var modelWithCategories []model.ModelDefinition
 
-	finder := db.Model(&model.ModelDefinition{}).Preload("Category").Preload("Registrant").
+	finder := db.Model(&model.ModelDefinition{}).
 		Joins("JOIN category_dbs ON model_dbs.category_id = category_dbs.id").
 		Joins("JOIN registries ON registries.entity = model_dbs.id").
 		Joins("JOIN connections ON connections.id = registries.registrant_id")
+	if !mf.Trim {
+		finder = finder.Preload("Category").Preload("Registrant")
+	}
 
 	// total count before pagination
 	var count int64
@@ -154,7 +158,9 @@ func (mf *ModelFilter) Get(db *database.Handler) ([]entity.Entity, int64, int, e
 		finder = finder.Where("model_dbs.status = ?", mf.Status)
 	}
 
-	finder.Count(&count)
+	if err := finder.Count(&count).Error; err != nil {
+		return nil, 0, 0, err
+	}
 
 	if mf.Limit != 0 {
 		finder = finder.Limit(mf.Limit)
@@ -172,17 +178,46 @@ func (mf *ModelFilter) Get(db *database.Handler) ([]entity.Entity, int64, int, e
 		return nil, 0, 0, err
 	}
 
-	defs := []entity.Entity{}
+	if len(modelWithCategories) == 0 {
+		return []entity.Entity{}, count, 0, nil
+	}
+
+	modelIDs := uniqueModelIDs(modelWithCategories)
+
+	compCounts, err := countByModelID(db, &component.ComponentDefinition{}, modelIDs)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	relCounts, err := countByModelID(db, &relationship.RelationshipDefinition{}, modelIDs)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+
+	var componentsByModel map[core.Uuid][]component.ComponentDefinition
+	if !mf.Trim && includeComponents {
+		componentsByModel, err = fetchComponentsByModelID(db, modelIDs)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+	}
+
+	var relationshipsByModel map[core.Uuid][]relationship.RelationshipDefinition
+	if !mf.Trim && includeRelationships {
+		relationshipsByModel, err = fetchRelationshipsByModelID(db, modelIDs)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+	}
+
+	defs := make([]entity.Entity, 0, len(modelWithCategories))
 
 	for _, modelDB := range modelWithCategories {
 		// resolve for loop scope
 		_modelDB := modelDB
-		var componentCount int64
-		db.Model(&component.ComponentDefinition{}).Where("component_definition_dbs.model_id = ?", _modelDB.ID).Count(&componentCount)
-		var relationshipCount int64
-		db.Model(&relationship.RelationshipDefinition{}).Where("relationship_definition_dbs.model_id = ?", _modelDB.ID).Count(&relationshipCount)
-		_modelDB.ComponentsCount = int(componentCount)
-		_modelDB.RelationshipsCount = int(relationshipCount)
+		componentCount := compCounts[_modelDB.ID]
+		relationshipCount := relCounts[_modelDB.ID]
+		_modelDB.ComponentsCount = componentCount
+		_modelDB.RelationshipsCount = relationshipCount
 
 		// If Trim is true, only include the id, name, counts and metadata
 		if mf.Trim {
@@ -191,34 +226,108 @@ func (mf *ModelFilter) Get(db *database.Handler) ([]entity.Entity, int64, int, e
 				Name:               _modelDB.Name,
 				DisplayName:        _modelDB.DisplayName,
 				Metadata:           _modelDB.Metadata,
-				ComponentsCount:    int(componentCount),
-				RelationshipsCount: int(relationshipCount),
+				ComponentsCount:    componentCount,
+				RelationshipsCount: relationshipCount,
 			}
 			defs = append(defs, trimmedModel)
-
 		} else {
 			if includeComponents {
-				var components []component.ComponentDefinition
-				finder := db.Model(&component.ComponentDefinition{}).
-					Select("component_definition_dbs.*").
-					Where("component_definition_dbs.model_id = ?", _modelDB.ID)
-				if err := finder.Scan(&components).Error; err != nil {
-					return nil, 0, 0, err
-				}
-				_modelDB.Components = components
+				_modelDB.Components = componentsByModel[_modelDB.ID]
 			}
 			if includeRelationships {
-				var relationships []relationship.RelationshipDefinition
-				finder := db.Model(&relationship.RelationshipDefinition{}).
-					Select("relationship_definition_dbs.*").
-					Where("relationship_definition_dbs.model_id = ?", _modelDB.ID)
-				if err := finder.Scan(&relationships).Error; err != nil {
-					return nil, 0, 0, err
-				}
-				_modelDB.Relationships = relationships
+				_modelDB.Relationships = relationshipsByModel[_modelDB.ID]
 			}
 			defs = append(defs, &_modelDB)
 		}
 	}
 	return defs, count, countUniqueModels(modelWithCategories), nil
+}
+
+// modelIDBatchSize caps IN-clause parameters below SQLite's default 999 limit.
+const modelIDBatchSize = 500
+
+type modelCountRow struct {
+	ModelID core.Uuid `gorm:"column:model_id"`
+	Total   int64     `gorm:"column:total"`
+}
+
+func uniqueModelIDs(models []model.ModelDefinition) []core.Uuid {
+	seen := make(map[core.Uuid]struct{}, len(models))
+	ids := make([]core.Uuid, 0, len(models))
+	for _, m := range models {
+		if _, ok := seen[m.ID]; ok {
+			continue
+		}
+		seen[m.ID] = struct{}{}
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+func countByModelID(db *database.Handler, modelType interface{}, modelIDs []core.Uuid) (map[core.Uuid]int, error) {
+	counts := make(map[core.Uuid]int, len(modelIDs))
+	for start := 0; start < len(modelIDs); start += modelIDBatchSize {
+		end := start + modelIDBatchSize
+		if end > len(modelIDs) {
+			end = len(modelIDs)
+		}
+		var rows []modelCountRow
+		if err := db.Model(modelType).
+			Select("model_id, COUNT(*) AS total").
+			Where("model_id IN ?", modelIDs[start:end]).
+			Group("model_id").
+			Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			counts[r.ModelID] = int(r.Total)
+		}
+	}
+	return counts, nil
+}
+
+func fetchComponentsByModelID(db *database.Handler, modelIDs []core.Uuid) (map[core.Uuid][]component.ComponentDefinition, error) {
+	byModel := make(map[core.Uuid][]component.ComponentDefinition, len(modelIDs))
+	for start := 0; start < len(modelIDs); start += modelIDBatchSize {
+		end := start + modelIDBatchSize
+		if end > len(modelIDs) {
+			end = len(modelIDs)
+		}
+		var batch []component.ComponentDefinition
+		if err := db.Model(&component.ComponentDefinition{}).
+			Where("component_definition_dbs.model_id IN ?", modelIDs[start:end]).
+			Find(&batch).Error; err != nil {
+			return nil, err
+		}
+		for _, c := range batch {
+			if c.ModelID == nil {
+				continue
+			}
+			byModel[*c.ModelID] = append(byModel[*c.ModelID], c)
+		}
+	}
+	return byModel, nil
+}
+
+func fetchRelationshipsByModelID(db *database.Handler, modelIDs []core.Uuid) (map[core.Uuid][]relationship.RelationshipDefinition, error) {
+	byModel := make(map[core.Uuid][]relationship.RelationshipDefinition, len(modelIDs))
+	for start := 0; start < len(modelIDs); start += modelIDBatchSize {
+		end := start + modelIDBatchSize
+		if end > len(modelIDs) {
+			end = len(modelIDs)
+		}
+		var batch []relationship.RelationshipDefinition
+		if err := db.Model(&relationship.RelationshipDefinition{}).
+			Where("relationship_definition_dbs.model_id IN ?", modelIDs[start:end]).
+			Find(&batch).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range batch {
+			if r.ModelId == nil {
+				continue
+			}
+			byModel[*r.ModelId] = append(byModel[*r.ModelId], r)
+		}
+	}
+	return byModel, nil
 }

@@ -96,6 +96,9 @@ func GetSchemaFor(resourceName string) (cue.Value, error) {
 	return schema, nil
 }
 
+// Validate checks resourceValue against schema. On schema validation failure,
+// the returned error's LongDescription lists each distinct CUE message once,
+// in order of first occurrence.
 func Validate(schema cue.Value, resourceValue interface{}) error {
 
 	byt, err := json.Marshal(resourceValue)
@@ -122,14 +125,17 @@ func Validate(schema cue.Value, resourceValue interface{}) error {
 }
 
 func convertCueErrorsToStrings(errs []cueerrors.Error) []string {
+	// Avoid cueerrors.Sanitize here because it can discard distinct messages
+	// at the same source position and path (see #1199).
+	seen := make(map[string]struct{}, len(errs))
 	var res []string
 	for _, err := range errs {
-
-		_ = cueerrors.Sanitize(err)
-	}
-	for _, err2 := range errs {
-
-		res = append(res, err2.Error())
+		msg := err.Error()
+		if _, ok := seen[msg]; ok {
+			continue
+		}
+		seen[msg] = struct{}{}
+		res = append(res, msg)
 	}
 	return res
 }

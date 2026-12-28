@@ -1,6 +1,8 @@
 package expose
 
 import (
+	"fmt"
+
 	"github.com/meshery/meshkit/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -9,7 +11,7 @@ import (
 
 var (
 	// ErrExposeResourceCode is generated while exposing the kubernetes resource
-	ErrExposeResourceCode = "meshkit-11205"
+	ErrExposeResourceCode = "meshkit-11373"
 
 	// ErrGettingResourceCode is generated when there is an error getting the kubernetes resource
 	ErrGettingResourceCode = "meshkit-11206"
@@ -42,6 +44,9 @@ var (
 
 	// ErrConstructingRestHelperCode is generated when a rest helper cannot be generated
 	// for the generated service
+	//
+	// Deprecated: Expose no longer builds a REST helper, so this code is not
+	// returned anymore. It is kept for compatibility.
 	ErrConstructingRestHelperCode = "meshkit-11214"
 
 	// ErrCreatingServiceCode is generated when there is an error deploying the service
@@ -164,7 +169,7 @@ func ErrTraverser(err error) error {
 // ErrResourceCannotBeExposed is the error if the given resource cannot be exposed
 func ErrResourceCannotBeExposed(err error, resourceKind string) error {
 	return errors.New(ErrResourceCannotBeExposedCode,
-		errors.Alert, []string{"resource type %s cannot be exposed: ", resourceKind}, []string{err.Error()}, []string{}, []string{})
+		errors.Alert, []string{fmt.Sprintf("resource type %s cannot be exposed", resourceKind)}, []string{err.Error()}, []string{}, []string{})
 }
 
 // ErrSelectorBasedMap is the error when the given resource's selectors can't
@@ -199,6 +204,9 @@ func ErrGenerateService(err error) error {
 
 // ErrConstructingRestHelper is the error when a rest helper cannot be generated
 // for the generated service
+//
+// Deprecated: Expose creates Services with the typed clientset and no longer
+// builds a REST helper, so nothing returns this error. It is kept for compatibility.
 func ErrConstructingRestHelper(err error) error {
 	return errors.New(ErrConstructingRestHelperCode, errors.Alert, []string{err.Error()}, []string{}, []string{}, []string{})
 }

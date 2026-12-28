@@ -8,8 +8,9 @@ Use the Go version pinned by `go.mod` (`go 1.26.4`); CI builds with Go 1.26 and
 ## Make targets (prefer these for final verification)
 
 - `make test` - runs `go test --short ./... -race -coverprofile=coverage.txt -covermode=atomic`.
-  Note the flags: `--short` skips long-running tests (respect `testing.Short()` when
-  writing slow tests) and `-race` means all tests must be race-clean.
+  Note the flags: `--short` skips tests guarded by `testing.Short()` and `-race` means all
+  tests must be race-clean. Guard slow tests and tests that need a live external service
+  such as GitHub. CI skips them, so run them directly, without `--short`.
 - `make check` - runs `golangci-lint run -c .golangci.yml -v ./...`. Lint config lives
   in `.golangci.yml`; fix findings rather than suppressing them.
 - `make tidy` - runs `go mod tidy` and then `git diff --exit-code go.mod go.sum`, so it
