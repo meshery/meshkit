@@ -2,6 +2,8 @@ package registry
 
 import (
 	"encoding/json"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -97,6 +99,19 @@ func TestRegistrantHostToV1beta3WithoutOrganization(t *testing.T) {
 	assert.Equal(t, "github", out.Kind)
 }
 
+// requireEveryFieldSet fails for each zero field of v that is not in except, so
+// that a field added by a schemas bump can't be dropped by a conversion unnoticed.
+func requireEveryFieldSet(t *testing.T, v any, except ...string) {
+	t.Helper()
+	val := reflect.ValueOf(v)
+	for i := range val.NumField() {
+		name := val.Type().Field(i).Name
+		if val.Field(i).IsZero() && !slices.Contains(except, name) {
+			t.Errorf("%T.%s is not set in the fixture, so the round trip does not check it", v, name)
+		}
+	}
+}
+
 // A v1beta1 model taken to v1beta2 and back is unchanged apart from the
 // schema version label, registrant timestamps and organization included.
 func TestModelDefinitionToV1beta1RoundTrip(t *testing.T) {
@@ -145,6 +160,11 @@ func TestModelDefinitionToV1beta1RoundTrip(t *testing.T) {
 		Relationships:      []string{"edge-network", "hierarchical-parent"},
 	}
 
+	// Environments is not a connections column, and RegistrantHostToV1beta3 does
+	// not carry it.
+	requireEveryFieldSet(t, in)
+	requireEveryFieldSet(t, in.Registrant, "Environments")
+
 	out := ModelDefinitionToV1beta1(*ModelDefinitionToV1beta2(in))
 	require.NotNil(t, out)
 	assert.Equal(t, v1beta1.ModelSchemaVersion, string(out.SchemaVersion))
@@ -155,13 +175,28 @@ func TestModelDefinitionToV1beta1RoundTrip(t *testing.T) {
 	assert.Same(t, in.Metadata, out.Metadata)
 }
 
-// A registrant without an organization keeps a nil organization on the way
-// back instead of a pointer to the zero id.
+// v1beta3 holds the organization by value, so a missing organization and a
+// pointer to the zero id both reach it as uuid.Nil, and both come back as nil.
 func TestModelDefinitionToV1beta1WithoutOrganization(t *testing.T) {
-	in := model.ModelDefinition{Name: "kubernetes", Registrant: connectionv1beta1.Connection{Kind: "github"}}
-	out := ModelDefinitionToV1beta1(*ModelDefinitionToV1beta2(in))
-	assert.Nil(t, out.Registrant.OrganizationID)
-	assert.Equal(t, "github", out.Registrant.Kind)
+	zeroID := uuid.Nil
+	tests := []struct {
+		name  string
+		orgID *uuid.UUID
+	}{
+		{"nil organization", nil},
+		{"zero organization id", &zeroID},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := model.ModelDefinition{
+				Name:       "kubernetes",
+				Registrant: connectionv1beta1.Connection{Kind: "github", OrganizationID: tt.orgID},
+			}
+			out := ModelDefinitionToV1beta1(*ModelDefinitionToV1beta2(in))
+			assert.Nil(t, out.Registrant.OrganizationID)
+			assert.Equal(t, "github", out.Registrant.Kind)
+		})
+	}
 }
 
 // The registrant label follows the connection it ends up on: the v1beta3 label

@@ -35,7 +35,8 @@ uses `RegistrantHostToV1beta3` for the registrant and labels the result
 `models.meshery.io/v1beta2`; never assign a v1beta1 model to a component.
 `registry.ModelDefinitionToV1beta1` is the inverse, for callers that still
 convert components back to v1beta1; a v1beta1 model survives the round trip
-unchanged apart from its schema version label.
+apart from its schema version label, its registrant's environments (not a
+`connections` column) and a zero organization ID, which comes back as nil.
 
 Both representations resolve to the same `model_dbs` row because the model ID
 is derived from the model's identity (name, model version, registrant kind and

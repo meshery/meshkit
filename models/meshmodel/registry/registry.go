@@ -271,8 +271,10 @@ func ModelDefinitionToV1beta2(m model.ModelDefinition) *modelv1beta2.ModelDefini
 // since it is now a v1beta1 connection; any other label, including the empty
 // one of a registrant read from the database, is kept, because
 // Connection.GenerateID hashes it. A v1beta1 model therefore survives the round
-// trip unchanged. Metadata is converted in place, so the returned model shares
-// it with m.
+// trip, with two exceptions on its registrant. An organization pointing at
+// uuid.Nil comes back as nil, because v1beta3 holds it by value and can't tell
+// the two apart. Environments, which is not a `connections` column, is not
+// carried. Metadata is converted in place, so the returned model shares it with m.
 func ModelDefinitionToV1beta1(m modelv1beta2.ModelDefinition) *model.ModelDefinition {
 	registrant := RegistrantHostToV1beta1(m.Registrant)
 	registrant.CreatedAt = m.Registrant.CreatedAt
