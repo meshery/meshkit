@@ -82,6 +82,23 @@ relationship CSV takes precedence; otherwise, a supplied spreadsheet ID retains
 relationship-sheet processing. The local CSV cases are covered by
 `TestInvokeGenerationFromLocalCSVs` in `registry/model_generation_test.go`.
 
+`ProcessRelationships` checks every selector kind against the component kinds
+already generated for the model the selector names, read from
+`<output>/<model>/<version>/<definition version>/components/*.json`
+(`CanonicalizeSelectorKinds`, `registry/selector_kinds.go`). An exact match is
+kept. A kind that differs only by case from exactly one registered kind, such
+as `Api` for `API`, is rewritten to that kind and logged, so a casing typo in
+the sheet cannot be written through again on every sync (meshery/meshery#25107).
+It never guesses: a kind that matches no registered kind, or more than one
+ignoring case, is written as the sheet has it and reported as
+`ErrUnresolvedSelectorKind` in the sync output. Selector items with no kind, the
+`*` kind, no model, the `*` model, or a model with no generated components are
+not checked. Neither are those of a model with a component definition, or a
+directory holding them, that cannot be read or decoded, since its kinds are
+incomplete; that failure is logged. Each row is reported once, however many model
+versions it applies to. Coverage is in `registry/selector_kinds_test.go`,
+including the 16 rows reported in that issue.
+
 ## Per-model timeout
 
 `GenerationOptions.ModelTimeout` bounds how long `InvokeGenerationFromSheetWithOptions`
@@ -105,23 +122,6 @@ including failures after the file opens. Rows read before a failure can already
 be present in `Relationships`, so callers must check the returned error before
 using that data to update the registry. Successful completion includes every
 selected row, including the final row when filtering by model.
-
-`ProcessRelationships` checks every selector kind against the component kinds
-already generated for the model the selector names, read from
-`<output>/<model>/<version>/<definition version>/components/*.json`
-(`CanonicalizeSelectorKinds`, `registry/selector_kinds.go`). An exact match is
-kept. A kind that differs only by case from exactly one registered kind, such
-as `Api` for `API`, is rewritten to that kind and logged, so a casing typo in
-the sheet cannot be written through again on every sync (meshery/meshery#25107).
-It never guesses: a kind that matches no registered kind, or more than one
-ignoring case, is written as the sheet has it and reported as
-`ErrUnresolvedSelectorKind` in the sync output. Selector items with no kind, the
-`*` kind, no model, the `*` model, or a model with no generated components are
-not checked. Neither are those of a model with a component definition, or a
-directory holding them, that cannot be read or decoded, since its kinds are
-incomplete; that failure is logged. Each row is reported once, however many model
-versions it applies to. Coverage is in `registry/selector_kinds_test.go`,
-including the 16 rows reported in that issue.
 
 ## SVG mutation caveat
 
