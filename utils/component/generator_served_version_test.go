@@ -281,6 +281,13 @@ func TestGenerateUsesPreferredDateVersion(t *testing.T) {
 			want:     "v2api20230101",
 		},
 		{
+			// The calendar date identifies the Azure API release, so a newer date
+			// outranks a higher API major prefix.
+			name:     "newer date beats higher API major",
+			versions: []string{crdVersion("v2api20230101", served), crdVersion("v1api20240901", served)},
+			want:     "v1api20240901",
+		},
+		{
 			name:     "same date prefers unprefixed vYYYYMMDD",
 			versions: []string{crdVersion("v1api20230101", served), crdVersion("v20230101", served)},
 			want:     "v20230101",
@@ -293,6 +300,11 @@ func TestGenerateUsesPreferredDateVersion(t *testing.T) {
 		{
 			name:     "storage version skipped over empty-name entry",
 			versions: []string{crdVersion("v1api20210401storage", served), crdVersion("", served)},
+			want:     "v1api20210401storage",
+		},
+		{
+			name:     "empty-name entry before storage version still selects storage",
+			versions: []string{crdVersion("", served), crdVersion("v1api20210401storage", served)},
 			want:     "v1api20210401storage",
 		},
 		{
@@ -319,15 +331,33 @@ func TestGenerateUsesPreferredDateVersion(t *testing.T) {
 	}
 }
 
+func TestGenerateReportsMissingNameAfterUnservedVersion(t *testing.T) {
+	head, _, _ := strings.Cut(retiredFirstVersionCRD, "  - name: ")
+	crd := head + crdVersion("v1", "    served: false\n") + crdVersion("", "    served: true\n")
+	if _, err := Generate(crd); err == nil {
+		t.Error("Generate returned no error for an unserved version followed by a served version with no name")
+	}
+}
+
 func TestCompareCRDVersionsIsTransitive(t *testing.T) {
 	versions := []string{
 		"v1",
 		"v20220101",
 		"v1api20240901",
+		"v2api20230101",
 		"v1api20250101preview",
+		"v1api20240901storage",
+		"v20250601storage",
 		"v1beta1",
 		"v1alpha1",
 		"custom",
+	}
+	for _, s := range []string{"v1api20240901storage", "v20250601storage"} {
+		for _, other := range []string{"v1api20200801preview", "v1alpha1", "custom"} {
+			if got := compareCRDVersions(s, other); got >= 0 {
+				t.Errorf("expected storage version %q to rank below %q, got %d", s, other, got)
+			}
+		}
 	}
 	for _, a := range versions {
 		if got := compareCRDVersions(a, a); got != 0 {

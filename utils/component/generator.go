@@ -136,20 +136,28 @@ func kubeVersionStability(name string) (int, bool) {
 	}
 }
 
-// compareCRDVersions orders non-storage CRD version names with a strict weak
-// order so the chosen version does not depend on the order of spec.versions.
+// compareCRDVersions orders CRD version names with a strict weak order so the
+// chosen version does not depend on the order of spec.versions.
 //
-// Standard Kubernetes versions keep their CompareKubeAwareVersionStrings
-// ranking. Date-based versions (such as Azure Service Operator's v1api20230101,
-// v1api20200801preview, and v20250601) prefer stable over preview, then the
-// newest calendar date, then unprefixed over api-prefixed names, then the
-// higher API major version.
+// Internal storage-suffixed date versions (such as v1api20240901storage) always
+// rank lowest. Standard Kubernetes versions keep their
+// CompareKubeAwareVersionStrings ranking. Date-based versions (such as Azure
+// Service Operator's v1api20230101, v1api20200801preview, and v20250601) prefer
+// stable over preview, then the newest calendar date (outranking the API major
+// prefix because the date identifies the Azure API release), then unprefixed
+// over api-prefixed names, then the higher API major version.
 func compareCRDVersions(a, b string) int {
 	if a == b {
 		return 0
 	}
 	da, aDate := parseDateVersion(a)
 	db, bDate := parseDateVersion(b)
+	if da.storage != db.storage {
+		if da.storage {
+			return -1
+		}
+		return 1
+	}
 	if !aDate && !bDate {
 		return version.CompareKubeAwareVersionStrings(a, b)
 	}
@@ -197,6 +205,8 @@ func compareCRDVersions(a, b string) int {
 		return 1
 	}
 	if da.date != db.date {
+		// Compare date before API major because the calendar date identifies
+		// the Azure API release (e.g. v1api20240901 is newer than v2api20230101).
 		return strings.Compare(da.date, db.date)
 	}
 	if da.hasAPIPrefix != db.hasAPIPrefix {
@@ -228,17 +238,20 @@ func preferredVersionIndex(crd cue.Value) int {
 		return 0
 	}
 	preferred, preferredName := -1, ""
-	firstServed := -1
+	firstServed, firstNamedServed := -1, -1
 	for index := 0; versions.Next(); index++ {
 		served, err := versions.Value().LookupPath(cue.ParsePath("served")).Bool()
 		if err == nil && !served {
 			continue
 		}
+		if firstServed == -1 {
+			firstServed = index
+		}
 		// An entry without a name is never picked over one with a name. If no
 		// served entry has a name, Generate returns an error for it.
 		name, _ := versions.Value().LookupPath(cue.ParsePath("name")).String()
-		if name != "" && firstServed == -1 {
-			firstServed = index
+		if name != "" && firstNamedServed == -1 {
+			firstNamedServed = index
 		}
 		if isStorageVersion(name) {
 			continue
@@ -249,6 +262,9 @@ func preferredVersionIndex(crd cue.Value) int {
 	}
 	if preferred != -1 {
 		return preferred
+	}
+	if firstNamedServed != -1 {
+		return firstNamedServed
 	}
 	return max(firstServed, 0)
 }
