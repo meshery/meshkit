@@ -13,7 +13,9 @@ import (
 
 	// "github.com/meshery/meshkit/files"
 	"github.com/meshery/meshkit/generators/models"
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
+	"github.com/meshery/meshkit/utils/component"
 	"github.com/meshery/meshkit/utils/helm"
 	// "k8s.io/apimachinery/pkg/util/validation/field"
 	"go.yaml.in/yaml/v3"
@@ -137,8 +139,17 @@ func convertArchive(w io.Writer, root string) error {
 			skip(path, err)
 			return next
 		}
-		if entry.Len() == 0 || nested && !isChart && !holdsCRDOrOpenAPI(entry.Bytes()) {
+		if entry.Len() == 0 {
 			return next
+		}
+		if nested && !isChart {
+			holds, err := holdsCRDOrOpenAPI(entry.Bytes())
+			if err != nil {
+				skip(path, err)
+			}
+			if !holds {
+				return nil
+			}
 		}
 		// The output of a chart starts with a separator but does not end with
 		// one, so a file after it would continue its last document.
@@ -165,16 +176,36 @@ func convertArchive(w io.Writer, root string) error {
 // holdsCRDOrOpenAPI reports whether any document of a converted file is a CRD
 // or an OpenAPI document. Folders hold many other YAML files, and
 // GenerateComponents reads whatever is not a CRD as OpenAPI: a file with a
-// "components" list would fail the whole package.
-func holdsCRDOrOpenAPI(manifest []byte) bool {
+// "components" list would fail the whole package. For a file that holds one of
+// the two and a document that cannot be read that way, it returns the error.
+func holdsCRDOrOpenAPI(manifest []byte) (bool, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
+	holds := false
+	var unreadable error
 	for {
 		var doc map[string]any
-		if err := decoder.Decode(&doc); err != nil {
-			return false
+		if err := decoder.Decode(&doc); err == io.EOF {
+			break
+		} else if err != nil {
+			return false, utils.ErrDecodeYaml(err)
 		}
-		if _, isOpenAPI := doc["openapi"]; isOpenAPI || doc["kind"] == "CustomResourceDefinition" {
-			return true
+		if doc["kind"] == "CustomResourceDefinition" {
+			holds = true
+			continue
+		}
+		if _, isOpenAPI := doc["openapi"].(string); isOpenAPI {
+			holds = true
+		}
+		resource, err := yamlwrite.Marshal(doc, 2)
+		if err == nil {
+			_, err = component.GenerateFromOpenAPI(string(resource), GitHubPackage{})
+		}
+		if unreadable == nil {
+			unreadable = err
 		}
 	}
+	if !holds {
+		return false, nil
+	}
+	return unreadable == nil, unreadable
 }

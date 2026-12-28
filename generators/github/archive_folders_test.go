@@ -19,7 +19,18 @@ const (
 	// Valid YAML that fails GenerateComponents when it is read as OpenAPI,
 	// where "components" is an object.
 	componentsList = "components:\n  - name: widgets\n"
-	gearOpenAPI    = `{
+	// The "openapi" of a kustomization is an object.
+	kustomization = "kind: Kustomization\nopenapi:\n  path: schema.json\n"
+	// The OpenAPI loader does not follow a reference to another file.
+	externalRefOpenAPI = `openapi: 3.0.0
+info: {title: gears, version: v1}
+paths: {}
+components:
+  schemas:
+    Gear:
+      $ref: ./schemas/gear.yaml
+`
+	gearOpenAPI = `{
   "openapi": "3.0.0",
   "info": {"title": "gears", "version": "v1"},
   "paths": {},
@@ -119,6 +130,8 @@ func TestProcessContentReadsTheFoldersOfAnArchive(t *testing.T) {
 		{name: "top-level CRD and a components list in a folder", files: []tarFile{{"config/list.yaml", componentsList}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}},
 		{name: "top-level CRD and a broken template in a folder", files: []tarFile{{"config/broken.yaml", brokenTemplate}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}, skipped: "config/broken.yaml"},
 		{name: "top-level CRD and a broken chart two folders deep", files: []tarFile{{"repo/broken/Chart.yaml", brokenChart}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}, skipped: "repo/broken"},
+		{name: "top-level CRD and a kustomization in a folder", files: []tarFile{{"config/crd/kustomization.yaml", kustomization}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}},
+		{name: "top-level CRD and an OpenAPI document with an external reference in a folder", files: []tarFile{{"api/openapi.yaml", externalRefOpenAPI}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}, skipped: "api/openapi.yaml"},
 	}
 
 	for _, format := range archiveFormats {
@@ -142,6 +155,9 @@ func TestProcessContentReadsTheFoldersOfAnArchive(t *testing.T) {
 				}
 				if want := `skipped archive entry "` + filepath.FromSlash(tt.skipped) + `": `; tt.skipped != "" && !strings.Contains(printed, want) {
 					t.Errorf("no %q in the output:\n%s", want, printed)
+				}
+				if tt.skipped == "" && strings.Contains(printed, "skipped archive entry") {
+					t.Errorf("an entry was reported as skipped:\n%s", printed)
 				}
 			})
 		}
@@ -196,7 +212,7 @@ func TestProcessContentPassesOverAFolderItCannotRead(t *testing.T) {
 	}
 
 	manifest, _, err := processDownload(t, buf.Bytes())
-	if err != nil || !holdsCRDOrOpenAPI(manifest) {
+	if err != nil || !strings.Contains(string(manifest), "kind: CustomResourceDefinition") {
 		t.Errorf("ProcessContent wrote %q with error %v, want the CRD", manifest, err)
 	}
 }
@@ -217,17 +233,20 @@ func TestHoldsCRDOrOpenAPI(t *testing.T) {
 		name     string
 		manifest string
 		want     bool
+		wantErr  bool
 	}{
 		{name: "a Namespace, then a CRD", manifest: namespace + "\n---\n" + widgetCRD, want: true},
 		{name: "only a Namespace", manifest: namespace + "\n---\n", want: false},
 		{name: "a components list", manifest: componentsList, want: false},
 		{name: "an OpenAPI document", manifest: gearOpenAPI, want: true},
+		{name: "a CRD, then a components list", manifest: widgetCRD + "\n---\n" + componentsList, wantErr: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := holdsCRDOrOpenAPI([]byte(tt.manifest)); got != tt.want {
-				t.Errorf("holdsCRDOrOpenAPI = %v, want %v", got, tt.want)
+			got, err := holdsCRDOrOpenAPI([]byte(tt.manifest))
+			if got != tt.want || (err != nil) != tt.wantErr {
+				t.Errorf("holdsCRDOrOpenAPI = %v, %v, want %v and an error: %v", got, err, tt.want, tt.wantErr)
 			}
 		})
 	}
