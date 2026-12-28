@@ -33,9 +33,9 @@ func newCRDTestRESTClient(t *testing.T, serverURL string) rest.Interface {
 
 func TestGetAllCustomResourcesInCluster(t *testing.T) {
 	t.Run("valid context returns GVRs", func(t *testing.T) {
-		var gotPath string
+		var gotPath atomic.Value
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotPath = r.URL.Path
+			gotPath.Store(r.URL.Path)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{
 				"items": [
@@ -53,14 +53,16 @@ func TestGetAllCustomResourcesInCluster(t *testing.T) {
 			}`)
 		}))
 		t.Cleanup(server.Close)
+		t.Cleanup(server.CloseClientConnections)
 
 		client := newCRDTestRESTClient(t, server.URL)
 		gvrs, err := GetAllCustomResourcesInCluster(context.Background(), client)
 		if err != nil {
 			t.Fatalf("GetAllCustomResourcesInCluster() unexpected error: %v", err)
 		}
-		if gotPath != "/apis/apiextensions.k8s.io/v1/customresourcedefinitions" {
-			t.Errorf("request path = %q, want %q", gotPath, "/apis/apiextensions.k8s.io/v1/customresourcedefinitions")
+		path, _ := gotPath.Load().(string)
+		if path != "/apis/apiextensions.k8s.io/v1/customresourcedefinitions" {
+			t.Errorf("request path = %q, want %q", path, "/apis/apiextensions.k8s.io/v1/customresourcedefinitions")
 		}
 		if len(gvrs) != 1 {
 			t.Fatalf("len(gvrs) = %d, want 1", len(gvrs))
@@ -78,6 +80,7 @@ func TestGetAllCustomResourcesInCluster(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		}))
 		t.Cleanup(server.Close)
+		t.Cleanup(server.CloseClientConnections)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -106,6 +109,7 @@ func TestGetAllCustomResourcesInCluster(t *testing.T) {
 			}
 		}))
 		t.Cleanup(server.Close)
+		t.Cleanup(server.CloseClientConnections)
 
 		client := newCRDTestRESTClient(t, server.URL)
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
