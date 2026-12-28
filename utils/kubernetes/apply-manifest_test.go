@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -113,13 +114,15 @@ func TestApplyManifestUpdateExisting(t *testing.T) {
 
 func assertAPIRequestObserved(t *testing.T, requests <-chan string, want string) {
 	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
 	for {
 		select {
 		case got := <-requests:
 			if got == want {
 				return
 			}
-		default:
+		case <-timer.C:
 			t.Fatalf("request %q was not observed", want)
 		}
 	}
