@@ -174,8 +174,9 @@ Intentionally reusable across Meshery services and tools:
   as a directory, and the YAML and JSON files in folders. Of a file in a folder, and of a chart
   in a folder below the top level, only the CRDs and OpenAPI documents are kept. A top-level
   file or chart that cannot be converted fails the archive, and nothing of it is written;
-  anything deeper is reported and skipped. An archive that gives no output at all is an error:
-  the first skipped one, or else `ErrNoComponentsInArchive`, which `GetPackage` returns unwrapped
+  anything deeper is reported and skipped, but the CRDs and OpenAPI documents that can still be
+  read from it are kept. An archive that gives no output at all is an error: the first skipped
+  one, or else `ErrNoComponentsInArchive`, which `GetPackage` returns unwrapped
   so that its code is kept.
   See `convertArchive` in [`url.go`](../../generators/github/url.go);
   `generators/github/archive_folders_test.go` covers the cases.
