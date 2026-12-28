@@ -116,11 +116,6 @@ func parseDateVersion(name string) (parsedDateVersion, bool) {
 	return parsed, true
 }
 
-func isStorageVersion(name string) bool {
-	dv, ok := parseDateVersion(name)
-	return ok && dv.storage
-}
-
 func kubeVersionStability(name string) (int, bool) {
 	matches := kubeVersionPattern.FindStringSubmatch(name)
 	if len(matches) != 3 {
@@ -238,7 +233,7 @@ func preferredVersionIndex(crd cue.Value) int {
 		return 0
 	}
 	preferred, preferredName := -1, ""
-	firstServed, firstNamedServed := -1, -1
+	firstServed := -1
 	for index := 0; versions.Next(); index++ {
 		served, err := versions.Value().LookupPath(cue.ParsePath("served")).Bool()
 		if err == nil && !served {
@@ -250,21 +245,12 @@ func preferredVersionIndex(crd cue.Value) int {
 		// An entry without a name is never picked over one with a name. If no
 		// served entry has a name, Generate returns an error for it.
 		name, _ := versions.Value().LookupPath(cue.ParsePath("name")).String()
-		if name != "" && firstNamedServed == -1 {
-			firstNamedServed = index
-		}
-		if isStorageVersion(name) {
-			continue
-		}
 		if name != "" && (preferred == -1 || compareCRDVersions(name, preferredName) > 0) {
 			preferred, preferredName = index, name
 		}
 	}
 	if preferred != -1 {
 		return preferred
-	}
-	if firstNamedServed != -1 {
-		return firstNamedServed
 	}
 	return max(firstServed, 0)
 }

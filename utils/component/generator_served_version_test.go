@@ -298,6 +298,11 @@ func TestGenerateUsesPreferredDateVersion(t *testing.T) {
 			want:     "v1api20210401storage",
 		},
 		{
+			name:     "newest storage version wins when only storage versions are served",
+			versions: []string{crdVersion("v1api20200101storage", served), crdVersion("v1api20240901storage", served)},
+			want:     "v1api20240901storage",
+		},
+		{
 			name:     "storage version skipped over empty-name entry",
 			versions: []string{crdVersion("v1api20210401storage", served), crdVersion("", served)},
 			want:     "v1api20210401storage",
