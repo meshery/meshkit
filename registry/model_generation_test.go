@@ -9,11 +9,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/meshery/meshkit/generators/models"
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -546,5 +549,157 @@ func TestGenerateDefsForCoreRegistrantLogsCompletionAsSingleLine(t *testing.T) {
 	for _, name := range names {
 		want = append(want, fmt.Sprintf("Current model: %s - extracted 1 components for %s (%s)", name, strings.ToUpper(name), name))
 	}
+	t.Logf("core registrant completion lines:\n%s", strings.Join(lines, "\n"))
 	assert.ElementsMatch(t, want, lines)
+}
+
+func TestInvokeGenerationFromLocalCSVsLogsConcurrentCompletionsAsSingleLines(t *testing.T) {
+	previousLog, previousLogError, previousGenerator := Log, LogError, newGenerator
+	previousRegistrants := RegistrantToModelsMap
+	previousStdLoggerOut := log.StandardLogger().Out
+	previousStdLoggerFormatter := log.StandardLogger().Formatter
+
+	var meshkitLogs, standardLogs bytes.Buffer
+	Log = SetupLogger("registry-github-completion-test", false, &meshkitLogs)
+	LogError = Log
+	log.StandardLogger().SetOutput(&standardLogs)
+	log.StandardLogger().SetFormatter(&log.TextFormatter{DisableTimestamp: true, DisableColors: true})
+
+	counts := map[string]int{
+		"istio":      3,
+		"prometheus": 5,
+		"grafana":    2,
+		"nginx":      7,
+		"redis":      4,
+		"vault":      6,
+	}
+	names := make([]string, 0, len(counts))
+	for name := range counts {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	newGenerator = func(_, _, modelName string) (models.PackageManager, error) {
+		kinds := make([]string, counts[modelName])
+		for i := range kinds {
+			kinds[i] = fmt.Sprintf("%s-component-%d", modelName, i)
+		}
+		return fakePackageManager{pkg: fakePackage{kinds: kinds}}, nil
+	}
+	RegistrantToModelsMap = map[string]map[string]bool{"github": {}}
+	t.Cleanup(func() {
+		Log, LogError, newGenerator = previousLog, previousLogError, previousGenerator
+		RegistrantToModelsMap = previousRegistrants
+		log.StandardLogger().SetOutput(previousStdLoggerOut)
+		log.StandardLogger().SetFormatter(previousStdLoggerFormatter)
+	})
+
+	inputDir := t.TempDir()
+	outputDir := t.TempDir()
+	var modelRows, componentRows strings.Builder
+	modelRows.WriteString(",,,,\nregistrant,modelDisplayName,model,sourceURL,publishToRegistry\n")
+	componentRows.WriteString(",,,,\nregistrant,model,component,schema,capabilities\n")
+	for _, name := range names {
+		display := strings.ToUpper(name)
+		modelRows.WriteString(fmt.Sprintf("github,%s,%s,https://example.invalid/%s,true\n", display, name, name))
+		componentRows.WriteString(fmt.Sprintf("github,%s,%s-component-0,{},[]\n", name, name))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(inputDir, "Models.csv"), []byte(modelRows.String()), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(inputDir, "Components.csv"), []byte(componentRows.String()), 0o600))
+	modelCSV, componentCSV, relationshipCSV, err := GetCsv(inputDir)
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	err = InvokeGenerationFromSheetWithOptions(
+		&wg, outputDir, 0, 0, "", "", modelCSV, componentCSV, "",
+		relationshipCSV, 0, nil, DefaultGenerationOptions(),
+	)
+	require.NoError(t, err)
+
+	want := make([]string, 0, len(names))
+	for _, name := range names {
+		want = append(want, fmt.Sprintf("Current model: %s - extracted %d components for %s (%s)",
+			name, counts[name], strings.ToUpper(name), name))
+	}
+	got := completionMessagesFromStandardLogger(t, standardLogs.String())
+	t.Logf("ArtifactHub/GitHub completion lines:\n%s", strings.Join(got, "\n"))
+	assert.ElementsMatch(t, want, got)
+	assert.NotContains(t, standardLogs.String(), "\u2014", "log output must use a plain ASCII hyphen")
+	assert.NotContains(t, meshkitLogs.String(), "Current model:", "standard logger must keep its own destination")
+}
+
+func completionMessagesFromStandardLogger(t *testing.T, out string) []string {
+	t.Helper()
+	var messages []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		const marker = `msg="`
+		idx := strings.Index(line, marker)
+		if idx == -1 || !strings.Contains(line[idx:], "Current model:") {
+			continue
+		}
+		assert.Equal(t, 1, strings.Count(line, "Current model:"), "completion messages must not interleave")
+		messages = append(messages, strings.TrimSuffix(line[idx+len(marker):], `"`))
+	}
+	return messages
+}
+
+func TestGenerateDefsForCoreRegistrantLogsNoChangeAsSingleLine(t *testing.T) {
+	var buf bytes.Buffer
+	origLog := Log
+	Log = SetupLogger("registry-nochange-test", false, &buf)
+	defer func() { Log = origLog }()
+
+	path := t.TempDir()
+	names := []string{"istio", "prometheus", "grafana", "nginx"}
+	modelFor := func(name, display string) ModelCSV {
+		return ModelCSV{
+			Model:             name,
+			ModelDisplayName:  display,
+			Registrant:        "meshery",
+			SourceURL:         "https://github.com/meshery/schemas/tree/definitions/" + name + "/v1.0.0/components",
+			PublishToRegistry: "false",
+		}
+	}
+	helperFor := func(name string) *ComponentCSVHelper {
+		return &ComponentCSVHelper{Components: map[string]map[string][]ComponentCSV{
+			"meshery": {
+				"v1.0.0": {{
+					Registrant: "meshery",
+					Model:      name,
+					Component:  name + "-component",
+					Version:    "v1.0.0",
+				}},
+			},
+		}}
+	}
+
+	for _, name := range names {
+		require.NoError(t, GenerateDefsForCoreRegistrant(modelFor(name, strings.ToUpper(name)), helperFor(name), path, name))
+	}
+
+	buf.Reset()
+	errs := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Add(1)
+		go func(i int, name string) {
+			defer wg.Done()
+			display := "Updated " + name
+			errs[i] = GenerateDefsForCoreRegistrant(modelFor(name, display), helperFor(name), path, name)
+		}(i, name)
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		require.NoError(t, err, "model %s", names[i])
+	}
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	want := make([]string, 0, len(names))
+	for _, name := range names {
+		want = append(want, fmt.Sprintf("Current model: %s - no change in components for Updated %s (%s)", name, name, name))
+	}
+	t.Logf("core registrant no-change completion lines:\n%s", strings.Join(lines, "\n"))
+	assert.ElementsMatch(t, want, lines)
+	assert.NotContains(t, buf.String(), "\u2014", "log output must use a plain ASCII hyphen")
 }
