@@ -299,7 +299,7 @@ func getResolvedManifest(manifest string) (string, error) {
 	if err != nil {
 		return "", utils.ErrDecodeYaml(err)
 	}
-	byt, err := json.Marshal(m)
+	byt, err := json.Marshal(utils.ConvertToJSONCompatible(m))
 	if err != nil {
 		return "", utils.ErrMarshal(err)
 	}

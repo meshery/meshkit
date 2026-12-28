@@ -3,6 +3,7 @@ package component
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -650,5 +651,60 @@ func TestGenerateFromOpenAPIResourceScope(t *testing.T) {
 		if isNamespaced != wantNamespaced {
 			t.Errorf("%s: IsNamespaced = %v, want %v", kind, isNamespaced, wantNamespaced)
 		}
+	}
+}
+
+// TestGenerateFromOpenAPIUnquotedStatusCodes checks that a YAML spec with
+// unquoted response codes (200:), which decode as numbers and not as strings,
+// gives the same component as the same spec with quoted ones ("200":).
+func TestGenerateFromOpenAPIUnquotedStatusCodes(t *testing.T) {
+	const spec = `
+openapi: "3.0.0"
+info:
+  title: test
+  version: "1.0"
+paths:
+  /api/v1/namespaces/{namespace}/pods:
+    get:
+      responses:
+        %s:
+          description: OK
+      x-kubernetes-group-version-kind:
+        group: ""
+        version: v1
+        kind: Pod
+components:
+  schemas:
+    Pod:
+      type: object
+      properties:
+        spec:
+          type: object
+          properties:
+            hostname:
+              type: string
+      x-kubernetes-group-version-kind:
+        - group: ""
+          version: v1
+          kind: Pod
+`
+	generate := func(statusCode string) component.ComponentDefinition {
+		t.Helper()
+		comps, err := GenerateFromOpenAPI(fmt.Sprintf(spec, statusCode), scopeTestPackage{})
+		if err != nil {
+			t.Fatalf("status code %s: GenerateFromOpenAPI() error = %v", statusCode, err)
+		}
+		if len(comps) != 1 {
+			t.Fatalf("status code %s: GenerateFromOpenAPI() returned %d components, want 1", statusCode, len(comps))
+		}
+		return comps[0]
+	}
+
+	quoted, unquoted := generate(`"200"`), generate(`200`)
+	if !unquoted.Metadata.IsNamespaced {
+		t.Error("IsNamespaced = false, want true for a namespaced kind")
+	}
+	if !reflect.DeepEqual(unquoted, quoted) {
+		t.Errorf("component with unquoted status codes = %+v, want %+v", unquoted, quoted)
 	}
 }
