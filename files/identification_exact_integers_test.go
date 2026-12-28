@@ -78,6 +78,53 @@ func TestParseCompressedOCIArtifactIntoDesignKeepsExactJSONIntegers(t *testing.T
 	}
 }
 
+func TestParseCompressedOCIArtifactIntoDesignKeepsWholeNumberForms(t *testing.T) {
+	content := `{
+  "name": "whole-number-forms",
+  "schemaVersion": "designs.meshery.io/v1beta3",
+  "version": "0.0.1",
+  "components": [{
+    "id": "22222222-2222-4222-8222-222222222222",
+    "schemaVersion": "components.meshery.io/v1beta1",
+    "version": "v1.0.0",
+    "displayName": "web",
+    "component": {"kind": "Deployment", "version": "apps/v1", "schema": "{}"},
+    "configuration": {"spec": {"fraction": 9007199254740993.0, "exponent": 9.007199254740993e15, "uint64": 18446744073709551615}}
+  }]
+}`
+
+	design, err := ParseCompressedOCIArtifactIntoDesign(ociDesignArchive(t, content))
+	if err != nil {
+		t.Fatalf("parse OCI design artifact: %v", err)
+	}
+	spec, ok := design.Components[0].Configuration["spec"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("component configuration = %#v, want spec object", design.Components[0].Configuration)
+	}
+	if spec["fraction"] != int64(9007199254740993) {
+		t.Fatalf("fractional whole number = %#v, want %d", spec["fraction"], int64(9007199254740993))
+	}
+	if spec["exponent"] != int64(9007199254740993) {
+		t.Fatalf("exponent whole number = %#v, want %d", spec["exponent"], int64(9007199254740993))
+	}
+	if spec["uint64"] != uint64(18446744073709551615) {
+		t.Fatalf("uint64 whole number = %#v, want %d", spec["uint64"], uint64(18446744073709551615))
+	}
+	out, err := json.Marshal(design)
+	if err != nil {
+		t.Fatalf("marshal parsed design: %v", err)
+	}
+	for _, want := range []string{
+		`"fraction":9007199254740993`,
+		`"exponent":9007199254740993`,
+		`"uint64":18446744073709551615`,
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("JSON design did not keep %s exactly: %s", want, out)
+		}
+	}
+}
+
 func TestParseCompressedOCIArtifactIntoDesignKeepsOutOfRangeLiteralString(t *testing.T) {
 	content := `{
   "name": "out-of-range-number",
