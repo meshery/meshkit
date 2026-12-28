@@ -204,3 +204,148 @@ func TestGenerateReportsAMissingVersionName(t *testing.T) {
 		t.Error("Generate returned no error for a CRD whose only version has no name")
 	}
 }
+
+func TestGenerateUsesPreferredDateVersion(t *testing.T) {
+	const served, retired = "    served: true\n", "    served: false\n"
+
+	tests := []struct {
+		name     string
+		versions []string
+		want     string
+	}{
+		{
+			// ASO StorageAccount example from #1442
+			name:     "oldest date listed first",
+			versions: []string{crdVersion("v1api20210401", served), crdVersion("v1api20230101", served)},
+			want:     "v1api20230101",
+		},
+		{
+			// ASO ManagedCluster example from #1442
+			name:     "newest date listed first",
+			versions: []string{crdVersion("v1api20240901", served), crdVersion("v1api20210501", served)},
+			want:     "v1api20240901",
+		},
+		{
+			name:     "preview listed before newer stable",
+			versions: []string{crdVersion("v1api20200801preview", served), crdVersion("v1api20220401", served)},
+			want:     "v1api20220401",
+		},
+		{
+			name:     "stable beats newer preview",
+			versions: []string{crdVersion("v1api20220401", served), crdVersion("v1api20240901preview", served)},
+			want:     "v1api20220401",
+		},
+		{
+			name:     "newest preview wins when only previews exist",
+			versions: []string{crdVersion("v1api20200801preview", served), crdVersion("v1api20240901preview", served)},
+			want:     "v1api20240901preview",
+		},
+		{
+			name:     "newer vYYYYMMDD beats older v1apiYYYYMMDD",
+			versions: []string{crdVersion("v1api20230101", served), crdVersion("v20250601", served)},
+			want:     "v20250601",
+		},
+		{
+			name:     "newer v1apiYYYYMMDD beats older vYYYYMMDD",
+			versions: []string{crdVersion("v20220101", served), crdVersion("v1api20240901", served)},
+			want:     "v1api20240901",
+		},
+		{
+			name:     "vYYYYMMDD stable beats preview",
+			versions: []string{crdVersion("v20250601preview", served), crdVersion("v20250601", served)},
+			want:     "v20250601",
+		},
+		{
+			name:     "storage version skipped even when newer",
+			versions: []string{crdVersion("v1api20240901storage", served), crdVersion("v1api20210401", served)},
+			want:     "v1api20210401",
+		},
+		{
+			name:     "storage version skipped in favor of preview",
+			versions: []string{crdVersion("v1api20240901storage", served), crdVersion("v1api20200801preview", served)},
+			want:     "v1api20200801preview",
+		},
+		{
+			name:     "vYYYYMMDDstorage skipped",
+			versions: []string{crdVersion("v20250601storage", served), crdVersion("v20240901", served)},
+			want:     "v20240901",
+		},
+		{
+			name:     "newest stable date is not served",
+			versions: []string{crdVersion("v1api20210401", served), crdVersion("v1api20230101", retired)},
+			want:     "v1api20210401",
+		},
+		{
+			name:     "same date prefers higher API major",
+			versions: []string{crdVersion("v1api20230101", served), crdVersion("v2api20230101", served)},
+			want:     "v2api20230101",
+		},
+		{
+			name:     "same date prefers unprefixed vYYYYMMDD",
+			versions: []string{crdVersion("v1api20230101", served), crdVersion("v20230101", served)},
+			want:     "v20230101",
+		},
+		{
+			name:     "falls back to served storage version when no other is served",
+			versions: []string{crdVersion("v1api20200101", retired), crdVersion("v1api20210401storage", served)},
+			want:     "v1api20210401storage",
+		},
+		{
+			name:     "storage version skipped over empty-name entry",
+			versions: []string{crdVersion("v1api20210401storage", served), crdVersion("", served)},
+			want:     "v1api20210401storage",
+		},
+		{
+			name:     "invalid calendar date is not ranked as a date version",
+			versions: []string{crdVersion("v1api20231345", served), crdVersion("v1api20210401", served)},
+			want:     "v1api20210401",
+		},
+	}
+
+	head, _, _ := strings.Cut(retiredFirstVersionCRD, "  - name: ")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			comp, err := Generate(head + strings.Join(tt.versions, ""))
+			if err != nil {
+				t.Fatalf("Generate returned an error: %v", err)
+			}
+			if want := "longhorn.io/" + tt.want; comp.Component.Version != want {
+				t.Errorf("component version = %q, want %q", comp.Component.Version, want)
+			}
+			if want := `"only-in-` + tt.want + `"`; !strings.Contains(comp.Component.Schema, want) {
+				t.Errorf("component schema is not the one of %s:\n%s", tt.want, comp.Component.Schema)
+			}
+		})
+	}
+}
+
+func TestCompareCRDVersionsIsTransitive(t *testing.T) {
+	versions := []string{
+		"v1",
+		"v20220101",
+		"v1api20240901",
+		"v1api20250101preview",
+		"v1beta1",
+		"v1alpha1",
+		"custom",
+	}
+	for _, a := range versions {
+		if got := compareCRDVersions(a, a); got != 0 {
+			t.Errorf("compareCRDVersions(%q, %q) = %d, want 0", a, a, got)
+		}
+		for _, b := range versions {
+			ab := compareCRDVersions(a, b)
+			ba := compareCRDVersions(b, a)
+			if (ab > 0 && ba >= 0) || (ab < 0 && ba <= 0) || (ab == 0 && ba != 0) {
+				t.Errorf("antisymmetry violated: cmp(%q,%q)=%d, cmp(%q,%q)=%d", a, b, ab, b, a, ba)
+			}
+			for _, c := range versions {
+				bc := compareCRDVersions(b, c)
+				ac := compareCRDVersions(a, c)
+				if ab > 0 && bc > 0 && ac <= 0 {
+					t.Errorf("transitivity violated: %q > %q > %q but cmp(%q,%q)=%d", a, b, c, a, c, ac)
+				}
+			}
+		}
+	}
+}
