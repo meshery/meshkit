@@ -21,7 +21,8 @@ type Config struct {
 	ServiceVersion string `yaml:"service_version" json:"serviceVersion"`
 	// Environment is the deployment environment (e.g., "production", "staging", "development")
 	Environment string `yaml:"environment" json:"environment"`
-	// Endpoint is the OTLP collector endpoint (e.g., "localhost:4317")
+	// Endpoint is the optional OTLP collector endpoint (e.g., "localhost:4317").
+	// An empty endpoint disables tracing.
 	Endpoint string `yaml:"endpoint" json:"endpoint"`
 	// Insecure determines whether to use an insecure connection (no TLS)
 	Insecure bool `yaml:"insecure" json:"insecure"`
@@ -43,8 +44,10 @@ func InitTracerFromYamlConfig(ctx context.Context, config string) (*sdktrace.Tra
 	return InitTracer(ctx, cfg)
 }
 
-// InitTracer initializes and configures the global OpenTelemetry trace provider
-// It sets up OTLP gRPC exporter, resource attributes, and W3C trace context propagation
+// InitTracer initializes and configures the global OpenTelemetry trace provider.
+// It returns a nil provider and nil error when tracing is disabled or Endpoint
+// is empty. Otherwise, it sets up the OTLP gRPC exporter, resource attributes,
+// and W3C trace context propagation.
 func InitTracer(ctx context.Context, cfg Config) (*sdktrace.TracerProvider, error) {
 
 	// Tracing is a no-op if explicitly disabled, or if no endpoint is
