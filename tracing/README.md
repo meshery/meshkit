@@ -35,7 +35,10 @@ func main() {
     if err != nil {
         log.Fatalf("Failed to initialize tracer: %v", err)
     }
-    defer tp.Shutdown(ctx)
+    // tp is nil when tracing is disabled
+    if tp != nil {
+        defer tp.Shutdown(ctx)
+    }
 }
 ```
 
@@ -87,8 +90,11 @@ func makeRequest() {
 - **ServiceName** (required): Name identifying your service
 - **ServiceVersion** (optional): Version of your service
 - **Environment** (optional): Deployment environment (e.g., "production", "staging", "development")
-- **Endpoint** (required): OTLP collector endpoint (e.g., "localhost:4317")
+- **Endpoint** (optional): OTLP collector endpoint (e.g., "localhost:4317"). If empty, tracing is disabled.
+- **Enabled** (optional, `*bool`; `enabled` in YAML/JSON): Set to `false` to disable tracing even when an endpoint is set. Setting `true` without an endpoint does not enable tracing.
 - **Insecure** (optional, defaults to false): Set to true for non-TLS connections (development only). When false (default), TLS is used for secure connections.
+
+When tracing is disabled, `InitTracer` returns a nil provider and a nil error, without validating the other fields. Check for nil before calling `Shutdown`.
 
 ## Integration Examples
 
@@ -111,7 +117,9 @@ func main() {
     if err != nil {
         log.Fatalf("Failed to initialize tracer: %v", err)
     }
-    defer tp.Shutdown(ctx)
+    if tp != nil {
+        defer tp.Shutdown(ctx)
+    }
     
     // Wrap router with tracing
     router := setupRouter()
@@ -140,7 +148,9 @@ func main() {
     if err != nil {
         log.Fatalf("Failed to initialize tracer: %v", err)
     }
-    defer tp.Shutdown(ctx)
+    if tp != nil {
+        defer tp.Shutdown(ctx)
+    }
     
     // For Echo framework
     e := echo.New()
@@ -162,7 +172,7 @@ The package automatically configures W3C Trace Context propagation. This ensures
 
 ## OTLP Collector Setup
 
-The tracing package requires an OpenTelemetry Collector endpoint. Common setups:
+To export traces, the package needs an OpenTelemetry Collector endpoint. Common setups:
 
 ### Local Development (Docker)
 
@@ -191,7 +201,7 @@ After setting up the collector, traces can be viewed in:
 
 ## Best Practices
 
-1. **Always call `tp.Shutdown(ctx)`** on application exit to flush remaining spans
+1. **Call `tp.Shutdown(ctx)`** on application exit when `tp` is not nil, to flush remaining spans
 2. **Use meaningful operation names** in middleware to identify endpoints
 3. **Set environment** to distinguish traces across deployments
 4. **Use TLS in production** by setting `Insecure: false`
