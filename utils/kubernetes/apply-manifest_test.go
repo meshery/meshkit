@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
@@ -39,8 +40,22 @@ func TestCreateNamespaceIfNotExist(t *testing.T) {
 	if err := createNamespaceIfNotExist(t.Context(), client, "meshery"); err != nil {
 		t.Fatalf("createNamespaceIfNotExist() error = %v", err)
 	}
+	namespace, err := client.CoreV1().Namespaces().Get(t.Context(), "meshery", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("namespace was not created: %v", err)
+	}
+	if namespace.Name != "meshery" {
+		t.Fatalf("namespace name = %q, want meshery", namespace.Name)
+	}
 	if err := createNamespaceIfNotExist(t.Context(), client, "meshery"); err != nil {
 		t.Fatalf("createNamespaceIfNotExist() second call error = %v", err)
+	}
+	namespaces, err := client.CoreV1().Namespaces().List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatalf("list namespaces: %v", err)
+	}
+	if len(namespaces.Items) != 1 || namespaces.Items[0].Name != "meshery" {
+		t.Fatalf("namespaces = %v, want exactly meshery", namespaces.Items)
 	}
 }
 
