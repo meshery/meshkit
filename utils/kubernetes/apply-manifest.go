@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	v1 "k8s.io/api/core/v1"
 	kubeerror "k8s.io/apimachinery/pkg/api/errors"
@@ -16,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer/yaml"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/cli-runtime/pkg/resource"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
@@ -116,8 +114,8 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 
 		helper, err := cache.helperForObject(object)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return err
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return errors.Join(ctxErr, err)
 			}
 			if recvOptions.IgnoreErrors {
 				continue
@@ -296,7 +294,7 @@ type manifestHelperCache struct {
 	restConfig    rest.Config
 	restMapper    meta.RESTMapper
 	restClients   map[schema.GroupVersion]rest.Interface
-	pendingCRDs   map[schema.GroupKind]struct{}
+	pendingCRDs   map[schema.GroupKind]map[string]struct{}
 }
 
 func newManifestHelperCache(kubeClientset kubernetes.Interface, restConfig rest.Config) *manifestHelperCache {
@@ -305,7 +303,7 @@ func newManifestHelperCache(kubeClientset kubernetes.Interface, restConfig rest.
 		kubeClientset: kubeClientset,
 		restConfig:    restConfig,
 		restClients:   make(map[schema.GroupVersion]rest.Interface),
-		pendingCRDs:   make(map[schema.GroupKind]struct{}),
+		pendingCRDs:   make(map[schema.GroupKind]map[string]struct{}),
 	}
 }
 
@@ -317,7 +315,7 @@ func (c *manifestHelperCache) recordAppliedCRD(obj runtime.Object) {
 	group, _, _ := unstructured.NestedString(u.Object, "spec", "group")
 	kind, _, _ := unstructured.NestedString(u.Object, "spec", "names", "kind")
 	if group != "" && kind != "" {
-		c.pendingCRDs[schema.GroupKind{Group: group, Kind: kind}] = struct{}{}
+		c.pendingCRDs[schema.GroupKind{Group: group, Kind: kind}] = servedCRDVersions(u)
 	}
 }
 
@@ -371,31 +369,10 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 		if _, ok := c.pendingCRDs[gk]; ok {
 			// CRD writes return before establishment and discovery publication.
 			// Only retry kinds introduced by this manifest, and honor cancellation.
-			var lastRefreshErr error
-			retryErr := wait.PollUntilContextCancel(c.ctx, 100*time.Millisecond, true, func(ctx context.Context) (bool, error) {
-				if err := ctx.Err(); err != nil {
-					return false, err
-				}
-				gv := gvk.GroupVersion()
-				if refreshErr := c.refreshMapper(&gv); refreshErr != nil {
-					if kubeerror.IsUnauthorized(refreshErr) || kubeerror.IsForbidden(refreshErr) || kubeerror.IsBadRequest(refreshErr) {
-						return false, refreshErr
-					}
-					if err := ctx.Err(); err != nil {
-						return false, err
-					}
-					lastRefreshErr = refreshErr
-					return false, nil
-				}
-				mapping, err = c.restMapper.RESTMapping(gk, gvk.Version)
-				if meta.IsNoMatchError(err) {
-					return false, nil
-				}
-				return err == nil, err
-			})
-			if retryErr != nil {
-				return nil, fmt.Errorf("waiting for discovery of %s: %w", gvk, errors.Join(retryErr, lastRefreshErr))
+			if _, served := c.pendingCRDs[gk][gvk.Version]; !served {
+				return nil, err
 			}
+			mapping, err = c.waitForCRDMapping(gvk)
 		}
 	}
 	if err != nil {

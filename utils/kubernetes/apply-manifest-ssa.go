@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/flowcontrol"
 )
 
 // Bind helper and discovery requests to this call without modifying shared clients.
@@ -115,9 +117,15 @@ func manifestClientWithContext(ctx context.Context, client *kubernetes.Clientset
 		transport = http.DefaultTransport
 	}
 	clonedHTTP.Transport = &manifestContextTransport{ctx: ctx, next: transport}
+	limiter := originalREST.GetRateLimiter()
+	if limiter != nil {
+		limiter = &manifestContextRateLimiter{RateLimiter: limiter, ctx: ctx}
+	}
+	// A negative QPS preserves an explicitly disabled (nil) original limiter.
 	scoped, err := discovery.NewDiscoveryClientForConfigAndClient(&rest.Config{
 		Host:        originalREST.Get().URL().String(),
-		RateLimiter: originalREST.GetRateLimiter(),
+		QPS:         -1,
+		RateLimiter: limiter,
 	}, &clonedHTTP)
 	if err != nil {
 		return nil, err
@@ -136,3 +144,23 @@ type manifestScopedClient struct {
 }
 
 func (c *manifestScopedClient) Discovery() discovery.DiscoveryInterface { return c.discovery }
+
+// Share token accounting while allowing an apply to stop before HTTP dispatch.
+type manifestContextRateLimiter struct {
+	flowcontrol.RateLimiter
+	ctx context.Context
+}
+
+func (l *manifestContextRateLimiter) Wait(ctx context.Context) error {
+	scoped, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(l.ctx, cancel)
+	defer func() { stop(); cancel() }()
+	if l.ctx.Err() != nil {
+		cancel()
+	}
+	err := l.RateLimiter.Wait(scoped)
+	if err != nil && l.ctx.Err() != nil {
+		return errors.Join(l.ctx.Err(), err)
+	}
+	return err
+}

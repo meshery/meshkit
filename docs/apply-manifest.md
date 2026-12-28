@@ -6,6 +6,8 @@ and resource requests. Cancellation always stops subsequent documents, including
 when `IgnoreErrors` is enabled. A completed final write retains its success or
 specific API error if cancellation arrives after the response is read.
 `ApplyManifestContext` returns only an error, matching `ApplyManifest`.
+Client-local timeouts and cancellations follow `IgnoreErrors` while the caller’s
+context remains active.
 
 ## Server-Side Apply
 
@@ -35,12 +37,15 @@ persists. A namespace preview does not create a usable namespace for subsequent
 requests, so the resource preview can fail if its namespace does not exist.
 Likewise previewing a CRD does not install it for later custom resources.
 Successful live CRD applies refresh discovery for following resources. Discovery
-retries transient refresh failures and missing mappings until the API is
-available or the caller cancels or reaches its deadline. Set a context deadline
+waits only for versions declared served by the applied CRD. Requests for an
+unserved or undeclared version return a mapping error immediately. For served
+versions, transient refresh failures and missing mappings are retried until the
+API is available or the caller cancels or reaches its deadline. Set a context deadline
 to bound this wait. The legacy wrapper uses a background context with no deadline.
 Permanent discovery authentication, authorization and bad-request errors return
 immediately. On cancellation or deadline expiry, the error also retains the last discovery
-refresh failure, if one occurred.
+refresh failure, if one occurred. Cancellation also interrupts discovery while
+it waits for a rate-limiter token. The caller’s shared rate limit stays in effect.
 
 Conflicts return the original Kubernetes HTTP 409 status, with document and
 resource identity. Use `apierrors.IsConflict(err)` or `errors.As` to inspect the

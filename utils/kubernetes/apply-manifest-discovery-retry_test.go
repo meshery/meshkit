@@ -3,6 +3,9 @@ package kubernetes
 import (
 	"context"
 	"errors"
+	"testing"
+	"time"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -11,8 +14,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
-	"testing"
-	"time"
 )
 
 type reviewDiscovery struct {
@@ -34,7 +35,7 @@ func reviewCRDCache(ctx context.Context, load func() ([]*metav1.APIGroup, []*met
 	cache := newManifestHelperCache(reviewDiscoveryClient{d: reviewDiscovery{load: load}}, rest.Config{Host: "http://127.0.0.1"})
 	cache.ctx = ctx
 	cache.restMapper = restmapper.NewDiscoveryRESTMapper(nil)
-	cache.pendingCRDs[schema.GroupKind{Group: "example.com", Kind: "Widget"}] = struct{}{}
+	cache.pendingCRDs[schema.GroupKind{Group: "example.com", Kind: "Widget"}] = map[string]struct{}{"v1": {}}
 	obj := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "example.com/v1", "kind": "Widget", "metadata": map[string]interface{}{"name": "test"}}}
 	return cache, obj
 }

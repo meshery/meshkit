@@ -132,7 +132,7 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mo
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"widgets.example.com"},"spec":{"group":"example.com","names":{"kind":"Widget"}}}`))
+			_, _ = w.Write([]byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"widgets.example.com"},"spec":{"group":"example.com","names":{"kind":"Widget"},"versions":[{"name":"v1","served":true,"storage":true},{"name":"v2","served":true,"storage":false}]}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -161,12 +161,12 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mo
 	client := &Client{KubeClient: kubeClient, RestConfig: restConfig}
 
 	manifest := strings.Join([]string{
-		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\nspec:\n  group: example.com\n  names:\n    kind: Widget\n",
+		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\nspec:\n  group: example.com\n  names:\n    kind: Widget\n  versions:\n  - name: v1\n    served: true\n    storage: true\n  - name: v2\n    served: true\n    storage: false\n",
 		"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: my-widget\n  namespace: demo\n",
 	}, "---\n")
 
 	if partial {
-		manifest = strings.Replace(manifest, "spec:\n  group: example.com\n  names:\n    kind: Widget\n", "", 1)
+		manifest = strings.Replace(manifest, "spec:\n  group: example.com\n  names:\n    kind: Widget\n  versions:\n  - name: v1\n    served: true\n    storage: true\n  - name: v2\n    served: true\n    storage: false\n", "", 1)
 	}
 	if mode == "versions" || mode == "deadline with later document" {
 		manifest += "---\napiVersion: example.com/v2\nkind: Widget\nmetadata:\n  name: my-widget\n  namespace: demo\n"
