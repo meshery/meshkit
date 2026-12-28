@@ -56,4 +56,5 @@ redeployments expecting omission to remove values owned by the previous manager.
 Run package tests with `go test -race ./utils/kubernetes`. To exercise actual
 Kubernetes field ownership, set `MESHKIT_SSA_KUBECONFIG` to a disposable cluster's
 kubeconfig and run `go test ./utils/kubernetes -run TestApplyManifestSSAIntegration`.
-The integration test creates and deletes namespace `meshkit-ssa-test`.
+The integration test creates and deletes a unique namespace with the prefix
+`meshkit-ssa-test-`.
