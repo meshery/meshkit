@@ -48,6 +48,10 @@ type PortForwarder struct {
 	started  bool
 	stopOnce sync.Once
 	stopCh   chan struct{}
+	// doneCh is closed when run() exits so tests can confirm the retry loop has
+	// terminated after Stop(). Stop() does not wait on it because resolvePod()
+	// uses context.TODO() and callers may invoke Stop() before Start().
+	doneCh chan struct{}
 }
 
 // reconnectBackoff bounds how fast the forwarder retries after a tunnel drop or a
@@ -77,6 +81,7 @@ func NewPortForwarder(client *Client, target PortForwardTarget, log logger.Handl
 		log:       log,
 		localPort: localPort,
 		stopCh:    make(chan struct{}),
+		doneCh:    make(chan struct{}),
 	}, nil
 }
 
@@ -105,6 +110,7 @@ func (pf *PortForwarder) Stop() {
 }
 
 func (pf *PortForwarder) run() {
+	defer close(pf.doneCh)
 	for {
 		select {
 		case <-pf.stopCh:
