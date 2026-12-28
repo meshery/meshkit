@@ -2,8 +2,10 @@ package github
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"github.com/meshery/meshkit/utils"
 	"github.com/meshery/meshkit/utils/helm"
 	// "k8s.io/apimachinery/pkg/util/validation/field"
+	"go.yaml.in/yaml/v3"
 )
 
 type URL struct {
@@ -68,31 +71,110 @@ func (u URL) GetContent() (models.Package, error) {
 }
 
 func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error {
-	var err error
-	if utils.IsTarGz(downloadfilePath) {
-		err = utils.ExtractTarGz(downloadDirPath, downloadfilePath)
-	} else if utils.IsZip(downloadfilePath) {
-		err = utils.ExtractZip(downloadDirPath, downloadfilePath)
-	} else {
+	extract := utils.ExtractTarGz
+	if utils.IsZip(downloadfilePath) {
+		extract = utils.ExtractZip
+	} else if !utils.IsTarGz(downloadfilePath) {
 		// If it is not an archive/zip, then the file itself is to be processed.
-		downloadDirPath = downloadfilePath
+		return utils.ProcessContent(downloadfilePath, func(path string) error {
+			return helm.ConvertToK8sManifest(path, "", w)
+		})
 	}
 
+	// The download can be in downloadDirPath itself. Next to the unpacked files
+	// it would be loaded as a file of a chart at the root of the archive, and
+	// Helm rejects a chart with a file over 5 MiB.
+	unpackDirPath, err := os.MkdirTemp(downloadDirPath, "unpacked-")
 	if err != nil {
+		return utils.ErrCreateDir(err, downloadDirPath)
+	}
+	if err := extract(unpackDirPath, downloadfilePath); err != nil {
 		return err
 	}
+	return convertArchive(w, unpackDirPath)
+}
 
-	err = utils.ProcessContent(downloadDirPath, func(path string) error {
-
-		err = helm.ConvertToK8sManifest(path, "", w)
-		if err != nil {
-			return err
+// convertArchive converts the files at the top level of an unpacked archive,
+// every Helm chart, once and as a directory, and the YAML and JSON files in
+// folders that hold a CRD or an OpenAPI document.
+//
+// A file in a folder, a chart in a folder below the top level, or a folder that
+// cannot be read is reported and skipped. Its error is returned only when the
+// archive gave no output at all.
+func convertArchive(w io.Writer, root string) error {
+	root = filepath.Clean(root)
+	var skippedErr error
+	skip := func(path string, err error) {
+		fmt.Printf("skipped archive entry %q: %s\n", strings.TrimPrefix(path, root+string(filepath.Separator)), err)
+		if skippedErr == nil {
+			skippedErr = err
 		}
-		return nil
-	})
+	}
+	written, afterChart := false, false
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			skip(path, utils.ErrReadDir(err, path))
+			return nil
+		}
+		nested := path != root && filepath.Dir(path) != root
+		isChart := d.IsDir()
+		var next error
+		if isChart {
+			if !helm.IsHelmChart(path) {
+				return nil
+			}
+			next = filepath.SkipDir
+		} else if ext := filepath.Ext(path); nested && ext != ".yaml" && ext != ".yml" && ext != ".json" {
+			return nil
+		}
 
-	if err != nil {
+		// The buffer keeps the output of an entry that fails halfway out of w.
+		var entry bytes.Buffer
+		if err := helm.ConvertToK8sManifest(path, "", &entry); err != nil {
+			if !nested {
+				return err
+			}
+			skip(path, err)
+			return next
+		}
+		if entry.Len() == 0 || nested && !isChart && !holdsCRDOrOpenAPI(entry.Bytes()) {
+			return next
+		}
+		// The output of a chart starts with a separator but does not end with
+		// one, so a file after it would continue its last document.
+		if afterChart && !isChart {
+			if _, err := io.WriteString(w, "---\n"); err != nil {
+				return utils.ErrWriteFile(err, path)
+			}
+		}
+		if _, err := w.Write(entry.Bytes()); err != nil {
+			return utils.ErrWriteFile(err, path)
+		}
+		written, afterChart = true, isChart
+		return next
+	})
+	if err != nil || written {
 		return err
 	}
-	return nil
+	if skippedErr != nil {
+		return skippedErr
+	}
+	return errors.New("the archive holds no CRD or OpenAPI document")
+}
+
+// holdsCRDOrOpenAPI reports whether any document of a converted file is a CRD
+// or an OpenAPI document. Folders hold many other YAML files, and
+// GenerateComponents reads whatever is not a CRD as OpenAPI: a file with a
+// "components" list would fail the whole package.
+func holdsCRDOrOpenAPI(manifest []byte) bool {
+	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
+	for {
+		var doc map[string]any
+		if err := decoder.Decode(&doc); err != nil {
+			return false
+		}
+		if _, isOpenAPI := doc["openapi"]; isOpenAPI || doc["kind"] == "CustomResourceDefinition" {
+			return true
+		}
+	}
 }

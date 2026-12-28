@@ -1,0 +1,234 @@
+package github
+
+import (
+	"archive/zip"
+	"bytes"
+	"io/fs"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const (
+	// Go template syntax is not valid YAML.
+	brokenTemplate = "{{- if .Values.enabled }}\nkind: ConfigMap\n{{- end }}\n"
+	brokenChart    = "apiVersion: v2\nname: [\n"
+	// Valid YAML that fails GenerateComponents when it is read as OpenAPI,
+	// where "components" is an object.
+	componentsList = "components:\n  - name: widgets\n"
+	gearOpenAPI    = `{
+  "openapi": "3.0.0",
+  "info": {"title": "gears", "version": "v1"},
+  "paths": {},
+  "components": {"schemas": {"Gear": {
+    "type": "object",
+    "properties": {"spec": {"type": "object"}},
+    "x-kubernetes-group-version-kind": [{"group": "example.com", "kind": "Gear", "version": "v1"}]
+  }}}
+}
+`
+)
+
+func zipArchive(t *testing.T, files []tarFile) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, f := range files {
+		w, err := zw.Create(f.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(f.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+var archiveFormats = []struct {
+	name string
+	pack func(*testing.T, []tarFile) []byte
+}{{"tar.gz", tarGz}, {"zip", zipArchive}}
+
+// processDownload runs ProcessContent on a download that is in the directory it
+// is unpacked into, as URL.GetContent does. It returns the manifest and what was
+// printed to the standard output.
+func processDownload(t *testing.T, download []byte) (manifest []byte, printed string, err error) {
+	t.Helper()
+	workDir := t.TempDir()
+	path := filepath.Join(workDir, "download")
+	if err := os.WriteFile(path, download, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+
+	var buf bytes.Buffer
+	stdout := os.Stdout
+	os.Stdout = out
+	err = ProcessContent(&buf, workDir, path)
+	os.Stdout = stdout
+
+	text, readErr := os.ReadFile(out.Name())
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	return buf.Bytes(), string(text), err
+}
+
+// The manifests of an archive are often in a folder: GitHub wraps the source
+// of a repository in one, and an operator keeps its CRDs in config/crd.
+func TestProcessContentReadsTheFoldersOfAnArchive(t *testing.T) {
+	gadgetCRD := strings.NewReplacer("widget", "gadget", "Widget", "Gadget").Replace(widgetCRD)
+	random := make([]byte, 6<<20)
+	_, _ = rand.New(rand.NewSource(1)).Read(random)
+
+	tests := []struct {
+		name    string
+		files   []tarFile
+		want    []string
+		skipped string
+	}{
+		{name: "CRD in a folder", files: []tarFile{{"repo-1.0.0/widget.yaml", widgetCRD}}, want: []string{"Widget"}},
+		{name: "CRDs at two depths", files: []tarFile{{"repo/a.yaml", widgetCRD}, {"repo/config/crd/b.yml", gadgetCRD}}, want: []string{"Widget", "Gadget"}},
+		{name: "CRD at the top level and one in a folder", files: []tarFile{{"a.yaml", widgetCRD}, {"crds/b.yaml", gadgetCRD}}, want: []string{"Widget", "Gadget"}},
+		{name: "README next to a CRD in a folder", files: []tarFile{{"repo/README.md", "# Widgets\n"}, {"repo/widget.yaml", widgetCRD}}, want: []string{"Widget"}},
+		{name: "OpenAPI document in a folder", files: []tarFile{{"repo/openapi.json", gearOpenAPI}}, want: []string{"Gear"}},
+		{name: "chart in a folder", files: []tarFile{{"widgets/Chart.yaml", widgetChart}, {"widgets/crds/widget.yaml", widgetCRD}}, want: []string{"Widget"}},
+		{name: "chart two folders deep", files: []tarFile{{"repo/widgets/Chart.yaml", widgetChart}, {"repo/widgets/crds/widget.yaml", widgetCRD}}, want: []string{"Widget"}},
+		{name: "chart at the root", files: []tarFile{{"Chart.yaml", widgetChart}, {"values.yaml", "enabled: true\n"}, {"crds/widget.yaml", widgetCRD}}, want: []string{"Widget"}},
+		{
+			// Only the archive itself is over Helm's limit for a file.
+			name: "chart at the root of a large archive",
+			files: []tarFile{
+				{"Chart.yaml", widgetChart}, {"crds/widget.yaml", widgetCRD},
+				{"files/a.bin", string(random[:3<<20])}, {"files/b.bin", string(random[3<<20:])},
+			},
+			want: []string{"Widget"},
+		},
+		{name: "chart in one folder and a CRD in another", files: []tarFile{{"a/Chart.yaml", widgetChart}, {"a/crds/widget.yaml", widgetCRD}, {"b/gadget.yaml", gadgetCRD}}, want: []string{"Widget", "Gadget"}},
+		{name: "top-level CRD and a components list in a folder", files: []tarFile{{"config/list.yaml", componentsList}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}},
+		{name: "top-level CRD and a broken template in a folder", files: []tarFile{{"config/broken.yaml", brokenTemplate}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}, skipped: "config/broken.yaml"},
+		{name: "top-level CRD and a broken chart two folders deep", files: []tarFile{{"repo/broken/Chart.yaml", brokenChart}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}, skipped: "repo/broken"},
+	}
+
+	for _, format := range archiveFormats {
+		for _, tt := range tests {
+			t.Run(format.name+"/"+tt.name, func(t *testing.T) {
+				manifest, printed, err := processDownload(t, format.pack(t, tt.files))
+				if err != nil {
+					t.Fatalf("ProcessContent: %v", err)
+				}
+				comps, err := GitHubPackage{Name: "widgets", manifest: manifest, version: "v1.0.0"}.GenerateComponents("")
+				if err != nil {
+					t.Fatalf("GenerateComponents: %v", err)
+				}
+
+				var kinds []string
+				for _, comp := range comps {
+					kinds = append(kinds, comp.Component.Kind)
+				}
+				if !slices.Equal(kinds, tt.want) {
+					t.Errorf("generated components = %v, want %v", kinds, tt.want)
+				}
+				if want := `skipped archive entry "` + filepath.FromSlash(tt.skipped) + `": `; tt.skipped != "" && !strings.Contains(printed, want) {
+					t.Errorf("no %q in the output:\n%s", want, printed)
+				}
+			})
+		}
+	}
+}
+
+func TestProcessContentFailsForAnArchive(t *testing.T) {
+	tests := []struct {
+		name  string
+		files []tarFile
+		want  string
+	}{
+		{name: "without manifests", files: []tarFile{{"repo/README.md", "# Widgets\n"}, {"repo/list.yaml", componentsList}}, want: "holds no CRD or OpenAPI document"},
+		{name: "with only a broken file in a folder", files: []tarFile{{"repo/broken.yaml", brokenTemplate}}, want: "yaml: "},
+		{name: "with a broken file at the top level", files: []tarFile{{"broken.yaml", brokenTemplate}, {"widget.yaml", widgetCRD}}, want: "yaml: "},
+		{name: "with a broken chart at the top level", files: []tarFile{{"broken/Chart.yaml", brokenChart}, {"widget.yaml", widgetCRD}}, want: "Chart.yaml"},
+	}
+
+	for _, format := range archiveFormats {
+		for _, tt := range tests {
+			t.Run(format.name+"/"+tt.name, func(t *testing.T) {
+				manifest, _, err := processDownload(t, format.pack(t, tt.files))
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("ProcessContent error = %v, want one with %q", err, tt.want)
+				}
+				if len(manifest) != 0 {
+					t.Errorf("ProcessContent wrote %q, want nothing", manifest)
+				}
+			})
+		}
+	}
+}
+
+// Some tools record no permissions for a folder of a zip.
+func TestProcessContentPassesOverAFolderItCannotRead(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	folder := &zip.FileHeader{Name: "empty/"}
+	folder.SetMode(fs.ModeDir)
+	if _, err := zw.CreateHeader(folder); err != nil {
+		t.Fatal(err)
+	}
+	w, err := zw.Create("widget.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(widgetCRD)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	manifest, _, err := processDownload(t, buf.Bytes())
+	if err != nil || !holdsCRDOrOpenAPI(manifest) {
+		t.Errorf("ProcessContent wrote %q with error %v, want the CRD", manifest, err)
+	}
+}
+
+// Only an archive without output is an error.
+func TestProcessContentPassesOverASingleFileWithoutOutput(t *testing.T) {
+	manifest, _, err := processDownload(t, []byte{0x00, 0x01, 0x02})
+	if err != nil || len(manifest) != 0 {
+		t.Errorf("ProcessContent wrote %q with error %v, want neither", manifest, err)
+	}
+}
+
+// Every document counts: a CRD often follows the Namespace it is used with.
+func TestHoldsCRDOrOpenAPI(t *testing.T) {
+	const namespace = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: widgets\n"
+
+	tests := []struct {
+		name     string
+		manifest string
+		want     bool
+	}{
+		{name: "a Namespace, then a CRD", manifest: namespace + "\n---\n" + widgetCRD, want: true},
+		{name: "only a Namespace", manifest: namespace + "\n---\n", want: false},
+		{name: "a components list", manifest: componentsList, want: false},
+		{name: "an OpenAPI document", manifest: gearOpenAPI, want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := holdsCRDOrOpenAPI([]byte(tt.manifest)); got != tt.want {
+				t.Errorf("holdsCRDOrOpenAPI = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
