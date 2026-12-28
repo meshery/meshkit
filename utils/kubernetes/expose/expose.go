@@ -1,6 +1,7 @@
 package expose
 
 import (
+	"context"
 	"strconv"
 
 	"github.com/meshery/meshkit/logger"
@@ -15,10 +16,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/cli-runtime/pkg/resource"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/restmapper"
 )
 
 // SessionAffinity is the type for Kubernetes resources' SessionAffinity
@@ -99,7 +98,8 @@ type serviceConfig struct {
 	Config
 }
 
-// Expose exposes the given kubernetes resource
+// Expose exposes the given kubernetes resource.
+// restConfig is no longer used and is kept for API compatibility.
 func Expose(
 	clientSet *kubernetes.Clientset,
 	restConfig rest.Config,
@@ -171,12 +171,9 @@ func Expose(
 			return nil, ErrGenerateService(err)
 		}
 		config.Log.Debug("Generated service object", service.Name, "in namespace", service.Namespace)
-		helper, err := constructObject(clientSet, restConfig, service)
-		if err != nil {
-			return nil, ErrConstructingRestHelper(err)
-		}
-
-		_, err = helper.Create(config.Namespace, false, service)
+		// Every object created here is a core/v1 Service, so the typed client is
+		// enough: no API discovery or per-resource REST client is needed.
+		_, err = clientSet.CoreV1().Services(config.Namespace).Create(context.TODO(), service, metav1.CreateOptions{})
 		config.Log.Debug("Service deployed")
 		if err != nil {
 			return nil, ErrCreatingService(err)
@@ -503,42 +500,4 @@ func getServicePorts(spec v1.ServiceSpec) []string {
 		result = append(result, strconv.Itoa(int(servicePort.Port)))
 	}
 	return result
-}
-
-func constructObject(kubeClientset kubernetes.Interface, restConfig rest.Config, obj runtime.Object) (*resource.Helper, error) {
-	// Create a REST mapper that tracks information about the available resources in the cluster.
-	groupResources, err := restmapper.GetAPIGroupResources(kubeClientset.Discovery())
-	if err != nil {
-		return nil, ErrConstructingRestHelper(err)
-	}
-	rm := restmapper.NewDiscoveryRESTMapper(groupResources)
-
-	// Get some metadata needed to make the REST request.
-	gvk := obj.GetObjectKind().GroupVersionKind()
-	gk := schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}
-	mapping, err := rm.RESTMapping(gk, gvk.Version)
-	if err != nil {
-		return nil, ErrConstructingRestHelper(err)
-	}
-
-	// Create a client specifically for creating the object.
-	restClient, err := newRestClient(restConfig, mapping.GroupVersionKind.GroupVersion())
-	if err != nil {
-		return nil, ErrConstructingRestHelper(err)
-	}
-
-	// Use the REST helper to create the object in the "default" namespace.
-	return resource.NewHelper(restClient, mapping), nil
-}
-
-func newRestClient(restConfig rest.Config, gv schema.GroupVersion) (rest.Interface, error) {
-	restConfig.ContentConfig = resource.UnstructuredPlusDefaultContentConfig()
-	restConfig.GroupVersion = &gv
-	if len(gv.Group) == 0 {
-		restConfig.APIPath = "/api"
-	} else {
-		restConfig.APIPath = "/apis"
-	}
-
-	return rest.RESTClientFor(&restConfig)
 }

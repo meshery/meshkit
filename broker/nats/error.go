@@ -5,20 +5,29 @@ import (
 )
 
 const (
-	ErrConnectCode              = "meshkit-11118"
+	ErrConnectCode = "meshkit-11118"
+	// Deprecated: the NATS broker no longer uses nats.EncodedConn,
+	// so this code is not returned anymore. It is kept for compatibility
+	// and meshkit-11119 must not be reused for another error.
 	ErrEncodedConnCode          = "meshkit-11119"
 	ErrPublishCode              = "meshkit-11120"
 	ErrPublishRequestCode       = "meshkit-11121"
 	ErrQueueSubscribeCode       = "meshkit-11122"
-	ErrUnsubscribeCode          = "meshkit-11327"
+	ErrUnsubscribeCode          = "meshkit-11359"
 	ErrEnsureStreamCode         = "meshkit-11354"
 	ErrPublishDurableCode       = "meshkit-11355"
 	ErrJetStreamUnavailableCode = "meshkit-11356"
+	ErrSubscribeDurableCode     = "meshkit-11357"
 )
 
 func ErrConnect(err error) error {
 	return errors.New(ErrConnectCode, errors.Alert, []string{"Connection to broker failed"}, []string{err.Error()}, []string{"Endpoint might not be reachable"}, []string{"Make sure the NATS endpoint is reachable"})
 }
+
+// ErrEncodedConn is the error when an encoded connection to the broker fails.
+//
+// Deprecated: the NATS broker no longer uses nats.EncodedConn,
+// so nothing returns this error. It is kept for compatibility.
 func ErrEncodedConn(err error) error {
 	return errors.New(ErrEncodedConnCode, errors.Alert, []string{"Encoding connection failed with broker"}, []string{err.Error()}, []string{"Endpoint might not be reachable"}, []string{"Make sure the NATS endpoint is reachable"})
 }
@@ -58,9 +67,19 @@ func ErrJetStreamUnavailable(err error) error {
 		[]string{"JetStream is unavailable"},
 		[]string{err.Error()},
 		[]string{"JetStream is not enabled on the NATS server", "The stream has not been created yet"},
-		[]string{"Enable JetStream on the broker", "Create the stream with EnsureStream before publishing"},
+		[]string{"Enable JetStream on the broker", "Create the stream with EnsureStream before publishing or subscribing"},
 		nil)
 }
+
+func ErrSubscribeDurable(err error) error {
+	return errors.NewV2(ErrSubscribeDurableCode, errors.Alert,
+		[]string{"Durable subscribe failed"},
+		[]string{err.Error()},
+		[]string{"NATS is unhealthy", "The consumer configuration conflicts with an existing consumer of the same name"},
+		[]string{"Make sure NATS is up and running", "Check the existing consumer configuration or use another durable name"},
+		nil)
+}
+
 func IsJetStreamUnavailable(err error) bool {
 	return errors.GetCode(err) == ErrJetStreamUnavailableCode
 }

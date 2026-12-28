@@ -13,20 +13,47 @@ toolchain and only works if the conventions below are followed strictly.
   tolerated) whose names match the regex `^Err[A-Z].+Code$`, e.g. `ErrApplyManifestCode`.
 - The initial value of a new code is a placeholder string (e.g. `"replace_me"`) set by
   the developer. The final value is an integer string assigned by errorutil.
-- Create errors with `errors.NewV2(...)` when no existing error is a well-suited fit;
-  the `(*errors.Error).NewV2(...)` helper may also be used where applicable. The legacy
-  `errors.New(...)` constructor remains for existing call sites.
+- Reuse an existing error when one fits. Otherwise create it with `errors.New(...)`, the
+  default constructor, which returns `*errors.Error`.
+- Use `errors.NewV2(...)` only when callers need structured data (such as a list of
+  validation failures) that text cannot carry. It takes one more argument,
+  `additionalInfo`, and returns `*errors.ErrorV2`. If that argument would be `nil`, use
+  `errors.New(...)`. To add structured data to an existing `*errors.Error`, call its
+  `ErrorV2(additionalInfo)` method; it returns an `errors.ErrorV2` value, so return its
+  address (see `ErrValidateDocument` in `schema/error.go`).
 - Use `errors.NewV3(code, severity, short, long, []errors.Cause{...})` when an error has
   causes that each need their own remediations (meshery/meshkit#1138, the schemas error
   construct of meshery/schemas#1334). It returns `*errors.ErrorV2` with `Causes` set and
   the flat `ProbableCause` / `SuggestedRemediation` derived from them, so `GetCause`,
   `GetRemedy`, `Error()` and every existing reader keep working. See "NewV3 rules" below.
+- Do not switch an existing error from one constructor to another as cleanup. See
+  "Changing constructors" below.
 - Keep static text in the short-description, long-description, probable-cause, and
   remediation arrays as string literals, not composed constants or concatenations -
   errorutil extracts this text statically.
 - Errors are namespaced to Meshery components (a component usually corresponds to one
   git repository). Codes must be unique within a component. There are no predefined
   code ranges, and codes carry no meaning (unlike HTTP status codes).
+
+### Changing constructors
+
+`*errors.Error` and `*errors.ErrorV2` are different Go types, so changing an error's
+constructor can break code that receives it:
+
+- Still work with both types: `GetCode`, `GetSeverity`, the other `Get*` helpers and
+  `errors.AsErrorV2`.
+- Match only `*errors.Error`: MeshKit's `errors.Is`, a `.(*errors.Error)` type assertion,
+  and the standard library's `errors.As` with an `*errors.Error` target. For example,
+  `registry/model.go` uses a type assertion to detect `ErrModelSkipped`.
+- Match only `*errors.ErrorV2`: the standard library's `errors.As` with an
+  `*errors.ErrorV2` target, as in `utils/kubernetes/cluster_id_test.go`.
+- JSON made directly from the error gains an `AdditionalInfo` key with `NewV2`, even when
+  its value is `nil`.
+
+So keep existing `errors.New` and `errors.NewV2` call sites as they are, including the
+`NewV2` calls that pass `nil`. Change one only for a specific need, after checking the
+code in MeshKit and downstream that reads it. In new code that reads errors, use the
+`Get*` helpers or `errors.AsErrorV2`, not a type assertion.
 
 ### NewV3 rules
 

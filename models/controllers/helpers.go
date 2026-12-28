@@ -31,6 +31,8 @@ type connection struct {
 // parseHostPort splits a "host:port" string into a HostPort. It tolerates an
 // empty string and a bare host (returning ok=false) instead of panicking, which
 // the previous strings.Split(...)[1] indexing did when an endpoint was empty.
+// Brackets around an IPv6 address ("[fd00::1]:4222") are dropped, since
+// HostPort.String adds them back.
 func parseHostPort(hp string) (*utils.HostPort, bool) {
 	idx := strings.LastIndex(hp, ":")
 	if idx < 0 {
@@ -40,7 +42,8 @@ func parseHostPort(hp string) (*utils.HostPort, bool) {
 	if err != nil {
 		return nil, false
 	}
-	return &utils.HostPort{Address: hp[:idx], Port: int32(port)}, true
+	host := strings.TrimSuffix(strings.TrimPrefix(hp[:idx], "["), "]")
+	return &utils.HostPort{Address: host, Port: int32(port)}, true
 }
 
 // GetBrokerEndpoint resolves the best reachable broker endpoint from the Broker

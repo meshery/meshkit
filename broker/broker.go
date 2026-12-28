@@ -36,6 +36,9 @@ type Handler interface {
 	DeepCopyObject() Handler
 	DeepCopyInto(Handler)
 	IsEmpty() bool
+	// CloseConnection stops active subscriptions and waits for in-flight
+	// durable handlers to finish before closing the connection. Do not call it
+	// from inside a durable handler callback (it will deadlock).
 	CloseConnection()
 	ConnectedEndpoints() []string //To get the IP addresses of connected endpoints
 	IsConnected() bool            //Whether the underlying connection is currently live
@@ -60,13 +63,15 @@ type DurableSubscriber interface {
 // a handler can call them without a nil check. The handler calls exactly one.
 type DurableMessage struct {
 	*Message
-	Ack  func() error                    // processed successfully, do not redeliver
-	Nak  func(delay time.Duration) error // transient failure, redeliver after delay
-	Term func(reason string) error       // permanent failure, do not redeliver
+	Ack  func() error                    // processed successfully, do not redeliver; a returned error means the outcome was not applied and the message remains unacked
+	Nak  func(delay time.Duration) error // transient failure, redeliver after delay; a returned error means the outcome was not applied and the message remains unacked (redelivered only while below MaxDeliver)
+	Term func(reason string) error       // permanent failure, do not redeliver; a returned error means the outcome was not applied and the message remains unacked (redelivered only while below MaxDeliver)
 }
 
 // Subscription stops a durable subscription. The consumer itself is kept.
+// Both calls (and Handler.CloseConnection) wait for the handler call in
+// progress to finish, so calling them from inside the handler deadlocks.
 type Subscription interface {
-	Unsubscribe() error // stop now
-	Drain() error       // stop after in-flight handlers finish
+	Unsubscribe() error // stop now, fetched but undelivered messages are redelivered later
+	Drain() error       // stop after the messages already fetched are handled
 }

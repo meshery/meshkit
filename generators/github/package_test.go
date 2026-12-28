@@ -2,15 +2,99 @@ package github
 
 import (
 	"encoding/json"
-	"fmt"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
+// commentedCRD is a CRD with comments where published CRDs have them: above
+// the document, on a line of their own and after a value.
+const commentedCRD = `# Copyright The Widget Authors
+#
+# Licensed under the Apache License, Version 2.0
+
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+spec:
+  group: example.com
+  names:
+    kind: Widget
+    plural: widgets
+    singular: widget
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              # Widgets accept any field.
+              x-kubernetes-preserve-unknown-fields: true # until v2
+`
+
+const widgetDeployment = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: widgets
+spec:
+  selector:
+    matchLabels:
+      app: widgets
+  template:
+    metadata:
+      labels:
+        app: widgets
+    spec:
+      containers:
+        - name: widgets
+          image: example.com/widgets:1.0.0
+`
+
+const widgetService = `apiVersion: v1
+kind: Service
+metadata:
+  name: widgets
+spec:
+  selector:
+    app: widgets
+  ports:
+    - port: 80
+`
+
+// The sources are served locally: this test runs in CI, where a GitHub outage
+// must not fail it.
 func TestGenerateCompFromGitHub(t *testing.T) {
+	sources := map[string][]byte{
+		"/widget.yaml":           []byte(widgetCRD),
+		"/commented-widget.yaml": []byte(commentedCRD),
+		"/manifests.tar.gz": tarGz(t, []tarFile{
+			{"deployment.yaml", widgetDeployment},
+			{"service.yaml", widgetService},
+		}),
+	}
+	// http and https sources share the URL downloader in NewDownloaderForScheme, so these cases take the same path as https ones.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := sources[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
 	var tests = []struct {
+		name             string
 		ghPackageManager GitHubPackageManager
 		want             int
 	}{
@@ -38,9 +122,10 @@ func TestGenerateCompFromGitHub(t *testing.T) {
 		// },
 
 		{ // Source pointing to a directly downloadable file (not a repo per se)
+			name: "single CRD file",
 			ghPackageManager: GitHubPackageManager{
-				PackageName: "gateway-api",
-				SourceURL:   "https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/main/config/crd/standard/gateway.networking.k8s.io_gatewayclasses.yaml",
+				PackageName: "widgets",
+				SourceURL:   srv.URL + "/widget.yaml",
 			},
 			want: 1,
 		},
@@ -52,19 +137,13 @@ func TestGenerateCompFromGitHub(t *testing.T) {
 		// 	},
 		// 	want: 2,
 		// },
-		{ // Source pointing to a zip containing manifests but no CRDs
+		{ // Source pointing to an archive containing manifests but no CRDs
+			name: "archive without CRDs",
 			ghPackageManager: GitHubPackageManager{
-				PackageName: "acm-controller",
-				SourceURL:   "https://github.com/MUzairS15/WASM-filters/raw/main/test.tar.gz",
+				PackageName: "widgets",
+				SourceURL:   srv.URL + "/manifests.tar.gz",
 			},
 			want: 0,
-		},
-		{ // Source pointing to a zip containing CRDs
-			ghPackageManager: GitHubPackageManager{
-				PackageName: "acm-controller",
-				SourceURL:   "git://github.com/MUzairS15/WASM-filters/main/chart.tar.gz",
-			},
-			want: 14,
 		},
 		// { // Source pointing to a dir containing CRDs
 		// 	ghPackageManager: GitHubPackageManager{
@@ -74,55 +153,121 @@ func TestGenerateCompFromGitHub(t *testing.T) {
 		// 	want: 2,
 		// },
 		{ // Source pointing to a directly downloadable file (not a repo per se), this package contains a single CRD with comments
+			name: "single CRD file with comments",
 			ghPackageManager: GitHubPackageManager{
-				PackageName: "channels",
-				SourceURL:   "https://raw.githubusercontent.com/knative/eventing/refs/heads/main/config/core/resources/channel.yaml",
+				PackageName: "widgets",
+				SourceURL:   srv.URL + "/commented-widget.yaml",
 			},
 			want: 1,
 		},
 	}
 
 	for _, test := range tests {
-		t.Run("GenerateComponents", func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
+			testGenerateComponents(t, test.ghPackageManager, test.want)
+		})
+	}
+}
 
-			pkg, err := test.ghPackageManager.GetPackage()
+// TestGenerateCompFromGitHub_GitSource reads the repository's releases page on
+// github.com and clones the repository to generate components from an archive of
+// CRDs in it.
+func TestGenerateCompFromGitHub_GitSource(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+
+	testGenerateComponents(t, GitHubPackageManager{
+		PackageName: "acm-controller",
+		SourceURL:   "git://github.com/MUzairS15/WASM-filters/main/chart.tar.gz",
+	}, 14)
+}
+
+func testGenerateComponents(t *testing.T, ghPackageManager GitHubPackageManager, want int) {
+	t.Helper()
+
+	pkg, err := ghPackageManager.GetPackage()
+	if err != nil {
+		t.Fatalf("error while getting package: %v", err)
+	}
+	// Without this, a source that yields nothing passes when want is 0.
+	if ghPackage, ok := pkg.(GitHubPackage); !ok || len(ghPackage.manifest) == 0 {
+		t.Fatal("package holds no manifests")
+	}
+	comps, err := pkg.GenerateComponents("")
+	if err != nil {
+		t.Fatalf("error while generating components: %v", err)
+	}
+	// Write each component to a temporary directory: the test checks that
+	// generation and serialization succeed, and must never rewrite files
+	// in the source tree.
+	outDir := t.TempDir()
+	for _, comp := range comps {
+		if comp.Model == nil {
+			t.Errorf("component %s has nil Model", comp.Component.Kind)
+			continue
+		}
+		dirName := filepath.Join(outDir, comp.Model.Name)
+		if err := os.MkdirAll(dirName, fs.ModePerm); err != nil {
+			t.Fatalf("error creating dir at %s: %v", dirName, err)
+		}
+		byt, err := json.MarshalIndent(comp, "", "")
+		if err != nil {
+			t.Errorf("error marshaling %s: %v", comp.Component.Kind, err)
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(dirName, comp.Component.Kind+".json"), byt, 0o600); err != nil {
+			t.Errorf("error writing file for %s: %v", comp.Component.Kind, err)
+		}
+	}
+	if len(comps) != want {
+		t.Errorf("generated %d components, want %d", len(comps), want)
+	}
+}
+
+func TestExtractRepoDetailsFromSourceURL(t *testing.T) {
+	type details struct{ owner, repo, branch, root string }
+	tests := []struct {
+		name      string
+		sourceURL string
+		want      details
+		wantErr   bool
+	}{
+		{
+			name:      "file at the root",
+			sourceURL: "git://github.com/owner/repo/main/chart.tar.gz",
+			want:      details{"owner", "repo", "main", "chart.tar.gz"},
+		},
+		{
+			name:      "nested path is kept whole",
+			sourceURL: "git://github.com/owner/repo/main/config/crd/widget.yaml",
+			want:      details{"owner", "repo", "main", "config/crd/widget.yaml"},
+		},
+		{
+			name:      "path missing",
+			sourceURL: "git://github.com/owner/repo/main",
+			wantErr:   true,
+		},
+		{
+			name:      "branch and path missing",
+			sourceURL: "git://github.com/owner/repo",
+			wantErr:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sourceURL, err := url.Parse(tt.sourceURL)
 			if err != nil {
-				t.Errorf("error while getting package: %v", err)
-				return
+				t.Fatalf("parse %q: %v", tt.sourceURL, err)
 			}
-			comps, err := pkg.GenerateComponents("")
-			if err != nil {
-				fmt.Println(err)
-				t.Errorf("error while generating components: %v", err)
-				return
+			var got details
+			got.owner, got.repo, got.branch, got.root, err = GitRepo{URL: sourceURL}.extractRepoDetailsFromSourceURL()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
 			}
-			// Write each component to a temporary directory: the test checks that
-			// generation and serialization succeed, and must never rewrite files
-			// in the source tree.
-			outDir := t.TempDir()
-			for _, comp := range comps {
-				if comp.Model == nil {
-					t.Errorf("component %s has nil Model", comp.Component.Kind)
-					continue
-				}
-				dirName := filepath.Join(outDir, comp.Model.Name)
-				if err := os.MkdirAll(dirName, fs.ModePerm); err != nil {
-					t.Errorf("error creating dir at %s: %v", dirName, err)
-					return
-				}
-				byt, err := json.MarshalIndent(comp, "", "")
-				if err != nil {
-					t.Errorf("error marshaling %s: %v", comp.Component.Kind, err)
-					continue
-				}
-				if err := os.WriteFile(filepath.Join(dirName, comp.Component.Kind+".json"), byt, 0o600); err != nil {
-					t.Errorf("error writing file for %s: %v", comp.Component.Kind, err)
-				}
-			}
-			t.Log("generated ", len(comps), "want: ", test.want)
-			if len(comps) != test.want {
-				t.Errorf("generated %d, want %d", len(comps), test.want)
-				return
+			if got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
 	}

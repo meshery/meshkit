@@ -91,8 +91,8 @@ func (h *ChannelBrokerHandler) CloseConnection() {
 		for queue, ch := range qstorage {
 			// Closing directly is safe: CloseConnection and Unsubscribe both hold
 			// h.mu and delete the key after closing, so a channel is never closed
-			// twice. A non-blocking IsClosed check would instead consume a buffered
-			// message and skip the close, leaking the delivery goroutine.
+			// twice. A non-blocking IsClosed check could consume and
+			// discard a buffered message before the delivery goroutine receives it.
 			close(ch)
 			delete(qstorage, queue)
 		}

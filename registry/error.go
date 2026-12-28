@@ -8,8 +8,8 @@ import (
 )
 
 var (
-	ErrAppendToSheetCode          = "meshkit-11302"
-	ErrUpdateToSheetCode          = "meshkit-11303"
+	ErrAppendToSheetCode          = "meshkit-11368"
+	ErrUpdateToSheetCode          = "meshkit-11369"
 	ErrGeneratesModelCode         = "meshkit-11305"
 	ErrCSVFileNotFoundCode        = "meshkit-11307"
 	ErrUpdateComponentsCode       = "meshkit-11308"
@@ -48,7 +48,7 @@ func ErrUpdateComponent(err error, modelName, compName string) error {
 }
 
 func ErrGenerateComponent(err error, modelName, compName string) error {
-	return errors.New(ErrGeneratesComponentCode, errors.Alert, []string{"error generating comp %s of model %s", compName, modelName}, []string{err.Error()}, []string{}, []string{})
+	return errors.New(ErrGeneratesComponentCode, errors.Alert, []string{fmt.Sprintf("error generating comp %s of model %s", compName, modelName)}, []string{err.Error()}, []string{}, []string{})
 }
 
 func ErrUpdateRelationshipFile(err error) error {

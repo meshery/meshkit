@@ -18,7 +18,9 @@ Meshery Cloud, adapters, operators, CLIs) depends on it, so changes fan out down
 ## Critical Rules
 
 - **Structured errors**: concrete errors in each package's `error.go`; code symbols match
-  `^Err[A-Z].+Code$`; create with `errors.NewV2(...)`; keep description/cause/remediation text as string literals.
+  `^Err[A-Z].+Code$`; create with `errors.New(...)` by default;
+  use `errors.NewV2(...)` only to attach structured `AdditionalInfo` and `errors.NewV3(...)` for causes that each need
+  their own remediations (see [errors](docs/agent-instructions/errors.md)); keep description/cause/remediation text as string literals.
   After adding or modifying errors, run `make errorutil` (reads `helpers/component_info.json`, emits artifacts under `helpers/`).
 - **Ecosystem ownership**: MeshKit owns shared errors, logging, and common utilities for the ecosystem -
   downstream repos must not duplicate them. Shared data and API contracts belong in `meshery/schemas`, not here.

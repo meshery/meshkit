@@ -5,7 +5,6 @@ import (
 
 	"github.com/meshery/meshkit/errors"
 	"github.com/meshery/meshkit/utils"
-	kubeerror "k8s.io/apimachinery/pkg/api/errors"
 )
 
 var (
@@ -39,6 +38,9 @@ var (
 	ErrInvalidAPIServer                   = errors.New(ErrInvalidAPIServerCode, errors.Alert, []string{"Invalid API Server URL"}, []string{}, []string{}, []string{})
 	ErrRestConfigFromKubeConfigCode       = "meshkit-11205"
 	ErrGetClusterIDCode                   = "meshkit-11353"
+	ErrInvalidTargetKubeVersionCode       = "meshkit-11387"
+	ErrDecodeManifestLifecycleCode        = "meshkit-11388"
+	ErrAPILifecycleCatalogCode            = "meshkit-11389"
 )
 
 func ErrApplyManifest(err error) error {
@@ -47,8 +49,7 @@ func ErrApplyManifest(err error) error {
 	probable := []string{"Manifest could be invalid"}
 	remedy := []string{"Make sure manifest yaml is valid"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -68,8 +69,7 @@ func ErrServiceDiscovery(err error) error {
 	remedy := []string{"Make sure the endpoint is reachable"}
 
 	// If this is a Kubernetes status error, get more specific error details
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -87,8 +87,7 @@ func ErrApplyHelmChart(err error) error {
 	probable := []string{"Chart could be invalid"}
 	remedy := []string{"Make sure to apply valid chart"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -106,8 +105,7 @@ func ErrNewKubeClient(err error) error {
 	probable := []string{"Kubernetes config is not accessible to meshery or not valid"}
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -125,8 +123,7 @@ func ErrNewDynClient(err error) error {
 	probable := []string{"Kubernetes config is not accessible to meshery or not valid"}
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -144,8 +141,7 @@ func ErrNewDiscovery(err error) error {
 	probable := []string{"Discovery resource is invalid or doesnt exist"}
 	remedy := []string{"Makes sure the you input valid resource for discovery"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -163,8 +159,7 @@ func ErrNewInformer(err error) error {
 	probable := []string{"Informer is invalid or doesnt exist"}
 	remedy := []string{"Makes sure the you input valid resource for the informer"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -182,8 +177,7 @@ func ErrLoadConfig(err error) error {
 	probable := []string{"Kubernetes config is not accessible to meshery or not valid"}
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -201,8 +195,7 @@ func ErrValidateConfig(err error) error {
 	probable := []string{"Kubernetes config is not accessible to meshery or not valid"}
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
-	if utils.IsErrKubeStatusErr(err) {
-		statusErr := err.(*kubeerror.StatusError)
+	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
 	}
 
@@ -262,8 +255,7 @@ func ErrGetClusterID(err error) error {
 		nil,
 	)
 	if err != nil {
-		if utils.IsErrKubeStatusErr(err) {
-			statusErr := err.(*kubeerror.StatusError)
+		if statusErr, ok := utils.AsKubeStatusErr(err); ok {
 			short, long, probable, remedy := utils.ParseKubeStatusErr(statusErr)
 			if len(short) > 0 {
 				e.ShortDescription = short
@@ -280,6 +272,58 @@ func ErrGetClusterID(err error) error {
 		} else {
 			e.LongDescription = append(e.LongDescription, err.Error())
 		}
+	}
+	return e
+}
+
+// ErrInvalidTargetKubeVersion returns a structured error when the target
+// Kubernetes version passed to CheckDeprecatedAPIs is invalid or outside the
+// embedded lifecycle catalogue's supported range.
+func ErrInvalidTargetKubeVersion(target, minVersion, maxVersion string) error {
+	e := errors.New(
+		ErrInvalidTargetKubeVersionCode,
+		errors.Alert,
+		[]string{"Invalid or unsupported target Kubernetes version"},
+		[]string{"The target Kubernetes version must be a supported major.minor release within the embedded lifecycle catalogue range"},
+		[]string{"The target version string is empty, malformed, includes a prerelease or build suffix, or falls outside the supported version range."},
+		[]string{"Provide an explicit Kubernetes version in major.minor or major.minor.patch format (with optional leading 'v') within the catalogue's supported range."},
+	)
+	e.LongDescription = append(e.LongDescription, fmt.Sprintf("received target version %q; supported range is %s to %s", target, minVersion, maxVersion))
+	return e
+}
+
+// ErrDecodeManifestLifecycle returns a structured error when a non-empty
+// manifest document cannot be decoded while checking API lifecycles.
+func ErrDecodeManifestLifecycle(documentIndex int, err error) error {
+	e := errors.New(
+		ErrDecodeManifestLifecycleCode,
+		errors.Alert,
+		[]string{"Failed to decode manifest document for API lifecycle check"},
+		[]string{"A non-empty YAML or JSON document in the manifest stream could not be decoded into a Kubernetes resource"},
+		[]string{"The document may contain invalid YAML/JSON syntax or be missing required apiVersion or kind fields."},
+		[]string{"Fix the syntax and ensure every non-empty document specifies valid apiVersion and kind fields, then retry the check."},
+	)
+	if err != nil {
+		e.LongDescription = append(e.LongDescription, fmt.Sprintf("document %d: %s", documentIndex, err.Error()))
+	} else {
+		e.LongDescription = append(e.LongDescription, fmt.Sprintf("document %d", documentIndex))
+	}
+	return e
+}
+
+// ErrAPILifecycleCatalog returns a structured error when the embedded API
+// lifecycle catalogue fails to load or fails integrity validation.
+func ErrAPILifecycleCatalog(err error) error {
+	e := errors.New(
+		ErrAPILifecycleCatalogCode,
+		errors.Alert,
+		[]string{"Failed to load Kubernetes API lifecycle catalogue"},
+		[]string{"The embedded Kubernetes API lifecycle catalogue could not be parsed or failed integrity validation"},
+		[]string{"The checked-in api_lifecycle_catalog.json file may be malformed or violate catalogue invariants."},
+		[]string{"Validate and fix utils/kubernetes/api_lifecycle_catalog.json and rerun the API lifecycle catalogue integrity tests."},
+	)
+	if err != nil {
+		e.LongDescription = append(e.LongDescription, err.Error())
 	}
 	return e
 }

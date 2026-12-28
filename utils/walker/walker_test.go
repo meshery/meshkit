@@ -3,6 +3,7 @@ package walker
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -270,7 +271,7 @@ func TestGitWalkTraversesLocalRepository(t *testing.T) {
 		dirs := map[string]struct{}{}
 
 		g := NewGit().
-			BaseURL("file://" + baseDir).
+			BaseURL(fileBaseURL(baseDir)).
 			Owner("owner").
 			Repo("sample").
 			Root("configs/**").
@@ -314,7 +315,7 @@ func TestGitWalkTraversesLocalRepository(t *testing.T) {
 		dirs := map[string]struct{}{}
 
 		g := NewGit().
-			BaseURL("file://" + baseDir).
+			BaseURL(fileBaseURL(baseDir)).
 			Owner("owner").
 			Repo("sample").
 			Root("configs").
@@ -352,7 +353,7 @@ func TestGitWalkTraversesLocalRepository(t *testing.T) {
 	t.Run("file root", func(t *testing.T) {
 		var intercepted File
 		g := NewGit().
-			BaseURL("file://" + baseDir).
+			BaseURL(fileBaseURL(baseDir)).
 			Owner("owner").
 			Repo("sample").
 			Root("configs/root.txt").
@@ -372,6 +373,153 @@ func TestGitWalkTraversesLocalRepository(t *testing.T) {
 			t.Errorf("expected file root content to be %q, got %q", "root file", intercepted.Content)
 		}
 	})
+
+	t.Run("path with hash", func(t *testing.T) {
+		hashDir := filepath.Join(t.TempDir(), "dir#with#hash")
+		repo := filepath.Join(hashDir, "owner", "hash-sample")
+		createCommittedRepo(t, repo, map[string]string{
+			"test.txt": "content with hash path",
+		})
+
+		var intercepted File
+		g := NewGit().
+			BaseURL(fileBaseURL(hashDir)).
+			Owner("owner").
+			Repo("hash-sample").
+			RegisterFileInterceptor(func(file File) error {
+				intercepted = file
+				return nil
+			})
+
+		if err := g.Walk(); err != nil {
+			t.Fatalf("Walk() returned error: %v", err)
+		}
+
+		if intercepted.Name != "test.txt" {
+			t.Errorf("expected test.txt, got %q", intercepted.Name)
+		}
+		if intercepted.Content != "content with hash path" {
+			t.Errorf("expected %q, got %q", "content with hash path", intercepted.Content)
+		}
+	})
+}
+
+func TestGitRecursiveWalkSkipsOversizedFiles(t *testing.T) {
+	baseDir := t.TempDir()
+	repoPath := filepath.Join(baseDir, "owner", "oversize")
+	createCommittedRepo(t, repoPath, map[string]string{
+		"manifests/small.yaml": "apiVersion: v1\nkind: Service\n",
+		"manifests/big.yaml":   strings.Repeat("x", 512),
+	})
+
+	var mu sync.Mutex
+	got := map[string]string{}
+	g := NewGit().
+		BaseURL(fileBaseURL(baseDir)).
+		Owner("owner").
+		Repo("oversize").
+		Root("/**").
+		MaxFileSize(128).
+		AllowedExtensions([]string{".yaml"}).
+		RegisterFileInterceptor(func(file File) error {
+			mu.Lock()
+			defer mu.Unlock()
+			got[file.Name] = file.Content
+			return nil
+		})
+
+	if err := g.Walk(); err != nil {
+		t.Fatalf("recursive walk failed on an oversized file: %v", err)
+	}
+	if _, ok := got["small.yaml"]; !ok {
+		t.Errorf("expected the in-limit file to be intercepted, got %v", got)
+	}
+	if _, ok := got["big.yaml"]; ok {
+		t.Errorf("expected the oversized file to be skipped, got %v", got)
+	}
+}
+
+func TestGitWalkFilteredNonRecursive(t *testing.T) {
+	baseDir := t.TempDir()
+	repoPath := filepath.Join(baseDir, "owner", "filtered")
+	createCommittedRepo(t, repoPath, map[string]string{
+		"configs/app.yaml":  "yaml content",
+		"configs/data.json": "json content",
+		"configs/notes.txt": "txt content",
+	})
+
+	var mu sync.Mutex
+	files := map[string]string{}
+
+	g := NewGit().
+		BaseURL(fileBaseURL(baseDir)).
+		Owner("owner").
+		Repo("filtered").
+		Root("configs").
+		AllowedExtensions([]string{".yaml"}).
+		RegisterFileInterceptor(func(file File) error {
+			mu.Lock()
+			defer mu.Unlock()
+			files[file.Name] = file.Content
+			return nil
+		})
+
+	if err := g.Walk(); err != nil {
+		t.Fatalf("Walk() returned error: %v", err)
+	}
+
+	if len(files) != 1 {
+		t.Fatalf("expected 1 intercepted file with .yaml extension, got %d", len(files))
+	}
+	if files["app.yaml"] != "yaml content" {
+		t.Errorf("expected app.yaml content to be %q, got %q", "yaml content", files["app.yaml"])
+	}
+	if _, ok := files["data.json"]; ok {
+		t.Error("did not expect data.json to be intercepted")
+	}
+}
+
+func TestFileBaseURL(t *testing.T) {
+	// check that reserved characters like #, ?, and % are escaped properly
+	dirWithSpecialChars := filepath.Join(string(filepath.Separator)+"test", "dir#name", "sub?dir", "100%valid")
+	rawURL := fileBaseURL(dirWithSpecialChars)
+
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatalf("failed to parse generated file base url: %v", err)
+	}
+
+	if parsed.Scheme != "file" {
+		t.Errorf("expected scheme to be 'file', got %q", parsed.Scheme)
+	}
+
+	// # should be escaped as %23 and not treated as a fragment
+	if parsed.Fragment != "" {
+		t.Errorf("expected empty fragment, got %q", parsed.Fragment)
+	}
+	if !strings.Contains(rawURL, "%23") {
+		t.Errorf("expected url to contain escaped hash %%23, got %q", rawURL)
+	}
+
+	// ? should be escaped as %3F and not treated as query params
+	if parsed.RawQuery != "" {
+		t.Errorf("expected empty query, got %q", parsed.RawQuery)
+	}
+	if !strings.Contains(rawURL, "%3F") {
+		t.Errorf("expected url to contain escaped question mark %%3F, got %q", rawURL)
+	}
+}
+
+func fileBaseURL(dir string) string {
+	slashDir := filepath.ToSlash(dir)
+	if !strings.HasPrefix(slashDir, "/") {
+		slashDir = "/" + slashDir
+	}
+	u := url.URL{
+		Scheme: "file",
+		Path:   slashDir,
+	}
+	return u.String()
 }
 
 func createCommittedRepo(t *testing.T, repoPath string, files map[string]string) {
@@ -434,7 +582,7 @@ func addCommittedSymlink(t *testing.T, repoPath, link, target string) {
 		t.Fatalf("failed to create parent directory for %s: %v", link, err)
 	}
 	if err := os.Symlink(filepath.FromSlash(target), fullPath); err != nil {
-		t.Fatalf("failed to create symlink %s: %v", link, err)
+		requireSymlinkPrivilege(t, err, link)
 	}
 	if _, err := worktree.Add(link); err != nil {
 		t.Fatalf("failed to add %s to repo: %v", link, err)
@@ -444,6 +592,21 @@ func addCommittedSymlink(t *testing.T, repoPath, link, target string) {
 	}); err != nil {
 		t.Fatalf("failed to commit %s: %v", link, err)
 	}
+}
+
+// requireSymlinkPrivilege skips a test when the OS refuses to create a
+// symlink. Windows reserves that ability for processes running elevated or
+// holding the SeCreateSymbolicLinkPrivilege, so symlink-driven tests cannot
+// run there unprivileged.
+func requireSymlinkPrivilege(t *testing.T, err error, name string) {
+	t.Helper()
+	if err == nil {
+		return
+	}
+	if runtime.GOOS == "windows" {
+		t.Skipf("skipping: creating symlink %s requires privileges this process lacks: %v", name, err)
+	}
+	t.Fatalf("failed to create symlink %s: %v", name, err)
 }
 
 func TestGitCloneReferenceName(t *testing.T) {
@@ -540,7 +703,7 @@ func TestGitWalkHonoursConfiguredBranch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var intercepted File
 			g := NewGit().
-				BaseURL("file://" + baseDir).
+				BaseURL(fileBaseURL(baseDir)).
 				Owner("owner").
 				Repo("sample").
 				Root("configs/root.txt").
@@ -581,7 +744,7 @@ func TestGitWalkPathsMatchTheRouteTheCallerOptedInTo(t *testing.T) {
 		directories := []string{}
 		unreadable := []string{}
 		g := NewGit().
-			BaseURL("file://" + baseDir).
+			BaseURL(fileBaseURL(baseDir)).
 			Owner("owner").
 			Repo("sample").
 			Root("configs/**").
@@ -609,7 +772,7 @@ func TestGitWalkPathsMatchTheRouteTheCallerOptedInTo(t *testing.T) {
 	t.Run("clone-only callers keep the absolute clone path", func(t *testing.T) {
 		intercepted, directories, unreadable := walk(t, false)
 
-		underClone := filepath.Join(os.TempDir(), "sample") + string(os.PathSeparator)
+		underClone := filepath.Join(os.TempDir(), "meshkit-walker-")
 		if !filepath.IsAbs(intercepted.Path) {
 			t.Fatalf("expected an absolute path into the clone, got %q", intercepted.Path)
 		}
@@ -664,7 +827,8 @@ func TestGitCloneRouteFiltersOnlyWhenStandingInForTheTreesWalk(t *testing.T) {
 	// A clone standing in for a truncated Trees walk owes the caller the set
 	// that walk would have delivered. Every other clone - a non-github.com
 	// host, a registered directory interceptor - behaves as it always has,
-	// whether or not the caller enabled the hybrid crawl.
+	// whether or not the caller enabled the hybrid crawl, except that one
+	// entry the recursive walk cannot use no longer ends it.
 	baseDir := t.TempDir()
 	createCommittedRepo(t, filepath.Join(baseDir, "owner", "plain"), map[string]string{
 		"configs/deployment.yaml": "kind: ConfigMap",
@@ -678,7 +842,7 @@ func TestGitCloneRouteFiltersOnlyWhenStandingInForTheTreesWalk(t *testing.T) {
 
 	walker := func(repo string, delivered *[]string) *Git {
 		return NewGit().
-			BaseURL("file://" + baseDir).
+			BaseURL(fileBaseURL(baseDir)).
 			Owner("owner").
 			Repo(repo).
 			Root("configs/**").
@@ -730,13 +894,13 @@ func TestGitCloneRouteFiltersOnlyWhenStandingInForTheTreesWalk(t *testing.T) {
 		}
 	})
 
-	t.Run("an ordinary clone still fails on an oversized file", func(t *testing.T) {
-		_, err := walk(t, "oversized")
-		if err == nil {
-			t.Fatal("expected the walk to fail on a file over the size limit")
+	t.Run("an ordinary clone skips an oversized file", func(t *testing.T) {
+		delivered, err := walk(t, "oversized")
+		if err != nil {
+			t.Fatalf("expected an oversized file to be skipped, got error: %v", err)
 		}
-		if code := meshkiterrors.GetCode(err); code != ErrCloningRepoCode {
-			t.Fatalf("expected error code %q, got %q: %v", ErrCloningRepoCode, code, err)
+		if want := []string{"deployment.yaml"}; !reflect.DeepEqual(delivered, want) {
+			t.Errorf("expected only the in-limit file to be delivered as %v, got %v", want, delivered)
 		}
 	})
 
@@ -779,8 +943,9 @@ func TestGitSkipOnCloneFollowsLinksOnlyInsideTheRepositoryCopy(t *testing.T) {
 		"outside.yaml":  filepath.Join(outsidePath, "shared.yaml"),
 		"dangling.yaml": "missing.yaml",
 	} {
-		if err := os.Symlink(target, filepath.Join(clonePath, "configs", link)); err != nil {
-			t.Fatalf("failed to create symlink %s: %v", link, err)
+		fullLink := filepath.Join(clonePath, "configs", link)
+		if err := os.Symlink(target, fullLink); err != nil {
+			requireSymlinkPrivilege(t, err, link)
 		}
 	}
 
@@ -830,7 +995,7 @@ func TestGitCloneRouteSkipsSymlinksWhenStandingInForTheTreesWalk(t *testing.T) {
 
 	walker := func(root string, delivered *[]string) *Git {
 		return NewGit().
-			BaseURL("file://" + baseDir).
+			BaseURL(fileBaseURL(baseDir)).
 			Owner("owner").
 			Repo("linked").
 			Root(root).
@@ -892,7 +1057,7 @@ func TestGitWalkContextRespectsCancellation(t *testing.T) {
 	cancel()
 
 	err := NewGit().
-		BaseURL("file://" + baseDir).
+		BaseURL(fileBaseURL(baseDir)).
 		Owner("owner").
 		Repo("sample").
 		Root("configs").
@@ -958,22 +1123,17 @@ func TestGitCloneDirectoryIsNotReadableByOtherLocalUsers(t *testing.T) {
 
 	// A token makes private repositories clonable, so the working copy the
 	// clone checks out has to stay readable to this process alone for as long
-	// as it exists. Every clone gets the same treatment: the directory is
-	// scratch space no caller reads directly. Its parent, <tmp>/<repo>, is
-	// shared with every other user cloning a repository of that name, so it
-	// has to stay traversable - and the repository is named uniquely here so
-	// that this walk is the one creating it.
+	// as it exists. os.MkdirTemp creates it directly under os.TempDir() with
+	// owner-only (0o700) permissions and no shared <tmp>/<repo> parent.
 	baseDir := t.TempDir()
 	repoName := fmt.Sprintf("meshkit-walker-perms-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(os.TempDir(), repoName)) })
 	repoPath := filepath.Join(baseDir, "owner", repoName)
 	createCommittedRepo(t, repoPath, map[string]string{"configs/child.yml": "kind: ConfigMap"})
 
 	var clonePath string
 	var cloneMode os.FileMode
-	var parentMode os.FileMode
 	err := NewGit().
-		BaseURL("file://" + baseDir).
+		BaseURL(fileBaseURL(baseDir)).
 		Owner("owner").
 		Repo(repoName).
 		Root("configs/**").
@@ -990,14 +1150,6 @@ func TestGitCloneDirectoryIsNotReadableByOtherLocalUsers(t *testing.T) {
 				return err
 			}
 			cloneMode = info.Mode().Perm()
-
-			// The parent is shared with every other user's clones of a
-			// repository of the same name, so it has to stay traversable.
-			parentInfo, err := os.Stat(filepath.Dir(clonePath))
-			if err != nil {
-				return err
-			}
-			parentMode = parentInfo.Mode().Perm()
 			return nil
 		}).
 		Walk()
@@ -1008,28 +1160,20 @@ func TestGitCloneDirectoryIsNotReadableByOtherLocalUsers(t *testing.T) {
 	if clonePath == "" {
 		t.Fatal("expected the walk to intercept a directory inside the clone")
 	}
-	if !strings.HasPrefix(clonePath, filepath.Join(os.TempDir(), repoName)+string(os.PathSeparator)) {
+	if !strings.HasPrefix(clonePath, filepath.Join(os.TempDir(), "meshkit-walker-")) {
 		t.Fatalf("expected the clone to sit under the temporary directory, got %q", clonePath)
+	}
+	if !strings.HasPrefix(filepath.Base(clonePath), "meshkit-walker-") {
+		t.Fatalf("expected the clone directory to use the meshkit-walker-* prefix, got %q", clonePath)
+	}
+	if _, err := os.Stat(filepath.Join(os.TempDir(), repoName)); !os.IsNotExist(err) {
+		t.Errorf("expected no shared parent directory %q to be created, stat err=%v", filepath.Join(os.TempDir(), repoName), err)
 	}
 	if cloneMode&0o077 != 0 {
 		t.Errorf("expected the clone directory to deny group and other access, got %#o", cloneMode)
 	}
 	if cloneMode&0o700 != 0o700 {
 		t.Errorf("expected the clone directory to stay fully accessible to its owner, got %#o", cloneMode)
-	}
-	// mkdir masks the requested mode with the process umask, so the parent is
-	// held against a directory created here the same ordinary way rather than
-	// against fixed bits: what matters is that it was not tightened.
-	control := filepath.Join(t.TempDir(), "control")
-	if err := os.MkdirAll(control, 0o755); err != nil {
-		t.Fatalf("failed to create the control directory: %v", err)
-	}
-	controlInfo, err := os.Stat(control)
-	if err != nil {
-		t.Fatalf("failed to read the control directory: %v", err)
-	}
-	if want := controlInfo.Mode().Perm(); parentMode != want {
-		t.Errorf("expected the shared parent directory to keep the ordinary directory mode %#o, got %#o", want, parentMode)
 	}
 }
 
@@ -1056,7 +1200,7 @@ func createCommittedRepoWithLinks(t *testing.T, repoPath string, files map[strin
 			t.Fatalf("failed to create parent directory for %s: %v", name, err)
 		}
 		if err := os.Symlink(target, fullPath); err != nil {
-			t.Fatalf("failed to create symlink %s: %v", name, err)
+			requireSymlinkPrivilege(t, err, name)
 		}
 		if _, err := worktree.Add(name); err != nil {
 			t.Fatalf("failed to add %s to repo: %v", name, err)
@@ -1074,6 +1218,43 @@ func createCommittedRepoWithLinks(t *testing.T, repoPath string, files map[strin
 	}
 }
 
+func TestRecursiveCloneSkipsADirectorySymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("committed symlinks are not checked out as links on Windows")
+	}
+
+	// WalkDir reports a symlink as a non-directory whatever it points at, so
+	// a committed link to a directory reaches the file side of the recursive
+	// walk. Reading it would open the target directory and fail the whole
+	// import, losing the valid manifest beside it.
+	baseDir := t.TempDir()
+	repoPath := filepath.Join(baseDir, "owner", "nestedlink")
+	createCommittedRepoWithLinks(t, repoPath, map[string]string{
+		"definitions/service.yaml": "kind: Service",
+		"shared/shared.yaml":       "kind: ConfigMap",
+	}, map[string]string{
+		"definitions/charts/latest": "../../shared",
+	})
+
+	delivered := []string{}
+	err := clonewalkContext(context.Background(), NewGit().
+		BaseURL(fileBaseURL(baseDir)).
+		Owner("owner").
+		Repo("nestedlink").
+		Root("definitions/**").
+		RegisterFileInterceptor(func(file File) error {
+			delivered = append(delivered, filepath.Base(file.Path))
+			return nil
+		}), false)
+	if err != nil {
+		t.Fatalf("expected the walk to skip a directory symlink and carry on, got error: %v", err)
+	}
+	want := []string{"service.yaml"}
+	if !reflect.DeepEqual(delivered, want) {
+		t.Errorf("expected the walk to deliver only %v, got %v", want, delivered)
+	}
+}
+
 func TestGitCloneWalkReadsALinkedRootOnlyWhenItStaysInsideTheRepository(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("committed symlinks are not checked out as links on Windows")
@@ -1087,7 +1268,7 @@ func TestGitCloneWalkReadsALinkedRootOnlyWhenItStaysInsideTheRepository(t *testi
 	// the copy is walked as usual.
 	baseDir := t.TempDir()
 
-	// The clone lands at <tmp>/<repo>/<nanos>, so this target sits two levels
+	// The clone lands at <tmp>/meshkit-walker-*, so this target sits one level
 	// above it - outside the copy, while still inside the temporary directory.
 	escapeName := fmt.Sprintf("meshkit-walker-escape-%d", time.Now().UnixNano())
 	escapePath := filepath.Join(os.TempDir(), escapeName)
@@ -1103,7 +1284,7 @@ func TestGitCloneWalkReadsALinkedRootOnlyWhenItStaysInsideTheRepository(t *testi
 		filepath.Join(baseDir, "owner", "sample"),
 		map[string]string{"inside/app.yaml": "kind: ConfigMap"},
 		map[string]string{
-			"escaping":     filepath.Join("..", "..", escapeName),
+			"escaping":     filepath.Join("..", escapeName),
 			"unresolvable": filepath.Join("missing", "target"),
 			"contained":    "inside",
 		},
@@ -1114,7 +1295,7 @@ func TestGitCloneWalkReadsALinkedRootOnlyWhenItStaysInsideTheRepository(t *testi
 
 		delivered := []string{}
 		err := NewGit().
-			BaseURL("file://" + baseDir).
+			BaseURL(fileBaseURL(baseDir)).
 			Owner("owner").
 			Repo("sample").
 			Root(root).
@@ -1181,7 +1362,7 @@ func TestGitCloneWalkReadsAFileRootOnlyWhenItStaysInsideTheRepository(t *testing
 	// directory one, with no symlink involved.
 	baseDir := t.TempDir()
 
-	// The clone lands at <tmp>/<repo>/<nanos>, so this file sits two levels
+	// The clone lands at <tmp>/meshkit-walker-*, so this file sits one level
 	// above it - outside the copy, while still inside the temporary directory.
 	escapeName := fmt.Sprintf("meshkit-walker-file-escape-%d", time.Now().UnixNano())
 	escapePath := filepath.Join(os.TempDir(), escapeName)
@@ -1202,7 +1383,7 @@ func TestGitCloneWalkReadsAFileRootOnlyWhenItStaysInsideTheRepository(t *testing
 
 		delivered := []string{}
 		err := NewGit().
-			BaseURL("file://" + baseDir).
+			BaseURL(fileBaseURL(baseDir)).
 			Owner("owner").
 			Repo("sample").
 			Root(root).
@@ -1215,7 +1396,7 @@ func TestGitCloneWalkReadsAFileRootOnlyWhenItStaysInsideTheRepository(t *testing
 	}
 
 	t.Run("a file root traversing outside the copy is refused", func(t *testing.T) {
-		delivered, err := walk(t, filepath.Join("..", "..", escapeName, "secret.yaml"))
+		delivered, err := walk(t, filepath.Join("..", escapeName, "secret.yaml"))
 		if err == nil {
 			t.Fatal("expected a file root reaching outside the repository copy to fail")
 		}
@@ -1257,7 +1438,7 @@ func TestStandInCloneRefusesAnOversizeExactFileRoot(t *testing.T) {
 
 		delivered := []string{}
 		g := NewGit().
-			BaseURL("file://" + baseDir).
+			BaseURL(fileBaseURL(baseDir)).
 			Owner("owner").
 			Repo("sample").
 			MaxFileSize(limit).
@@ -1316,7 +1497,7 @@ func TestStandInCloneRefusesASymlinkedRootItCannotContain(t *testing.T) {
 		t.Run(root+" is refused", func(t *testing.T) {
 			delivered := []string{}
 			g := NewGit().
-				BaseURL("file://" + baseDir).
+				BaseURL(fileBaseURL(baseDir)).
 				Owner("owner").
 				Repo("sample").
 				Root(root).
@@ -1359,7 +1540,7 @@ func TestStandInCloneRefusesARecursiveSymlinkedRoot(t *testing.T) {
 
 		delivered := []string{}
 		g := NewGit().
-			BaseURL("file://" + baseDir).
+			BaseURL(fileBaseURL(baseDir)).
 			Owner("owner").
 			Repo("sample").
 			Root("charts/**").
@@ -1398,4 +1579,112 @@ func TestStandInCloneRefusesARecursiveSymlinkedRoot(t *testing.T) {
 			t.Errorf("expected nothing to be delivered, got %v", delivered)
 		}
 	})
+}
+
+func TestCloneWalkTempDirIsolationAndCleanup(t *testing.T) {
+	// Uses t.Setenv for TMPDIR/TEMP/TMP, so this test must not run in parallel.
+	outerTmp, err := os.MkdirTemp("", "meshkit-walker-outer-*")
+	if err != nil {
+		t.Fatalf("failed to create outer temp dir: %v", err)
+	}
+	t.Cleanup(func() {
+		// On Windows, go-git writes read-only pack/object files that block os.RemoveAll.
+		_ = filepath.WalkDir(outerTmp, func(p string, d os.DirEntry, walkErr error) error {
+			if walkErr == nil && !d.IsDir() {
+				_ = os.Chmod(p, 0o600)
+			}
+			return nil
+		})
+		_ = os.RemoveAll(outerTmp)
+	})
+	isolatedTmp := filepath.Join(outerTmp, "tmp")
+	if err := os.Mkdir(isolatedTmp, 0o700); err != nil {
+		t.Fatalf("failed to create isolated temp dir: %v", err)
+	}
+	t.Setenv("TMPDIR", isolatedTmp)
+	t.Setenv("TEMP", isolatedTmp)
+	t.Setenv("TMP", isolatedTmp)
+
+	baseDir := filepath.Join(isolatedTmp, "src")
+	repoName := "sample-repo"
+	repoPath := filepath.Join(baseDir, "owner", repoName)
+	createCommittedRepo(t, repoPath, map[string]string{"configs/a.yml": "kind: ConfigMap\n"})
+
+	// Build a file:// base URL that works on both POSIX (/tmp/...) and Windows (C:\...).
+	baseURL := "file://" + filepath.ToSlash(baseDir)
+	if !strings.HasPrefix(filepath.ToSlash(baseDir), "/") {
+		baseURL = "file:///" + filepath.ToSlash(baseDir)
+	}
+
+	// 1. Concurrent walks of the same repository must not collide on clonePath.
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := NewGit().
+				BaseURL(baseURL).
+				Owner("owner").
+				Repo(repoName).
+				Root("configs/**").
+				RegisterFileInterceptor(func(File) error { return nil }).
+				Walk()
+			if err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Walk() failed unexpectedly: %v", err)
+	}
+
+	// 2. Failed walk (non-existent repo) must leave no leftover directory behind.
+	if err := NewGit().
+		BaseURL(baseURL).
+		Owner("owner").
+		Repo("does-not-exist").
+		Root("configs/**").
+		RegisterFileInterceptor(func(File) error { return nil }).
+		Walk(); err == nil {
+		t.Fatal("expected Walk() to fail for non-existent repo")
+	}
+
+	// 3. Unsanitized repo names containing path traversal must not create dirs outside os.TempDir().
+	if err := NewGit().
+		BaseURL(baseURL).
+		Owner("owner").
+		Repo("../escaped-repo").
+		Root("configs/**").
+		RegisterFileInterceptor(func(File) error { return nil }).
+		Walk(); err == nil {
+		t.Fatal("expected Walk() to fail for traversal repo name")
+	}
+	escaped := filepath.Join(outerTmp, "escaped-repo")
+	if _, err := os.Stat(escaped); !os.IsNotExist(err) {
+		t.Fatalf("expected traversal path %q not to be created, stat err=%v", escaped, err)
+	}
+
+	// Verify no shared parent directories keyed by g.repo exist, and on POSIX
+	// verify isolatedTmp contains only the source fixture directory.
+	for _, name := range []string{repoName, "does-not-exist", "escaped-repo"} {
+		if _, err := os.Stat(filepath.Join(isolatedTmp, name)); !os.IsNotExist(err) {
+			t.Fatalf("expected no repo-named dir %q in isolated temp dir, stat err=%v", name, err)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		entries, err := os.ReadDir(isolatedTmp)
+		if err != nil {
+			t.Fatalf("failed to read isolated temp dir: %v", err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "src" {
+			names := make([]string, 0, len(entries))
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			t.Fatalf("expected only [src] in isolated temp dir, got %v", names)
+		}
+	}
 }

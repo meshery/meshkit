@@ -38,7 +38,7 @@ var (
 	ErrInvalidHelmChartCode                        = "meshkit-11292"
 	ErrInvalidDockerComposeCode                    = "meshkit-11293"
 	ErrInvalidKustomizationCode                    = "meshkit-11294"
-	ErrUncompressedTarCode                         = "meshkit-11305"
+	ErrUncompressedTarCode                         = "meshkit-11365"
 	ErrFileTypeNotSupportedForDesignConversionCode = "meshkit-11300"
 )
 
@@ -180,7 +180,7 @@ func ErrFailedToIdentifyFile(fileName string, fileExt string, identificationTrac
 	validTypes := slices.Collect(maps.Keys(identificationTrace))
 
 	sdescription := []string{
-		"The  file '%s' could not be identified as a supported type",
+		fmt.Sprintf("The file '%s' could not be identified as a supported type", fileName),
 	}
 
 	// Build a detailed trace of identification attempts

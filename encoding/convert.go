@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 
-	"gopkg.in/yaml.v3"
+	"github.com/meshery/meshkit/internal/yamlwrite"
+	// gopkg.in/yaml.v3 drops a line break at the start of a text.
+	"go.yaml.in/yaml/v3"
 )
 
 // ToYaml converts input JSON (or YAML) data into YAML while preserving key order.
@@ -12,9 +14,9 @@ import (
 // maps do not preserve field order.
 func ToYaml(data []byte) ([]byte, error) {
 	var out yaml.Node
-	err := Unmarshal(data, &out)
+	err := yaml.Unmarshal(data, &out)
 	if err != nil {
-		return nil, err
+		return nil, ErrDecodeYaml(err)
 	}
 
 	if len(out.Content) == 0 {
@@ -36,6 +38,9 @@ func ToYaml(data []byte) ([]byte, error) {
 // instead of one single inline line that looks like JSON.
 func setBlockStyle(n *yaml.Node) {
 	n.Style = 0 // Reset style to default (block style).
+	// A text that starts with a tab and spans lines would become a literal
+	// block that cannot be read back.
+	yamlwrite.QuoteTabLedBlock(n)
 	for _, child := range n.Content {
 		setBlockStyle(child)
 	}

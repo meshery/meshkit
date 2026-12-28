@@ -1,0 +1,1056 @@
+{
+  "catalogVersion": "k8s-1.16-to-1.34",
+  "minVersion": "1.16",
+  "maxVersion": "1.34",
+  "sourceUrl": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/",
+  "entries": [
+    {
+      "group": "extensions",
+      "version": "v1beta1",
+      "kind": "Scale",
+      "deprecatedIn": "1.2",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "autoscaling",
+        "version": "v1",
+        "kind": "Scale"
+      },
+      "guidance": "Migrate clients to autoscaling/v1 Scale.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/extensions/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "apps",
+      "version": "v1beta1",
+      "kind": "ControllerRevision",
+      "deprecatedIn": "1.8",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "apps",
+        "version": "v1",
+        "kind": "ControllerRevision"
+      },
+      "guidance": "Migrate manifests to apps/v1 ControllerRevision (available since v1.9).",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/apps/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "apps",
+      "version": "v1beta1",
+      "kind": "Deployment",
+      "deprecatedIn": "1.8",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "apps",
+        "version": "v1",
+        "kind": "Deployment"
+      },
+      "guidance": "Migrate manifests to apps/v1 Deployment. spec.selector is required and immutable, spec.rollbackTo is removed, and spec.revisionHistoryLimit defaults to 10.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#deployment-v116"
+    },
+    {
+      "group": "apps",
+      "version": "v1beta1",
+      "kind": "DeploymentRollback",
+      "deprecatedIn": "1.8",
+      "removedIn": "1.16",
+      "guidance": "No direct API replacement; apps/v1beta1 DeploymentRollback was removed in v1.16. Use Deployment revision rollbacks via apps/v1 Deployment.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/apps/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "apps",
+      "version": "v1beta1",
+      "kind": "Scale",
+      "deprecatedIn": "1.8",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "autoscaling",
+        "version": "v1",
+        "kind": "Scale"
+      },
+      "guidance": "Migrate clients to autoscaling/v1 Scale.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/apps/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "apps",
+      "version": "v1beta1",
+      "kind": "StatefulSet",
+      "deprecatedIn": "1.8",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "apps",
+        "version": "v1",
+        "kind": "StatefulSet"
+      },
+      "guidance": "Migrate manifests to apps/v1 StatefulSet. spec.selector is required and immutable, and spec.updateStrategy.type defaults to RollingUpdate.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#statefulset-v116"
+    },
+    {
+      "group": "extensions",
+      "version": "v1beta1",
+      "kind": "DaemonSet",
+      "deprecatedIn": "1.8",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "apps",
+        "version": "v1",
+        "kind": "DaemonSet"
+      },
+      "guidance": "Migrate manifests to apps/v1 DaemonSet. spec.selector is required and immutable, spec.templateGeneration is removed, and spec.updateStrategy.type defaults to RollingUpdate.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#daemonset-v116"
+    },
+    {
+      "group": "extensions",
+      "version": "v1beta1",
+      "kind": "Deployment",
+      "deprecatedIn": "1.8",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "apps",
+        "version": "v1",
+        "kind": "Deployment"
+      },
+      "guidance": "Migrate manifests to apps/v1 Deployment. spec.selector is required and immutable, spec.rollbackTo is removed, and default values changed for progressDeadlineSeconds, revisionHistoryLimit, maxSurge, and maxUnavailable.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#deployment-v116"
+    },
+    {
+      "group": "extensions",
+      "version": "v1beta1",
+      "kind": "DeploymentRollback",
+      "deprecatedIn": "1.8",
+      "removedIn": "1.16",
+      "guidance": "No direct API replacement; extensions/v1beta1 DeploymentRollback was removed in v1.16. Use Deployment revision rollbacks via apps/v1 Deployment.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/extensions/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "extensions",
+      "version": "v1beta1",
+      "kind": "ReplicaSet",
+      "deprecatedIn": "1.8",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "apps",
+        "version": "v1",
+        "kind": "ReplicaSet"
+      },
+      "guidance": "Migrate manifests to apps/v1 ReplicaSet. spec.selector is required and immutable.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#replicaset-v116"
+    },
+    {
+      "group": "apps",
+      "version": "v1beta2",
+      "kind": "ControllerRevision",
+      "deprecatedIn": "1.9",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "apps",
+        "version": "v1",
+        "kind": "ControllerRevision"
+      },
+      "guidance": "Migrate manifests to apps/v1 ControllerRevision (available since v1.9).",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/apps/v1beta2/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "apps",
+      "version": "v1beta2",
+      "kind": "DaemonSet",
+      "deprecatedIn": "1.9",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "apps",
+        "version": "v1",
+        "kind": "DaemonSet"
+      },
+      "guidance": "Migrate manifests to apps/v1 DaemonSet. spec.selector is required and immutable, and spec.templateGeneration is removed.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#daemonset-v116"
+    },
+    {
+      "group": "apps",
+      "version": "v1beta2",
+      "kind": "Deployment",
+      "deprecatedIn": "1.9",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "apps",
+        "version": "v1",
+        "kind": "Deployment"
+      },
+      "guidance": "Migrate manifests to apps/v1 Deployment. spec.selector is required and immutable, and spec.rollbackTo is removed.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#deployment-v116"
+    },
+    {
+      "group": "apps",
+      "version": "v1beta2",
+      "kind": "ReplicaSet",
+      "deprecatedIn": "1.9",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "apps",
+        "version": "v1",
+        "kind": "ReplicaSet"
+      },
+      "guidance": "Migrate manifests to apps/v1 ReplicaSet. spec.selector is required and immutable.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#replicaset-v116"
+    },
+    {
+      "group": "apps",
+      "version": "v1beta2",
+      "kind": "Scale",
+      "deprecatedIn": "1.9",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "autoscaling",
+        "version": "v1",
+        "kind": "Scale"
+      },
+      "guidance": "Migrate clients to autoscaling/v1 Scale.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/apps/v1beta2/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "apps",
+      "version": "v1beta2",
+      "kind": "StatefulSet",
+      "deprecatedIn": "1.9",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "apps",
+        "version": "v1",
+        "kind": "StatefulSet"
+      },
+      "guidance": "Migrate manifests to apps/v1 StatefulSet. spec.selector is required and immutable.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#statefulset-v116"
+    },
+    {
+      "group": "extensions",
+      "version": "v1beta1",
+      "kind": "NetworkPolicy",
+      "deprecatedIn": "1.9",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "networking.k8s.io",
+        "version": "v1",
+        "kind": "NetworkPolicy"
+      },
+      "guidance": "Migrate manifests to networking.k8s.io/v1 NetworkPolicy (available since v1.8).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#networkpolicy-v116"
+    },
+    {
+      "group": "extensions",
+      "version": "v1beta1",
+      "kind": "PodSecurityPolicy",
+      "deprecatedIn": "1.11",
+      "removedIn": "1.16",
+      "replacement": {
+        "group": "policy",
+        "version": "v1beta1",
+        "kind": "PodSecurityPolicy"
+      },
+      "guidance": "Migrate to policy/v1beta1 PodSecurityPolicy (available since v1.10). Note that policy/v1beta1 PodSecurityPolicy is itself removed in v1.25; prefer Pod Security Admission for v1.25+.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#psp-v116"
+    },
+    {
+      "group": "extensions",
+      "version": "v1beta1",
+      "kind": "Ingress",
+      "deprecatedIn": "1.14",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "networking.k8s.io",
+        "version": "v1",
+        "kind": "Ingress"
+      },
+      "guidance": "Migrate manifests to networking.k8s.io/v1 Ingress. Rename spec.backend to spec.defaultBackend, serviceName/servicePort to service.name/service.port, and set pathType on each path.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#ingress-v122"
+    },
+    {
+      "group": "scheduling.k8s.io",
+      "version": "v1beta1",
+      "kind": "PriorityClass",
+      "deprecatedIn": "1.14",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "scheduling.k8s.io",
+        "version": "v1",
+        "kind": "PriorityClass"
+      },
+      "guidance": "Migrate manifests to scheduling.k8s.io/v1 PriorityClass (available since v1.14).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#priorityclass-v122"
+    },
+    {
+      "group": "admissionregistration.k8s.io",
+      "version": "v1beta1",
+      "kind": "MutatingWebhookConfiguration",
+      "deprecatedIn": "1.16",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "admissionregistration.k8s.io",
+        "version": "v1",
+        "kind": "MutatingWebhookConfiguration"
+      },
+      "guidance": "Migrate manifests to admissionregistration.k8s.io/v1 MutatingWebhookConfiguration. Review changed defaults and explicitly set webhooks[*].sideEffects and webhooks[*].admissionReviewVersions.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#webhook-resources-v122"
+    },
+    {
+      "group": "admissionregistration.k8s.io",
+      "version": "v1beta1",
+      "kind": "ValidatingWebhookConfiguration",
+      "deprecatedIn": "1.16",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "admissionregistration.k8s.io",
+        "version": "v1",
+        "kind": "ValidatingWebhookConfiguration"
+      },
+      "guidance": "Migrate manifests to admissionregistration.k8s.io/v1 ValidatingWebhookConfiguration. Review changed defaults and explicitly set webhooks[*].sideEffects and webhooks[*].admissionReviewVersions.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#webhook-resources-v122"
+    },
+    {
+      "group": "apiextensions.k8s.io",
+      "version": "v1beta1",
+      "kind": "CustomResourceDefinition",
+      "deprecatedIn": "1.16",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "apiextensions.k8s.io",
+        "version": "v1",
+        "kind": "CustomResourceDefinition"
+      },
+      "guidance": "Migrate manifests to apiextensions.k8s.io/v1 CustomResourceDefinition. Explicitly set spec.scope, move version fields under spec.versions, and supply a structural openAPIV3Schema.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#customresourcedefinition-v122"
+    },
+    {
+      "group": "rbac.authorization.k8s.io",
+      "version": "v1beta1",
+      "kind": "ClusterRole",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "rbac.authorization.k8s.io",
+        "version": "v1",
+        "kind": "ClusterRole"
+      },
+      "guidance": "Migrate manifests to rbac.authorization.k8s.io/v1 ClusterRole (available since v1.8).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#rbac-resources-v122"
+    },
+    {
+      "group": "rbac.authorization.k8s.io",
+      "version": "v1beta1",
+      "kind": "ClusterRoleBinding",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "rbac.authorization.k8s.io",
+        "version": "v1",
+        "kind": "ClusterRoleBinding"
+      },
+      "guidance": "Migrate manifests to rbac.authorization.k8s.io/v1 ClusterRoleBinding (available since v1.8).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#rbac-resources-v122"
+    },
+    {
+      "group": "rbac.authorization.k8s.io",
+      "version": "v1beta1",
+      "kind": "Role",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "rbac.authorization.k8s.io",
+        "version": "v1",
+        "kind": "Role"
+      },
+      "guidance": "Migrate manifests to rbac.authorization.k8s.io/v1 Role (available since v1.8).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#rbac-resources-v122"
+    },
+    {
+      "group": "rbac.authorization.k8s.io",
+      "version": "v1beta1",
+      "kind": "RoleBinding",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "rbac.authorization.k8s.io",
+        "version": "v1",
+        "kind": "RoleBinding"
+      },
+      "guidance": "Migrate manifests to rbac.authorization.k8s.io/v1 RoleBinding (available since v1.8).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#rbac-resources-v122"
+    },
+    {
+      "group": "storage.k8s.io",
+      "version": "v1beta1",
+      "kind": "CSINode",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "storage.k8s.io",
+        "version": "v1",
+        "kind": "CSINode"
+      },
+      "guidance": "Migrate manifests to storage.k8s.io/v1 CSINode (available since v1.17).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#storage-resources-v122"
+    },
+    {
+      "group": "apiregistration.k8s.io",
+      "version": "v1beta1",
+      "kind": "APIService",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "apiregistration.k8s.io",
+        "version": "v1",
+        "kind": "APIService"
+      },
+      "guidance": "Migrate manifests to apiregistration.k8s.io/v1 APIService (available since v1.10).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#apiservice-v122"
+    },
+    {
+      "group": "authentication.k8s.io",
+      "version": "v1beta1",
+      "kind": "TokenReview",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "authentication.k8s.io",
+        "version": "v1",
+        "kind": "TokenReview"
+      },
+      "guidance": "Migrate manifests and clients to authentication.k8s.io/v1 TokenReview (available since v1.6).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#tokenreview-v122"
+    },
+    {
+      "group": "authorization.k8s.io",
+      "version": "v1beta1",
+      "kind": "LocalSubjectAccessReview",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "authorization.k8s.io",
+        "version": "v1",
+        "kind": "LocalSubjectAccessReview"
+      },
+      "guidance": "Migrate manifests and clients to authorization.k8s.io/v1 LocalSubjectAccessReview. Rename spec.group to spec.groups.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#subjectaccessreview-resources-v122"
+    },
+    {
+      "group": "authorization.k8s.io",
+      "version": "v1beta1",
+      "kind": "SelfSubjectAccessReview",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "authorization.k8s.io",
+        "version": "v1",
+        "kind": "SelfSubjectAccessReview"
+      },
+      "guidance": "Migrate manifests and clients to authorization.k8s.io/v1 SelfSubjectAccessReview. Rename spec.group to spec.groups.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#subjectaccessreview-resources-v122"
+    },
+    {
+      "group": "authorization.k8s.io",
+      "version": "v1beta1",
+      "kind": "SelfSubjectRulesReview",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "authorization.k8s.io",
+        "version": "v1",
+        "kind": "SelfSubjectRulesReview"
+      },
+      "guidance": "Migrate manifests and clients to authorization.k8s.io/v1 SelfSubjectRulesReview.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#subjectaccessreview-resources-v122"
+    },
+    {
+      "group": "authorization.k8s.io",
+      "version": "v1beta1",
+      "kind": "SubjectAccessReview",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "authorization.k8s.io",
+        "version": "v1",
+        "kind": "SubjectAccessReview"
+      },
+      "guidance": "Migrate manifests and clients to authorization.k8s.io/v1 SubjectAccessReview. Rename spec.group to spec.groups.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#subjectaccessreview-resources-v122"
+    },
+    {
+      "group": "certificates.k8s.io",
+      "version": "v1beta1",
+      "kind": "CertificateSigningRequest",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "certificates.k8s.io",
+        "version": "v1",
+        "kind": "CertificateSigningRequest"
+      },
+      "guidance": "Migrate manifests to certificates.k8s.io/v1 CertificateSigningRequest. spec.signerName and spec.usages are required.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#certificatesigningrequest-v122"
+    },
+    {
+      "group": "coordination.k8s.io",
+      "version": "v1beta1",
+      "kind": "Lease",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "coordination.k8s.io",
+        "version": "v1",
+        "kind": "Lease"
+      },
+      "guidance": "Migrate manifests to coordination.k8s.io/v1 Lease (available since v1.14).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#lease-v122"
+    },
+    {
+      "group": "networking.k8s.io",
+      "version": "v1beta1",
+      "kind": "Ingress",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "networking.k8s.io",
+        "version": "v1",
+        "kind": "Ingress"
+      },
+      "guidance": "Migrate manifests to networking.k8s.io/v1 Ingress. Rename spec.backend to spec.defaultBackend, serviceName/servicePort to service.name/service.port, and set pathType on each path.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#ingress-v122"
+    },
+    {
+      "group": "networking.k8s.io",
+      "version": "v1beta1",
+      "kind": "IngressClass",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "networking.k8s.io",
+        "version": "v1",
+        "kind": "IngressClass"
+      },
+      "guidance": "Migrate manifests to networking.k8s.io/v1 IngressClass (available since v1.19).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#ingressclass-v122"
+    },
+    {
+      "group": "storage.k8s.io",
+      "version": "v1beta1",
+      "kind": "CSIDriver",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "storage.k8s.io",
+        "version": "v1",
+        "kind": "CSIDriver"
+      },
+      "guidance": "Migrate manifests to storage.k8s.io/v1 CSIDriver (available since v1.19).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#storage-resources-v122"
+    },
+    {
+      "group": "storage.k8s.io",
+      "version": "v1beta1",
+      "kind": "StorageClass",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "storage.k8s.io",
+        "version": "v1",
+        "kind": "StorageClass"
+      },
+      "guidance": "Migrate manifests to storage.k8s.io/v1 StorageClass (available since v1.6).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#storage-resources-v122"
+    },
+    {
+      "group": "storage.k8s.io",
+      "version": "v1beta1",
+      "kind": "VolumeAttachment",
+      "deprecatedIn": "1.19",
+      "removedIn": "1.22",
+      "replacement": {
+        "group": "storage.k8s.io",
+        "version": "v1",
+        "kind": "VolumeAttachment"
+      },
+      "guidance": "Migrate manifests to storage.k8s.io/v1 VolumeAttachment (available since v1.13).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#storage-resources-v122"
+    },
+    {
+      "group": "storage.k8s.io",
+      "version": "v1alpha1",
+      "kind": "CSIStorageCapacity",
+      "deprecatedIn": "1.21",
+      "removedIn": "1.24",
+      "replacement": {
+        "group": "storage.k8s.io",
+        "version": "v1beta1",
+        "kind": "CSIStorageCapacity"
+      },
+      "guidance": "Migrate manifests to storage.k8s.io/v1beta1 CSIStorageCapacity (or storage.k8s.io/v1 on Kubernetes v1.24+).",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/storage/v1alpha1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "storage.k8s.io",
+      "version": "v1alpha1",
+      "kind": "VolumeAttachment",
+      "deprecatedIn": "1.21",
+      "removedIn": "1.24",
+      "replacement": {
+        "group": "storage.k8s.io",
+        "version": "v1",
+        "kind": "VolumeAttachment"
+      },
+      "guidance": "Migrate manifests to storage.k8s.io/v1 VolumeAttachment.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/storage/v1alpha1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "batch",
+      "version": "v1beta1",
+      "kind": "CronJob",
+      "deprecatedIn": "1.21",
+      "removedIn": "1.25",
+      "replacement": {
+        "group": "batch",
+        "version": "v1",
+        "kind": "CronJob"
+      },
+      "guidance": "Migrate manifests to batch/v1 CronJob (available since v1.21).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#cronjob-v125"
+    },
+    {
+      "group": "discovery.k8s.io",
+      "version": "v1beta1",
+      "kind": "EndpointSlice",
+      "deprecatedIn": "1.21",
+      "removedIn": "1.25",
+      "replacement": {
+        "group": "discovery.k8s.io",
+        "version": "v1",
+        "kind": "EndpointSlice"
+      },
+      "guidance": "Migrate manifests to discovery.k8s.io/v1 EndpointSlice. Use per-endpoint nodeName and zone fields instead of topology keys.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#endpointslice-v125"
+    },
+    {
+      "group": "policy",
+      "version": "v1beta1",
+      "kind": "PodDisruptionBudget",
+      "deprecatedIn": "1.21",
+      "removedIn": "1.25",
+      "replacement": {
+        "group": "policy",
+        "version": "v1",
+        "kind": "PodDisruptionBudget"
+      },
+      "guidance": "Migrate manifests to policy/v1 PodDisruptionBudget. Note that an empty spec.selector ({}) matches all pods in the namespace in v1.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#poddisruptionbudget-v125"
+    },
+    {
+      "group": "policy",
+      "version": "v1beta1",
+      "kind": "PodSecurityPolicy",
+      "deprecatedIn": "1.21",
+      "removedIn": "1.25",
+      "guidance": "No direct API replacement. Migrate to Pod Security Admission or a third-party admission webhook.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#psp-v125"
+    },
+    {
+      "group": "autoscaling",
+      "version": "v2beta1",
+      "kind": "HorizontalPodAutoscaler",
+      "deprecatedIn": "1.22",
+      "removedIn": "1.25",
+      "replacement": {
+        "group": "autoscaling",
+        "version": "v2",
+        "kind": "HorizontalPodAutoscaler"
+      },
+      "guidance": "Migrate manifests to autoscaling/v2 HorizontalPodAutoscaler. Replace targetAverageUtilization with target.averageUtilization and target.type: Utilization.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#horizontalpodautoscaler-v125"
+    },
+    {
+      "group": "events.k8s.io",
+      "version": "v1beta1",
+      "kind": "Event",
+      "deprecatedIn": "1.22",
+      "removedIn": "1.25",
+      "replacement": {
+        "group": "events.k8s.io",
+        "version": "v1",
+        "kind": "Event"
+      },
+      "guidance": "Migrate manifests and clients to events.k8s.io/v1 Event. Rename involvedObject to regarding and ensure action, reason, reportingController, and reportingInstance are set.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#event-v125"
+    },
+    {
+      "group": "node.k8s.io",
+      "version": "v1beta1",
+      "kind": "RuntimeClass",
+      "deprecatedIn": "1.22",
+      "removedIn": "1.25",
+      "replacement": {
+        "group": "node.k8s.io",
+        "version": "v1",
+        "kind": "RuntimeClass"
+      },
+      "guidance": "Migrate manifests to node.k8s.io/v1 RuntimeClass (available since v1.20).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#runtimeclass-v125"
+    },
+    {
+      "group": "policy",
+      "version": "v1beta1",
+      "kind": "Eviction",
+      "deprecatedIn": "1.22",
+      "removedIn": "1.25",
+      "replacement": {
+        "group": "policy",
+        "version": "v1",
+        "kind": "Eviction"
+      },
+      "guidance": "Migrate clients submitting pod evictions to policy/v1 Eviction.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/policy/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "autoscaling",
+      "version": "v2beta2",
+      "kind": "HorizontalPodAutoscaler",
+      "deprecatedIn": "1.23",
+      "removedIn": "1.26",
+      "replacement": {
+        "group": "autoscaling",
+        "version": "v2",
+        "kind": "HorizontalPodAutoscaler"
+      },
+      "guidance": "Migrate manifests to autoscaling/v2 HorizontalPodAutoscaler. Replace targetAverageUtilization with target.averageUtilization and target.type: Utilization.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#horizontalpodautoscaler-v126"
+    },
+    {
+      "group": "flowcontrol.apiserver.k8s.io",
+      "version": "v1beta1",
+      "kind": "FlowSchema",
+      "deprecatedIn": "1.23",
+      "removedIn": "1.26",
+      "replacement": {
+        "group": "flowcontrol.apiserver.k8s.io",
+        "version": "v1beta2",
+        "kind": "FlowSchema"
+      },
+      "guidance": "Migrate manifests to flowcontrol.apiserver.k8s.io/v1beta2 FlowSchema (or flowcontrol.apiserver.k8s.io/v1 on Kubernetes v1.29+).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#flowcontrol-resources-v126"
+    },
+    {
+      "group": "flowcontrol.apiserver.k8s.io",
+      "version": "v1beta1",
+      "kind": "PriorityLevelConfiguration",
+      "deprecatedIn": "1.23",
+      "removedIn": "1.26",
+      "replacement": {
+        "group": "flowcontrol.apiserver.k8s.io",
+        "version": "v1beta2",
+        "kind": "PriorityLevelConfiguration"
+      },
+      "guidance": "Migrate manifests to flowcontrol.apiserver.k8s.io/v1beta2 PriorityLevelConfiguration (or flowcontrol.apiserver.k8s.io/v1 on Kubernetes v1.29+).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#flowcontrol-resources-v126"
+    },
+    {
+      "group": "storage.k8s.io",
+      "version": "v1beta1",
+      "kind": "CSIStorageCapacity",
+      "deprecatedIn": "1.24",
+      "removedIn": "1.27",
+      "replacement": {
+        "group": "storage.k8s.io",
+        "version": "v1",
+        "kind": "CSIStorageCapacity"
+      },
+      "guidance": "Migrate manifests to storage.k8s.io/v1 CSIStorageCapacity (available since v1.24).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#csistoragecapacity-v127"
+    },
+    {
+      "group": "flowcontrol.apiserver.k8s.io",
+      "version": "v1beta2",
+      "kind": "FlowSchema",
+      "deprecatedIn": "1.26",
+      "removedIn": "1.29",
+      "replacement": {
+        "group": "flowcontrol.apiserver.k8s.io",
+        "version": "v1beta3",
+        "kind": "FlowSchema"
+      },
+      "guidance": "Migrate manifests to flowcontrol.apiserver.k8s.io/v1beta3 FlowSchema (or flowcontrol.apiserver.k8s.io/v1 on Kubernetes v1.29+).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#flowcontrol-resources-v129"
+    },
+    {
+      "group": "flowcontrol.apiserver.k8s.io",
+      "version": "v1beta2",
+      "kind": "PriorityLevelConfiguration",
+      "deprecatedIn": "1.26",
+      "removedIn": "1.29",
+      "replacement": {
+        "group": "flowcontrol.apiserver.k8s.io",
+        "version": "v1beta3",
+        "kind": "PriorityLevelConfiguration"
+      },
+      "guidance": "Migrate manifests to flowcontrol.apiserver.k8s.io/v1beta3 PriorityLevelConfiguration (or flowcontrol.apiserver.k8s.io/v1 on Kubernetes v1.29+). Rename spec.limited.assuredConcurrencyShares to spec.limited.nominalConcurrencyShares.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#flowcontrol-resources-v129"
+    },
+    {
+      "group": "admissionregistration.k8s.io",
+      "version": "v1alpha1",
+      "kind": "ValidatingAdmissionPolicy",
+      "deprecatedIn": "1.29",
+      "removedIn": "1.32",
+      "replacement": {
+        "group": "admissionregistration.k8s.io",
+        "version": "v1",
+        "kind": "ValidatingAdmissionPolicy"
+      },
+      "guidance": "Migrate manifests to admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (available since v1.30). Note: k8s.io/api v0.34.3 marks removal at v1.32; REST storage was removed in v1.33.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/admissionregistration/v1alpha1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "admissionregistration.k8s.io",
+      "version": "v1alpha1",
+      "kind": "ValidatingAdmissionPolicyBinding",
+      "deprecatedIn": "1.29",
+      "removedIn": "1.32",
+      "replacement": {
+        "group": "admissionregistration.k8s.io",
+        "version": "v1",
+        "kind": "ValidatingAdmissionPolicyBinding"
+      },
+      "guidance": "Migrate manifests to admissionregistration.k8s.io/v1 ValidatingAdmissionPolicyBinding (available since v1.30). Note: k8s.io/api v0.34.3 marks removal at v1.32; REST storage was removed in v1.33.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/admissionregistration/v1alpha1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "authentication.k8s.io",
+      "version": "v1alpha1",
+      "kind": "SelfSubjectReview",
+      "deprecatedIn": "1.29",
+      "removedIn": "1.32",
+      "replacement": {
+        "group": "authentication.k8s.io",
+        "version": "v1",
+        "kind": "SelfSubjectReview"
+      },
+      "guidance": "Migrate clients to authentication.k8s.io/v1 SelfSubjectReview (available since v1.28).",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/authentication/v1alpha1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "flowcontrol.apiserver.k8s.io",
+      "version": "v1beta3",
+      "kind": "FlowSchema",
+      "deprecatedIn": "1.29",
+      "removedIn": "1.32",
+      "replacement": {
+        "group": "flowcontrol.apiserver.k8s.io",
+        "version": "v1",
+        "kind": "FlowSchema"
+      },
+      "guidance": "Migrate manifests to flowcontrol.apiserver.k8s.io/v1 FlowSchema (available since v1.29).",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#flowcontrol-resources-v132"
+    },
+    {
+      "group": "flowcontrol.apiserver.k8s.io",
+      "version": "v1beta3",
+      "kind": "PriorityLevelConfiguration",
+      "deprecatedIn": "1.29",
+      "removedIn": "1.32",
+      "replacement": {
+        "group": "flowcontrol.apiserver.k8s.io",
+        "version": "v1",
+        "kind": "PriorityLevelConfiguration"
+      },
+      "guidance": "Migrate manifests to flowcontrol.apiserver.k8s.io/v1 PriorityLevelConfiguration. spec.limited.nominalConcurrencyShares only defaults to 30 when unspecified; explicit 0 is preserved.",
+      "sourceRef": "https://kubernetes.io/docs/reference/using-api/deprecation-guide/#flowcontrol-resources-v132"
+    },
+    {
+      "group": "authentication.k8s.io",
+      "version": "v1beta1",
+      "kind": "SelfSubjectReview",
+      "deprecatedIn": "1.30",
+      "removedIn": "1.33",
+      "replacement": {
+        "group": "authentication.k8s.io",
+        "version": "v1",
+        "kind": "SelfSubjectReview"
+      },
+      "guidance": "Migrate clients to authentication.k8s.io/v1 SelfSubjectReview (available since v1.28).",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/authentication/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "admissionregistration.k8s.io",
+      "version": "v1beta1",
+      "kind": "ValidatingAdmissionPolicy",
+      "deprecatedIn": "1.31",
+      "removedIn": "1.34",
+      "replacement": {
+        "group": "admissionregistration.k8s.io",
+        "version": "v1",
+        "kind": "ValidatingAdmissionPolicy"
+      },
+      "guidance": "Migrate manifests to admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (available since v1.30).",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/admissionregistration/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "admissionregistration.k8s.io",
+      "version": "v1beta1",
+      "kind": "ValidatingAdmissionPolicyBinding",
+      "deprecatedIn": "1.31",
+      "removedIn": "1.34",
+      "replacement": {
+        "group": "admissionregistration.k8s.io",
+        "version": "v1",
+        "kind": "ValidatingAdmissionPolicyBinding"
+      },
+      "guidance": "Migrate manifests to admissionregistration.k8s.io/v1 ValidatingAdmissionPolicyBinding (available since v1.30).",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/admissionregistration/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "storage.k8s.io",
+      "version": "v1alpha1",
+      "kind": "VolumeAttributesClass",
+      "deprecatedIn": "1.32",
+      "removedIn": "1.35",
+      "replacement": {
+        "group": "storage.k8s.io",
+        "version": "v1",
+        "kind": "VolumeAttributesClass"
+      },
+      "guidance": "Migrate manifests to storage.k8s.io/v1 VolumeAttributesClass.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/storage/v1alpha1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "storagemigration.k8s.io",
+      "version": "v1alpha1",
+      "kind": "StorageVersionMigration",
+      "deprecatedIn": "1.33",
+      "removedIn": "1.36",
+      "guidance": "Upstream v0.34.3 lifecycle metadata marks this API deprecated in v1.33 and removed in v1.36. Review usage before v1.36; that metadata declares no replacement GVK.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/storagemigration/v1alpha1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "storage.k8s.io",
+      "version": "v1beta1",
+      "kind": "VolumeAttributesClass",
+      "deprecatedIn": "1.34",
+      "removedIn": "1.37",
+      "replacement": {
+        "group": "storage.k8s.io",
+        "version": "v1",
+        "kind": "VolumeAttributesClass"
+      },
+      "guidance": "Migrate manifests to storage.k8s.io/v1 VolumeAttributesClass.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/storage/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "networking.k8s.io",
+      "version": "v1beta1",
+      "kind": "IPAddress",
+      "deprecatedIn": "1.34",
+      "removedIn": "1.37",
+      "guidance": "Upstream v0.34.3 lifecycle metadata marks this API deprecated in v1.34 and removed in v1.37. Review usage before v1.37; that metadata declares no replacement GVK.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/networking/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "networking.k8s.io",
+      "version": "v1beta1",
+      "kind": "ServiceCIDR",
+      "deprecatedIn": "1.34",
+      "removedIn": "1.37",
+      "guidance": "Upstream v0.34.3 lifecycle metadata marks this API deprecated in v1.34 and removed in v1.37. Review usage before v1.37; that metadata declares no replacement GVK.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/networking/v1beta1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "certificates.k8s.io",
+      "version": "v1alpha1",
+      "kind": "ClusterTrustBundle",
+      "deprecatedIn": "1.34",
+      "removedIn": "1.37",
+      "guidance": "Upstream v0.34.3 lifecycle metadata marks this API deprecated in v1.34 and removed in v1.37. Review usage before v1.37; that metadata declares no replacement GVK.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/certificates/v1alpha1/zz_generated.prerelease-lifecycle.go"
+    },
+    {
+      "group": "",
+      "version": "v1",
+      "kind": "Endpoints",
+      "deprecatedIn": "1.33",
+      "replacement": {
+        "group": "discovery.k8s.io",
+        "version": "v1",
+        "kind": "EndpointSlice"
+      },
+      "guidance": "v1 Endpoints is deprecated as of v1.33. Migrate workloads and scripts to discovery.k8s.io/v1 EndpointSlice.",
+      "sourceRef": "https://kubernetes.io/blog/2025/04/24/endpoints-deprecation/"
+    },
+    {
+      "group": "rbac.authorization.k8s.io",
+      "version": "v1alpha1",
+      "kind": "ClusterRole",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.23",
+      "replacement": {
+        "group": "rbac.authorization.k8s.io",
+        "version": "v1",
+        "kind": "ClusterRole"
+      },
+      "guidance": "Migrate manifests to rbac.authorization.k8s.io/v1 ClusterRole (available since v1.8). The types.go comment projects removal in v1.22, but the v1.23 changelog records the actual removal.",
+      "sourceRef": "https://github.com/kubernetes/kubernetes/blob/v1.23.0/CHANGELOG/CHANGELOG-1.23.md"
+    },
+    {
+      "group": "rbac.authorization.k8s.io",
+      "version": "v1alpha1",
+      "kind": "ClusterRoleBinding",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.23",
+      "replacement": {
+        "group": "rbac.authorization.k8s.io",
+        "version": "v1",
+        "kind": "ClusterRoleBinding"
+      },
+      "guidance": "Migrate manifests to rbac.authorization.k8s.io/v1 ClusterRoleBinding (available since v1.8). The types.go comment projects removal in v1.22, but the v1.23 changelog records the actual removal.",
+      "sourceRef": "https://github.com/kubernetes/kubernetes/blob/v1.23.0/CHANGELOG/CHANGELOG-1.23.md"
+    },
+    {
+      "group": "rbac.authorization.k8s.io",
+      "version": "v1alpha1",
+      "kind": "Role",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.23",
+      "replacement": {
+        "group": "rbac.authorization.k8s.io",
+        "version": "v1",
+        "kind": "Role"
+      },
+      "guidance": "Migrate manifests to rbac.authorization.k8s.io/v1 Role (available since v1.8). The types.go comment projects removal in v1.22, but the v1.23 changelog records the actual removal.",
+      "sourceRef": "https://github.com/kubernetes/kubernetes/blob/v1.23.0/CHANGELOG/CHANGELOG-1.23.md"
+    },
+    {
+      "group": "rbac.authorization.k8s.io",
+      "version": "v1alpha1",
+      "kind": "RoleBinding",
+      "deprecatedIn": "1.17",
+      "removedIn": "1.23",
+      "replacement": {
+        "group": "rbac.authorization.k8s.io",
+        "version": "v1",
+        "kind": "RoleBinding"
+      },
+      "guidance": "Migrate manifests to rbac.authorization.k8s.io/v1 RoleBinding (available since v1.8). The types.go comment projects removal in v1.22, but the v1.23 changelog records the actual removal.",
+      "sourceRef": "https://github.com/kubernetes/kubernetes/blob/v1.23.0/CHANGELOG/CHANGELOG-1.23.md"
+    },
+    {
+      "group": "scheduling.k8s.io",
+      "version": "v1alpha1",
+      "kind": "PriorityClass",
+      "removedIn": "1.23",
+      "replacement": {
+        "group": "scheduling.k8s.io",
+        "version": "v1",
+        "kind": "PriorityClass"
+      },
+      "guidance": "Migrate manifests to scheduling.k8s.io/v1 PriorityClass (available since v1.14). The upstream types.go comment does not date its deprecation; the v1.23 changelog records its removal.",
+      "sourceRef": "https://github.com/kubernetes/kubernetes/blob/v1.23.0/CHANGELOG/CHANGELOG-1.23.md"
+    },
+    {
+      "version": "v1",
+      "kind": "ComponentStatus",
+      "deprecatedIn": "1.19",
+      "guidance": "ComponentStatus is deprecated with no direct replacement GVK or announced removal release. Use the health endpoints of individual control-plane components instead.",
+      "sourceRef": "https://github.com/kubernetes/api/blob/v0.34.3/core/v1/types.go#L8016-L8018"
+    }
+  ]
+}

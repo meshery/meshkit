@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
 	"gopkg.in/yaml.v3"
 )
@@ -62,10 +63,7 @@ func Marshal(in interface{}) ([]byte, error) {
 	result, err := json.MarshalIndent(in, "", "  ")
 	if err != nil {
 		var buf bytes.Buffer
-		enc := yaml.NewEncoder(&buf)
-		enc.SetIndent(2)
-		err = enc.Encode(in)
-		if err != nil {
+		if err := yamlwrite.Encode(&buf, in, 2); err != nil {
 			return nil, utils.ErrMarshal(err)
 		}
 		result = buf.Bytes()

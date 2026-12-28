@@ -21,12 +21,8 @@ import (
 //   - EKS tokens are presigned STS GetCallerIdentity URLs. Anyone holding one
 //     can replay it, for its 15-minute lifetime, against the EKS cluster
 //     whose name is signed in, or present it to STS to learn the process's
-//     IAM identity. The server must be an EKS API endpoint,
-//     https://<id>.<cell>.<region>.eks.amazonaws.com (".amazonaws.com.cn" in
-//     the China partition), or the IPv6 form
-//     https://<id>.<region>.api.aws (".api.amazonwebservices.com.cn" in
-//     China), and when the endpoint names a region, the token
-//     is presigned for that region.
+//     IAM identity. The host must match a supported EKS cluster endpoint
+//     format and its region must match the signing region.
 //   - GKE tokens are Google OAuth2 access tokens for the cloud-platform
 //     scope, usable against every Google API the identity can reach. The
 //     server must be a GKE control plane endpoint: a DNS-based endpoint
@@ -56,18 +52,11 @@ import (
 // endpoint is refused.
 
 var (
-	// eksHostSuffixes are the EKS API endpoint domains per AWS partition:
-	// aws and aws-us-gov use amazonaws.com, aws-cn uses amazonaws.com.cn.
-	// IPv6 clusters created after October 2024 use the api.aws form
-	// (<id>.<region>.api.aws, or .api.amazonwebservices.com.cn in China)
-	// instead of the eks.amazonaws.com form.
-	eksHostSuffixes = []string{".eks.amazonaws.com", ".eks.amazonaws.com.cn", ".api.aws", ".api.amazonwebservices.com.cn"}
-	// awsRegionPattern matches AWS region names such as us-west-2,
-	// us-gov-west-1 and cn-north-1.
-	awsRegionPattern = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
-	// eksHostLabelPattern matches one DNS label of an EKS endpoint host
-	// name before the region: the cluster's endpoint ID and its cell.
-	eksHostLabelPattern = regexp.MustCompile(`^[a-z0-9]+$`)
+	eksHostPattern = regexp.MustCompile(`^([a-z0-9]{1,63})\.(?:([a-z0-9]{1,63})\.)?` +
+		`([a-z]{2}(?:-[a-z]+)+-[0-9]+)\.(.+)$`)
+	// Shared AWS domains also host regional services. MeshKit uses its
+	// shortest existing dual-stack fixture as a conservative lower bound.
+	eksDualStackIDPattern = regexp.MustCompile(`^[0-9a-f]{16,}$`)
 	// gkeDNSEndpointSuffix is the domain of GKE DNS-based control plane
 	// endpoints.
 	gkeDNSEndpointSuffix = ".gke.goog"
@@ -149,31 +138,35 @@ func bindEndpoint(config *rest.Config, spec Spec, hint clusterHint) (Spec, error
 	}
 }
 
-// eksEndpointRegion returns the region named by an EKS API endpoint host
-// name, or an error when host is not one.
+// See https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html.
 func eksEndpointRegion(host string) (string, error) {
-	notEKS := fmt.Errorf("%q is not an EKS API endpoint (<id>.<cell>.<region>.eks.amazonaws.com)", host)
-	for _, suffix := range eksHostSuffixes {
-		prefix, ok := strings.CutSuffix(host, suffix)
-		if !ok {
-			continue
-		}
-		labels := strings.Split(prefix, ".")
-		if len(labels) < 2 || len(labels) > 3 {
-			return "", notEKS
-		}
-		region := labels[len(labels)-1]
-		if !awsRegionPattern.MatchString(region) {
-			return "", notEKS
-		}
-		for _, label := range labels[:len(labels)-1] {
-			if !eksHostLabelPattern.MatchString(label) {
-				return "", notEKS
-			}
-		}
-		return region, nil
+	notEKS := fmt.Errorf("%q is not an EKS API endpoint", host)
+	match := eksHostPattern.FindStringSubmatch(host)
+	if match == nil {
+		return "", notEKS
 	}
-	return "", notEKS
+	id, cell, region, domain := match[1], match[2], match[3], match[4]
+	if strings.HasPrefix(region, "cn-") != strings.HasSuffix(domain, ".cn") {
+		return "", notEKS
+	}
+	switch domain {
+	case "eks.amazonaws.com", "eks.amazonaws.com.cn":
+		return region, nil
+	case "api.aws", "api.amazonwebservices.com.cn":
+		if cell != "" {
+			return "", notEKS
+		}
+	case "eks.global.api.aws":
+		if region != "us-west-2" && region != "us-east-1" && region != "us-east-2" {
+			return "", notEKS
+		}
+	default:
+		return "", notEKS
+	}
+	if !eksDualStackIDPattern.MatchString(id) {
+		return "", notEKS
+	}
+	return region, nil
 }
 
 // bindGKEEndpoint accepts a DNS endpoint or Connect Gateway as-is, and marks

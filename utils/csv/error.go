@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	ErrMarshalStructToCSVCode = "meshkit-11301"
+	ErrMarshalStructToCSVCode = "meshkit-11370"
 	ErrReadCSVRowCode         = "meshkit-11306"
 )
 
