@@ -1,0 +1,79 @@
+package artifacthub
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+const helmIndex = `apiVersion: v1
+entries:
+  demo:
+    - name: demo
+      version: 1.2.0
+      urls:
+        - https://charts.example.com/demo-1.2.0.tgz
+    - name: demo
+      version: 1.1.0
+      urls:
+        - https://charts.example.com/demo-1.1.0.tgz
+    - name: demo
+      version: 1.0.0
+      urls:
+        - demo-1.0.0.tgz
+  empty: []
+`
+
+func serveHelmIndex(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/index.yaml" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(helmIndex))
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func TestUpdatePackageDataSelectsTheRequestedChartVersion(t *testing.T) {
+	repoUrl := serveHelmIndex(t)
+	cases := []struct {
+		name, version, want string
+	}{
+		{"matching entry is not the first one", "1.1.0", "https://charts.example.com/demo-1.1.0.tgz"},
+		{"version with a leading v", "v1.1.0", "https://charts.example.com/demo-1.1.0.tgz"},
+		{"matching entry is the first one", "1.2.0", "https://charts.example.com/demo-1.2.0.tgz"},
+		{"relative URL is joined to the repository URL", "1.0.0", repoUrl + "/demo-1.0.0.tgz"},
+		{"no version requested keeps the first entry", "", "https://charts.example.com/demo-1.2.0.tgz"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := AhPackage{Name: "demo", RepoUrl: repoUrl, Version: tc.version}
+			if err := pkg.UpdatePackageData(); err != nil {
+				t.Fatalf("UpdatePackageData() returned error: %v", err)
+			}
+			if pkg.ChartUrl != tc.want {
+				t.Errorf("ChartUrl = %q, want %q", pkg.ChartUrl, tc.want)
+			}
+		})
+	}
+}
+
+func TestUpdatePackageDataErrorsWhenTheVersionIsMissing(t *testing.T) {
+	pkg := AhPackage{Name: "demo", RepoUrl: serveHelmIndex(t), Version: "9.9.9"}
+	if err := pkg.UpdatePackageData(); err == nil {
+		t.Fatalf("expected an error for a version not in the index, got ChartUrl %q", pkg.ChartUrl)
+	}
+	if pkg.ChartUrl != "" {
+		t.Errorf("ChartUrl = %q, want it left empty on error", pkg.ChartUrl)
+	}
+}
+
+func TestUpdatePackageDataErrorsOnAnEmptyEntryList(t *testing.T) {
+	pkg := AhPackage{Name: "empty", RepoUrl: serveHelmIndex(t)}
+	if err := pkg.UpdatePackageData(); err == nil {
+		t.Fatal("expected an error for a chart with no listed versions, got nil")
+	}
+}

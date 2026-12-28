@@ -127,13 +127,13 @@ func (pkg *AhPackage) UpdatePackageData() error {
 	if pkgEntry == nil || !ok {
 		return ErrGetChartUrl(fmt.Errorf("Cannot extract chartUrl from repository helm index"))
 	}
-	urls, ok := pkgEntry.([]interface{})[0].(map[interface{}]interface{})["urls"]
-	if urls == nil || !ok {
+	chartVersions, ok := pkgEntry.([]interface{})
+	if !ok {
 		return ErrGetChartUrl(fmt.Errorf("Cannot extract chartUrl from repository helm index"))
 	}
-	chartUrl, ok := urls.([]interface{})[0].(string)
-	if !ok || chartUrl == "" {
-		return ErrGetChartUrl(fmt.Errorf("Cannot extract chartUrl from repository helm index"))
+	chartUrl, err := selectChartUrl(chartVersions, pkg.Version)
+	if err != nil {
+		return ErrGetChartUrl(err)
 	}
 
 	if strings.HasPrefix(chartUrl, "http") || strings.HasPrefix(chartUrl, "oci://") {
@@ -148,6 +148,45 @@ func (pkg *AhPackage) UpdatePackageData() error {
 	}
 	pkg.ChartUrl = chartUrl
 	return nil
+}
+
+func selectChartUrl(chartVersions []interface{}, version string) (string, error) {
+	if len(chartVersions) == 0 {
+		return "", fmt.Errorf("Cannot extract chartUrl from repository helm index: no chart versions listed")
+	}
+	var entry map[interface{}]interface{}
+	if version == "" {
+		first, ok := chartVersions[0].(map[interface{}]interface{})
+		if !ok {
+			return "", fmt.Errorf("Cannot extract chartUrl from repository helm index")
+		}
+		entry = first
+	} else {
+		want := strings.TrimPrefix(utils.NormalizeVersion(version), "v")
+		for _, cv := range chartVersions {
+			candidate, ok := cv.(map[interface{}]interface{})
+			if !ok {
+				continue
+			}
+			got, _ := candidate["version"].(string)
+			if got != "" && strings.TrimPrefix(got, "v") == want {
+				entry = candidate
+				break
+			}
+		}
+		if entry == nil {
+			return "", fmt.Errorf("Cannot find chart version %s in repository helm index", version)
+		}
+	}
+	urls, ok := entry["urls"].([]interface{})
+	if !ok || len(urls) == 0 {
+		return "", fmt.Errorf("Cannot extract chartUrl from repository helm index")
+	}
+	chartUrl, ok := urls[0].(string)
+	if !ok || chartUrl == "" {
+		return "", fmt.Errorf("Cannot extract chartUrl from repository helm index")
+	}
+	return chartUrl, nil
 }
 
 func (pkg *AhPackage) Validator() {
