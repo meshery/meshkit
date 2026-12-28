@@ -174,10 +174,9 @@ func convertArchive(w io.Writer, root string) error {
 }
 
 // holdsCRDOrOpenAPI reports whether any document of a converted file is a CRD
-// or an OpenAPI document. Folders hold many other YAML files, and
-// GenerateComponents reads whatever is not a CRD as OpenAPI: a file with a
-// "components" list would fail the whole package. For a file that holds one of
-// the two and a document that cannot be read that way, it returns the error.
+// or an OpenAPI document. It returns an error if such a file also holds a
+// document that would fail the whole package, as GenerateComponents reads
+// whatever is not a CRD as OpenAPI. Other Kubernetes objects are passed over.
 func holdsCRDOrOpenAPI(manifest []byte) (bool, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
 	holds := false
@@ -195,6 +194,8 @@ func holdsCRDOrOpenAPI(manifest []byte) (bool, error) {
 		}
 		if _, isOpenAPI := doc["openapi"].(string); isOpenAPI {
 			holds = true
+		} else if doc["apiVersion"] != nil && doc["kind"] != nil {
+			continue
 		}
 		resource, err := yamlwrite.Marshal(doc, 2)
 		if err == nil {

@@ -227,7 +227,11 @@ func TestProcessContentPassesOverASingleFileWithoutOutput(t *testing.T) {
 
 // Every document counts: a CRD often follows the Namespace it is used with.
 func TestHoldsCRDOrOpenAPI(t *testing.T) {
-	const namespace = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: widgets\n"
+	const (
+		namespace = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: widgets\n"
+		// The OpenAPI loader rejects a list of webhooks.
+		webhook = "apiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingWebhookConfiguration\nmetadata:\n  name: widgets\nwebhooks:\n  - name: widgets.example.com\n"
+	)
 
 	tests := []struct {
 		name     string
@@ -239,6 +243,7 @@ func TestHoldsCRDOrOpenAPI(t *testing.T) {
 		{name: "only a Namespace", manifest: namespace + "\n---\n", want: false},
 		{name: "a components list", manifest: componentsList, want: false},
 		{name: "an OpenAPI document", manifest: gearOpenAPI, want: true},
+		{name: "a CRD, then a webhook configuration", manifest: widgetCRD + "\n---\n" + webhook, want: true},
 		{name: "a CRD, then a components list", manifest: widgetCRD + "\n---\n" + componentsList, wantErr: true},
 	}
 
