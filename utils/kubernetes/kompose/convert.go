@@ -185,12 +185,19 @@ func versionCheck(dc DockerComposeFile) error {
 // formatComposeFile takes in a pointer to the compose file byte array and formats it so that it is compatible with `Kompose`
 // it expects a validated docker compose file and does not validate
 func formatComposeFile(yamlManifest *DockerComposeFile) {
-	data := composeFile{}
+	data := make(map[string]any)
 	err := yaml.Unmarshal(*yamlManifest, &data)
 	if err != nil {
 		return
 	}
+	version := composeFile{}
+	if err := yaml.Unmarshal(*yamlManifest, &version); err != nil {
+		return
+	}
 	// so that "3.3" and 3.3 are treated differently by `Kompose`
+	if version.Version != "" {
+		data["version"] = version.Version
+	}
 	out, err := yamlwrite.Marshal(data, 2)
 	if err != nil {
 		return

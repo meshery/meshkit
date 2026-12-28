@@ -43,8 +43,16 @@ func TestFormatComposeFile(t *testing.T) {
 	manifest := DockerComposeFile("version: 3.3\nservices: {}\n")
 	formatComposeFile(&manifest)
 
-	if string(manifest) != "version: \"3.3\"\n" {
-		t.Errorf("formatComposeFile() = %q, want quoted version", manifest)
+	var got map[string]any
+	if err := yaml.Unmarshal(manifest, &got); err != nil {
+		t.Fatalf("output is not valid YAML: %v\n%s", err, manifest)
+	}
+	if got["version"] != "3.3" {
+		t.Errorf("version = %#v, want %q; output:\n%s", got["version"], "3.3", manifest)
+	}
+	services, ok := got["services"].(map[string]any)
+	if !ok || len(services) != 0 {
+		t.Errorf("services = %#v, want empty service map; output:\n%s", got["services"], manifest)
 	}
 }
 
