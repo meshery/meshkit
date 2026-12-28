@@ -26,7 +26,7 @@ type ComponentFilter struct {
 	OrderOn      string
 	Limit        int //If 0 or  unspecified then all records are returned and limit is not used
 	Offset       int
-	Annotations  string //When this query parameter is "true", only components with the "isAnnotation" property set to true are returned. When this query parameter is "false", all components except those considered to be annotation components are returned. Any other value of the query parameter results in both annotations as well as non-annotation models being returned.
+	Annotations  string // "true" selects metadata.isAnnotation=true; "false" selects its boolean complement, including missing, null, and non-boolean values. Other values do not filter. Invalid metadata can still cause Get's JSON decoding to fail.
 	Status       string
 }
 
