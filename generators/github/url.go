@@ -74,7 +74,7 @@ func (u URL) GetContent() (models.Package, error) {
 
 func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error {
 	extract := utils.ExtractTarGz
-	if utils.IsZip(downloadfilePath) {
+	if utils.IsZip(downloadfilePath) || isEmptyZip(downloadfilePath) {
 		extract = utils.ExtractZip
 	} else if !utils.IsTarGz(downloadfilePath) {
 		// If it is not an archive/zip, then the file itself is to be processed.
@@ -94,6 +94,20 @@ func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error
 		return err
 	}
 	return convertArchive(w, unpackDirPath)
+}
+
+// isEmptyZip reports whether the file is a zip without entries. Such a zip has
+// only the end of central directory record, which utils.IsZip does not recognize.
+func isEmptyZip(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+
+	signature := make([]byte, 4)
+	_, err = io.ReadFull(file, signature)
+	return err == nil && string(signature) == "PK\x05\x06"
 }
 
 // convertArchive converts the files at the top level of an unpacked archive,

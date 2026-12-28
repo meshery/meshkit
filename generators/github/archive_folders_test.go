@@ -186,6 +186,7 @@ func TestProcessContentFailsForAnArchive(t *testing.T) {
 		files []tarFile
 		want  string
 	}{
+		{name: "without entries", want: "holds no CRD or OpenAPI document"},
 		{name: "without manifests", files: []tarFile{{"repo/README.md", "# Widgets\n"}, {"repo/list.yaml", componentsList}}, want: "holds no CRD or OpenAPI document"},
 		{name: "with only a broken file in a folder", files: []tarFile{{"repo/broken.yaml", brokenTemplate}}, want: "yaml: "},
 		{name: "with a broken file at the top level", files: []tarFile{{"broken.yaml", brokenTemplate}, {"widget.yaml", widgetCRD}}, want: "yaml: "},
