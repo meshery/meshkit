@@ -77,3 +77,36 @@ func TestUpdatePackageDataErrorsOnAnEmptyEntryList(t *testing.T) {
 		t.Fatal("expected an error for a chart with no listed versions, got nil")
 	}
 }
+
+func TestResolvePackagesSkipsPackagesThatFailToResolve(t *testing.T) {
+	repoUrl := serveHelmIndex(t)
+	pkgs := []AhPackage{
+		{Name: "demo", RepoUrl: repoUrl, Version: "9.9.9"},
+		{Name: "demo", RepoUrl: repoUrl, Version: "1.1.0"},
+	}
+	resolved, err := resolvePackages(pkgs)
+	if err != nil {
+		t.Fatalf("resolvePackages() returned error: %v", err)
+	}
+	if len(resolved) != 1 {
+		t.Fatalf("resolvePackages() returned %d packages, want 1", len(resolved))
+	}
+	if want := "https://charts.example.com/demo-1.1.0.tgz"; resolved[0].ChartUrl != want {
+		t.Errorf("ChartUrl = %q, want %q", resolved[0].ChartUrl, want)
+	}
+}
+
+func TestResolvePackagesReturnsTheErrorWhenNoPackageResolves(t *testing.T) {
+	repoUrl := serveHelmIndex(t)
+	pkgs := []AhPackage{
+		{Name: "demo", RepoUrl: repoUrl, Version: "9.9.9"},
+		{Name: "empty", RepoUrl: repoUrl},
+	}
+	resolved, err := resolvePackages(pkgs)
+	if err == nil {
+		t.Fatal("resolvePackages() returned no error, want one")
+	}
+	if len(resolved) != 0 {
+		t.Errorf("resolvePackages() returned %d packages, want 0", len(resolved))
+	}
+}
