@@ -289,12 +289,13 @@ func GetObjectFromManifest(manifest string) (runtime.Object, *unstructured.Unstr
 // manifestHelperCache caches API discovery and per-GroupVersion REST clients
 // across all documents of a single ApplyManifest call.
 type manifestHelperCache struct {
-	ctx           context.Context
-	kubeClientset kubernetes.Interface
-	restConfig    rest.Config
-	restMapper    meta.RESTMapper
-	restClients   map[schema.GroupVersion]rest.Interface
-	pendingCRDs   map[schema.GroupKind]map[string]struct{}
+	ctx               context.Context
+	kubeClientset     kubernetes.Interface
+	restConfig        rest.Config
+	restMapper        meta.RESTMapper
+	discoveryFailures map[schema.GroupVersion]error
+	restClients       map[schema.GroupVersion]rest.Interface
+	pendingCRDs       map[schema.GroupKind]map[string]struct{}
 }
 
 func newManifestHelperCache(kubeClientset kubernetes.Interface, restConfig rest.Config) *manifestHelperCache {
@@ -319,7 +320,7 @@ func (c *manifestHelperCache) recordAppliedCRD(obj runtime.Object) {
 	}
 }
 
-func (c *manifestHelperCache) refreshMapper(requested *schema.GroupVersion) error {
+func (c *manifestHelperCache) refreshMapper() error {
 	if c.kubeClientset == nil {
 		return fmt.Errorf("kubernetes client is not initialized")
 	}
@@ -327,15 +328,12 @@ func (c *manifestHelperCache) refreshMapper(requested *schema.GroupVersion) erro
 	if groups == nil || resources == nil {
 		return err
 	}
-	if requested != nil {
-		var partial *discovery.ErrGroupDiscoveryFailed
-		if errors.As(err, &partial) {
-			if failure := partial.Groups[*requested]; failure != nil {
-				return failure
-			}
-		} else if err != nil {
-			return err
-		}
+	var partial *discovery.ErrGroupDiscoveryFailed
+	c.discoveryFailures = nil
+	if errors.As(err, &partial) {
+		c.discoveryFailures = partial.Groups
+	} else if err != nil {
+		return err
 	}
 	byVersion := make(map[string][]metav1.APIResource)
 	for _, resourceList := range resources {
@@ -357,7 +355,7 @@ func (c *manifestHelperCache) refreshMapper(requested *schema.GroupVersion) erro
 
 func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Helper, error) {
 	if c.restMapper == nil {
-		if err := c.refreshMapper(nil); err != nil {
+		if err := c.refreshMapper(); err != nil {
 			return nil, err
 		}
 	}
@@ -376,6 +374,11 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 		}
 	}
 	if err != nil {
+		if meta.IsNoMatchError(err) {
+			if failure := c.discoveryFailures[gvk.GroupVersion()]; failure != nil {
+				return nil, failure
+			}
+		}
 		return nil, err
 	}
 

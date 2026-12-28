@@ -42,6 +42,8 @@ unserved or undeclared version return a mapping error immediately. For served
 versions, transient refresh failures and missing mappings are retried until the
 API is available or the caller cancels or reaches its deadline. Set a context deadline
 to bound this wait. The legacy wrapper uses a background context with no deadline.
+Partial discovery failures are retained for subsequent documents: a missing mapping
+returns its group/version’s discovery error, while unrelated valid mappings remain usable.
 Permanent discovery authentication, authorization and bad-request errors return
 immediately. On cancellation or deadline expiry, the error also retains the last discovery
 refresh failure, if one occurred. Cancellation also interrupts discovery while

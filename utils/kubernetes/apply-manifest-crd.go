@@ -39,13 +39,24 @@ func servedCRDVersions(crd *unstructured.Unstructured) map[string]struct{} {
 
 func (c *manifestHelperCache) waitForCRDMapping(gvk schema.GroupVersionKind) (*meta.RESTMapping, error) {
 	var mapping *meta.RESTMapping
-	var lastRefreshErr error
+	lastRefreshErr := c.discoveryFailures[gvk.GroupVersion()]
+	if kubeerror.IsUnauthorized(lastRefreshErr) || kubeerror.IsForbidden(lastRefreshErr) || kubeerror.IsBadRequest(lastRefreshErr) {
+		return nil, lastRefreshErr
+	}
 	retryErr := wait.PollUntilContextCancel(c.ctx, 100*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		gv := gvk.GroupVersion()
-		if refreshErr := c.refreshMapper(&gv); refreshErr != nil {
+		refreshErr := c.refreshMapper()
+		if refreshErr == nil {
+			candidate, err := c.restMapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+			if !meta.IsNoMatchError(err) {
+				mapping = candidate
+				return err == nil, err
+			}
+			refreshErr = c.discoveryFailures[gvk.GroupVersion()]
+		}
+		if refreshErr != nil {
 			if kubeerror.IsUnauthorized(refreshErr) || kubeerror.IsForbidden(refreshErr) || kubeerror.IsBadRequest(refreshErr) {
 				return false, refreshErr
 			}
@@ -59,15 +70,7 @@ func (c *manifestHelperCache) waitForCRDMapping(gvk schema.GroupVersionKind) (*m
 			}
 			return false, nil
 		}
-		candidate, err := c.restMapper.RESTMapping(gvk.GroupKind(), gvk.Version)
-		if meta.IsNoMatchError(err) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		mapping = candidate
-		return true, nil
+		return false, nil
 	})
 	if retryErr != nil {
 		return nil, fmt.Errorf("waiting for discovery of %s: %w", gvk, errors.Join(retryErr, lastRefreshErr))
