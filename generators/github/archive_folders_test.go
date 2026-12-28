@@ -225,6 +225,37 @@ func TestProcessContentPassesOverASingleFileWithoutOutput(t *testing.T) {
 	}
 }
 
+// A repository walk writes every file to the same output.
+func TestFileInterceptorReadsAFileAfterAChartArchive(t *testing.T) {
+	for _, chart := range []string{"widgets", "repo/widgets"} {
+		t.Run(chart, func(t *testing.T) {
+			repo := t.TempDir()
+			var manifest bytes.Buffer
+			intercept := fileInterceptor(&manifest, t.TempDir())
+			for _, file := range []struct {
+				name string
+				body []byte
+			}{
+				{"chart.tgz", tarGz(t, []tarFile{{chart + "/Chart.yaml", widgetChart}, {chart + "/crds/widget.yaml", widgetCRD}})},
+				{"widget.yaml", []byte(widgetCRD)},
+			} {
+				path := filepath.Join(repo, file.name)
+				if err := os.WriteFile(path, file.body, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := intercept(walkerFile(path)); err != nil {
+					t.Fatalf("fileInterceptor(%s): %v", file.name, err)
+				}
+			}
+
+			comps, err := GitHubPackage{Name: "widgets", manifest: manifest.Bytes(), version: "v1.0.0"}.GenerateComponents("")
+			if err != nil || len(comps) != 2 {
+				t.Errorf("GenerateComponents gave %d components with error %v, want 2 and none", len(comps), err)
+			}
+		})
+	}
+}
+
 // Every document counts: a CRD often follows the Namespace it is used with.
 func TestHoldsCRDOrOpenAPI(t *testing.T) {
 	const (

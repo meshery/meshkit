@@ -112,7 +112,7 @@ func convertArchive(w io.Writer, root string) error {
 			skippedErr = err
 		}
 	}
-	written, afterChart := false, false
+	written := false
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			skip(path, utils.ErrReadDir(err, path))
@@ -151,17 +151,15 @@ func convertArchive(w io.Writer, root string) error {
 				return nil
 			}
 		}
-		// The output of a chart starts with a separator but does not end with
-		// one, so a file after it would continue its last document.
-		if afterChart && !isChart {
-			if _, err := io.WriteString(w, "---\n"); err != nil {
-				return utils.ErrWriteFile(err, path)
-			}
+		// A file written to w after a chart, from this archive or later in a
+		// repository walk, must start a new document.
+		if isChart {
+			entry.WriteString("---\n")
 		}
 		if _, err := w.Write(entry.Bytes()); err != nil {
 			return utils.ErrWriteFile(err, path)
 		}
-		written, afterChart = true, isChart
+		written = true
 		return next
 	})
 	if err != nil || written {
