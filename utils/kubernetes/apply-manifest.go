@@ -381,6 +381,9 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 					if kubeerror.IsUnauthorized(refreshErr) || kubeerror.IsForbidden(refreshErr) || kubeerror.IsBadRequest(refreshErr) {
 						return false, refreshErr
 					}
+					if err := ctx.Err(); err != nil {
+						return false, err
+					}
 					lastRefreshErr = refreshErr
 					return false, nil
 				}

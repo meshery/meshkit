@@ -101,3 +101,60 @@ func TestCRDDiscoveryReturnsPermanentAccessErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestCRDDiscoveryInterruptedRefreshRetainsLastError(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		for _, deadline := range []bool{false, true} {
+			name := "top-level"
+			if partial {
+				name = "partial-group"
+			}
+			if deadline {
+				name += "/deadline"
+			} else {
+				name += "/cancel"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				blocked := make(chan struct{})
+				if !deadline {
+					go func() {
+						select {
+						case <-blocked:
+							cancel()
+						case <-ctx.Done():
+						}
+					}()
+				}
+				transient := apierrors.NewServiceUnavailable("discovery temporarily unavailable")
+				calls := 0
+				cache, obj := reviewCRDCache(ctx, func() ([]*metav1.APIGroup, []*metav1.APIResourceList, error) {
+					calls++
+					var failure error = transient
+					if calls > 1 {
+						close(blocked)
+						<-ctx.Done()
+						failure = ctx.Err()
+					}
+					if partial {
+						groups, _, _ := reviewWidgetDiscovery()
+						return groups, []*metav1.APIResourceList{}, &discovery.ErrGroupDiscoveryFailed{Groups: map[schema.GroupVersion]error{
+							{Group: "example.com", Version: "v1"}: failure,
+						}}
+					}
+					return nil, nil, failure
+				})
+				_, err := cache.helperForObject(obj)
+				expected := context.Canceled
+				if deadline {
+					expected = context.DeadlineExceeded
+				}
+				var status apierrors.APIStatus
+				if calls != 2 || !errors.Is(err, expected) || !errors.Is(err, transient) || !errors.As(err, &status) || status.Status().Code != 503 {
+					t.Fatalf("calls=%d, expected %v with original 503, got %v", calls, expected, err)
+				}
+			})
+		}
+	}
+}
