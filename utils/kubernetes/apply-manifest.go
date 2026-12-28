@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	v1 "k8s.io/api/core/v1"
 	kubeerror "k8s.io/apimachinery/pkg/api/errors"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer/yaml"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/cli-runtime/pkg/resource"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -88,6 +90,7 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 	}
 	document := 0
 	cache := newManifestHelperCache(kubeClient, restConfig)
+	cache.ctx = ctx
 	ensuredNamespaces := make(map[string]struct{})
 
 	for _, manifest := range manifests {
@@ -280,6 +283,7 @@ func GetObjectFromManifest(manifest string) (runtime.Object, *unstructured.Unstr
 // manifestHelperCache caches API discovery and per-GroupVersion REST clients
 // across all documents of a single ApplyManifest call.
 type manifestHelperCache struct {
+	ctx           context.Context
 	kubeClientset kubernetes.Interface
 	restConfig    rest.Config
 	restMapper    meta.RESTMapper
@@ -289,6 +293,7 @@ type manifestHelperCache struct {
 
 func newManifestHelperCache(kubeClientset kubernetes.Interface, restConfig rest.Config) *manifestHelperCache {
 	return &manifestHelperCache{
+		ctx:           context.Background(),
 		kubeClientset: kubeClientset,
 		restConfig:    restConfig,
 		restClients:   make(map[schema.GroupVersion]rest.Interface),
@@ -332,11 +337,25 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 	mapping, err := c.restMapper.RESTMapping(gk, gvk.Version)
 	if err != nil && meta.IsNoMatchError(err) {
 		if _, ok := c.pendingCRDs[gk]; ok {
-			if refreshErr := c.refreshMapper(); refreshErr != nil {
-				return nil, refreshErr
+			// CRD writes return before establishment and discovery publication.
+			// Only retry kinds introduced by this manifest, and honor cancellation.
+			retryErr := wait.PollUntilContextTimeout(c.ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				if refreshErr := c.refreshMapper(); refreshErr != nil {
+					return false, refreshErr
+				}
+				mapping, err = c.restMapper.RESTMapping(gk, gvk.Version)
+				if meta.IsNoMatchError(err) {
+					return false, nil
+				}
+				return err == nil, err
+			})
+			if retryErr != nil {
+				return nil, fmt.Errorf("waiting for discovery of %s: %w", gvk, retryErr)
 			}
 			delete(c.pendingCRDs, gk)
-			mapping, err = c.restMapper.RESTMapping(gk, gvk.Version)
 		}
 	}
 	if err != nil {

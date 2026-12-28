@@ -1,6 +1,8 @@
 package kubernetes
 
 import (
+	"context"
+	"errors"
 	"encoding/json"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -13,6 +15,13 @@ import (
 )
 
 func TestApplyManifestSSARefreshesDiscoveryAfterCRD(t *testing.T) {
+	t.Run("delayed discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, false) })
+	t.Run("canceled discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, true) })
+}
+
+func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var (
 		apisCalls     atomic.Int64
 		crdPatches    atomic.Int64
@@ -41,6 +50,9 @@ func TestApplyManifestSSARefreshesDiscoveryAfterCRD(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/apis":
 			apisCalls.Add(1)
+			if cancelDiscovery && crdCreated.Load() {
+				cancel()
+			}
 			groups := []metav1.APIGroup{
 				{
 					Name: "apiextensions.k8s.io",
@@ -50,7 +62,8 @@ func TestApplyManifestSSARefreshesDiscoveryAfterCRD(t *testing.T) {
 					PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "apiextensions.k8s.io/v1", Version: "v1"},
 				},
 			}
-			if crdCreated.Load() {
+			// CRD acceptance precedes its appearance in discovery.
+			if crdCreated.Load() && apisCalls.Load() >= 4 {
 				groups = append(groups, metav1.APIGroup{
 					Name: "example.com",
 					Versions: []metav1.GroupVersionForDiscovery{
@@ -115,7 +128,17 @@ func TestApplyManifestSSARefreshesDiscoveryAfterCRD(t *testing.T) {
 		"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: my-widget\n  namespace: demo\n",
 	}, "---\n")
 
-	if err := client.ApplyManifest([]byte(manifest), ApplyOptions{ServerSideApply: true}); err != nil {
+	err = client.ApplyManifestContext(ctx, []byte(manifest), ApplyOptions{ServerSideApply: true})
+	if cancelDiscovery {
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ApplyManifestContext() = %v, want context.Canceled", err)
+		}
+		if widgetPatches.Load() != 0 {
+			t.Fatal("custom resource written after cancellation")
+		}
+		return
+	}
+	if err != nil {
 		t.Fatalf("ApplyManifest() = %v, want nil", err)
 	}
 	if !crdCreated.Load() || !widgetCreated.Load() {
@@ -124,7 +147,7 @@ func TestApplyManifestSSARefreshesDiscoveryAfterCRD(t *testing.T) {
 	if crdPatches.Load() != 1 || widgetPatches.Load() != 1 {
 		t.Fatalf("patch counts CRD=%d CR=%d", crdPatches.Load(), widgetPatches.Load())
 	}
-	if got := apisCalls.Load(); got != 2 {
-		t.Fatalf("GET /apis = %d, want 2 (initial + post-CRD refresh)", got)
+	if got := apisCalls.Load(); got != 4 {
+		t.Fatalf("GET /apis = %d, want 4 (initial + delayed post-CRD refreshes)", got)
 	}
 }
