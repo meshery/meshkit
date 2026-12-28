@@ -43,15 +43,18 @@ func TestParseRelationshipsSheet(t *testing.T) {
 		name  string
 		model string
 		want  []string
+		rows  []int
 	}{
 		{
 			name: "retains every row on successful completion",
 			want: []string{"kubernetes", "istio", "kubernetes"},
+			rows: []int{3, 4, 5},
 		},
 		{
 			name:  "filters by model without dropping the last matching row",
 			model: "kubernetes",
 			want:  []string{"kubernetes", "kubernetes"},
+			rows:  []int{3, 5},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -60,11 +63,16 @@ func TestParseRelationshipsSheet(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := make([]string, 0, len(helper.Relationships))
+			rows := make([]int, 0, len(helper.Relationships))
 			for _, r := range helper.Relationships {
 				got = append(got, r.Model)
+				rows = append(rows, r.RowIndex)
 			}
 			if !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("parsed relationships = %#v, want %#v", got, test.want)
+			}
+			if !reflect.DeepEqual(rows, test.rows) {
+				t.Fatalf("sheet rows = %v, want %v", rows, test.rows)
 			}
 		})
 	}

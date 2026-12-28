@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_rel "github.com/meshery/schemas/models/v1alpha3/relationship"
@@ -197,6 +198,88 @@ func TestComponentKindLookupReadsGeneratedDefinitions(t *testing.T) {
 
 	_, ok = lookup("missing")
 	assert.False(t, ok)
+}
+
+// With API unreadable, only Api would be left and `api` would look like a single
+// match, so an incomplete model must not be used to correct anything.
+func TestComponentKindLookupTreatsIncompleteModelAsUnknown(t *testing.T) {
+	for name, breakDefinition := range map[string]func(t *testing.T, dir string){
+		"undecodable definition": func(t *testing.T, dir string) {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{"), 0o644))
+		},
+		"unreadable definition": func(t *testing.T, dir string) {
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "broken.json"), 0o755))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			previousLog := Log
+			Log = SetupLogger("selector-kinds-test", false, &out)
+			t.Cleanup(func() { Log = previousLog })
+
+			root := t.TempDir()
+			dir := filepath.Join(root, "some-model", "v1.0.0", "v1.0.0", "components")
+			writeComponent(t, dir, "Api")
+			breakDefinition(t, dir)
+
+			lookup := newComponentKindLookup(root)
+			selectors := _rel.SelectorSet{{Allow: _rel.Selector{From: []_rel.SelectorItem{item("some-model", "api")}}}}
+			corrections, unresolved := CanonicalizeSelectorKinds(&selectors, lookup)
+
+			assert.Empty(t, corrections)
+			assert.Empty(t, unresolved)
+			assert.Equal(t, "api", *selectors[0].Allow.From[0].Kind)
+
+			_, ok := lookup("some-model")
+			assert.False(t, ok, "the cached result stays unknown")
+			reported := 0
+			for _, line := range strings.Split(out.String(), "\n") {
+				if strings.Contains(line, "broken.json") {
+					reported++
+				}
+			}
+			assert.Equal(t, 1, reported, "the failure is reported once")
+		})
+	}
+}
+
+// A `*` version row is written for every version of the model, but its
+// selectors are the same each time, so they are reported once.
+func TestProcessRelationshipsReportsSelectorKindsOncePerRow(t *testing.T) {
+	var out bytes.Buffer
+	previousLog := Log
+	Log = SetupLogger("relationship-test", false, &out)
+	t.Cleanup(func() { Log = previousLog })
+
+	outputDir := t.TempDir()
+	versions := []string{"v1.0.0", "v1.1.0", "v1.2.0"}
+	for _, version := range versions {
+		writeComponent(t, filepath.Join(outputDir, "some-model", version, "v1.0.0", "components"), "API")
+	}
+	helper := &RelationshipCSVHelper{Relationships: []RelationshipCSV{{
+		RowIndex:          4,
+		Model:             "some-model",
+		Version:           "*",
+		KIND:              "edge",
+		Type:              "non-binding",
+		SubType:           "reference",
+		Status:            "enabled",
+		PublishToRegistry: "true",
+		Selector:          `[{"allow":{"from":[{"kind":"Api","model":{"name":"some-model"}}],"to":[{"kind":"Nope","model":{"name":"some-model"}}]}}]`,
+		Filename:          "relationship.json",
+	}}}
+
+	ProcessRelationships(helper, make(chan RelationshipCSV, 1), outputDir)
+
+	for _, version := range versions {
+		written, err := os.ReadFile(filepath.Join(outputDir, "some-model", version, "v1.0.0", "relationships", "relationship.json"))
+		require.NoError(t, err)
+		var rel _rel.RelationshipDefinition
+		require.NoError(t, json.Unmarshal(written, &rel))
+		assert.Equal(t, "API", *(*rel.Selectors)[0].Allow.From[0].Kind, "%s is corrected", version)
+	}
+	assert.Equal(t, 1, strings.Count(out.String(), "corrected to"))
+	assert.Equal(t, 1, strings.Count(out.String(), "selects kind Nope"))
 }
 
 // ProcessRelationships writes the corrected kind and reports the unresolved one

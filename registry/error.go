@@ -77,13 +77,13 @@ func ErrModelSkipped(modelName, reason string) error {
 }
 
 func ErrUnresolvedSelectorKind(relationshipFile, modelName, kind string, candidates []string) error {
-	cause := fmt.Sprintf("Model '%s' registers no component kind '%s', and no single kind matches it ignoring case", modelName, kind)
+	detail := fmt.Sprintf("Model '%s' registers no component kind '%s', and no kind matches it ignoring case", modelName, kind)
 	if len(candidates) > 1 {
-		cause = fmt.Sprintf("Model '%s' registers no component kind '%s'; ignoring case it matches more than one (%s), so it was not corrected", modelName, kind, strings.Join(candidates, ", "))
+		detail = fmt.Sprintf("Model '%s' registers no component kind '%s'; ignoring case it matches more than one (%s), so it was not corrected", modelName, kind, strings.Join(candidates, ", "))
 	}
 	return errors.New(ErrUnresolvedSelectorKindCode, errors.Alert,
-		[]string{fmt.Sprintf("relationship %s selects kind %s, which model %s does not register", relationshipFile, kind, modelName)},
-		[]string{cause},
+		[]string{"A relationship selector names a component kind that its model does not register", fmt.Sprintf(" Relationship %s selects kind %s, which model %s does not register", relationshipFile, kind, modelName)},
+		[]string{"The selector kind does not resolve to exactly one component kind registered by the model, so it was written unchanged", " " + detail},
 		[]string{"The kind is misspelled in the relationship's selector in the source spreadsheet", "The model does not model this kind"},
 		[]string{"Correct the selector kind in the Relationships sheet to a component kind the model registers", "If the model genuinely lacks this kind, remove the selector or add the component to the model"})
 }

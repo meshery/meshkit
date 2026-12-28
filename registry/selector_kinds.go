@@ -2,11 +2,13 @@ package registry
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/meshery/meshkit/utils"
 	_rel "github.com/meshery/schemas/models/v1alpha3/relationship"
 )
 
@@ -117,6 +119,10 @@ func resolveSelectorKind(kind string, registered map[string]struct{}) (string, [
 // `<outputPath>/<model>/<version>/<definition version>/components/*.json`.
 // Kinds from every version of a model are combined. Results are cached, so each
 // model is read once per run.
+//
+// If any definition of a model cannot be read or decoded, the failure is logged
+// and the model is treated as unknown: with a kind missing from the set, an
+// ambiguous selector kind could look like a single match and be rewritten.
 func newComponentKindLookup(outputPath string) componentKindLookup {
 	cache := map[string]map[string]struct{}{}
 	known := map[string]bool{}
@@ -138,9 +144,12 @@ func newComponentKindLookup(outputPath string) componentKindLookup {
 		if err != nil {
 			return kinds, false
 		}
+		complete := true
 		for _, file := range files {
 			raw, err := os.ReadFile(file)
 			if err != nil {
+				Log.Error(utils.ErrReadFile(err, file))
+				complete = false
 				continue
 			}
 			var definition struct {
@@ -149,6 +158,8 @@ func newComponentKindLookup(outputPath string) componentKindLookup {
 				} `json:"component"`
 			}
 			if err := json.Unmarshal(raw, &definition); err != nil {
+				Log.Error(utils.ErrUnmarshal(fmt.Errorf("%s: %w", file, err)))
+				complete = false
 				continue
 			}
 			if definition.Component.Kind != "" {
@@ -157,7 +168,7 @@ func newComponentKindLookup(outputPath string) componentKindLookup {
 		}
 		// A model with no generated components yet has nothing to check its
 		// selectors against; treat it as unknown rather than flag every kind.
-		known[modelName] = len(kinds) > 0
+		known[modelName] = complete && len(kinds) > 0
 		return kinds, known[modelName]
 	}
 }

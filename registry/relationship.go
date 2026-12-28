@@ -99,11 +99,13 @@ func (mrh *RelationshipCSVHelper) ParseRelationshipsSheet(modelName string) erro
 	for {
 		select {
 		case data := <-ch:
+			// Count every row, including the ones filtered out below: RowIndex is
+			// the row UpdateRelationshipSheet writes back to.
+			data.RowIndex = currentRow
+			currentRow++
 			if modelName != "" && data.Model != modelName {
 				continue
 			}
-			data.RowIndex = currentRow
-			currentRow++
 			mrh.Relationships = append(mrh.Relationships, data)
 		case err, open := <-errorChan:
 			// Parse cancels its context before returning its error. Wait for
@@ -149,6 +151,8 @@ func ProcessRelationships(relationshipCSVHelper *RelationshipCSVHelper, spreadsh
 			versions = []string{relationship.Version}
 		}
 
+		// Every version of a row has the same selectors, so report them once.
+		selectorKindsReported := false
 		for _, version := range versions {
 			if relationship.Model == "" {
 				continue
@@ -203,7 +207,11 @@ func ProcessRelationships(relationshipCSVHelper *RelationshipCSVHelper, spreadsh
 					continue
 				}
 				rel.Selectors = &selectorSet
-				reportSelectorKinds(relationship, rel.Selectors, kindLookup)
+				corrections, unresolved := CanonicalizeSelectorKinds(rel.Selectors, kindLookup)
+				if !selectorKindsReported {
+					reportSelectorKinds(relationship, corrections, unresolved)
+					selectorKindsReported = true
+				}
 			}
 
 			filenameGenerated := false
@@ -238,11 +246,9 @@ func ProcessRelationships(relationshipCSVHelper *RelationshipCSVHelper, spreadsh
 	}
 }
 
-// reportSelectorKinds canonicalizes the selector kinds of one relationship row
-// and reports, in the sync output, every kind it corrected and every kind it
-// could not resolve.
-func reportSelectorKinds(relationship RelationshipCSV, selectors *_rel.SelectorSet, lookup componentKindLookup) {
-	corrections, unresolved := CanonicalizeSelectorKinds(selectors, lookup)
+// reportSelectorKinds reports, in the sync output, every selector kind of one
+// relationship row that was corrected and every kind that could not be resolved.
+func reportSelectorKinds(relationship RelationshipCSV, corrections []SelectorKindCorrection, unresolved []UnresolvedSelectorKind) {
 	source := fmt.Sprintf("in sheet row %d (model %s)", relationship.RowIndex, relationship.Model)
 	for _, c := range corrections {
 		Log.Infof("Relationship %s: selector kind %q corrected to %q, the kind model %s registers", source, c.From, c.To, c.Model)
