@@ -20,6 +20,9 @@ const (
 	// Go template syntax is not valid YAML.
 	brokenTemplate = "{{- if .Values.enabled }}\nkind: ConfigMap\n{{- end }}\n"
 	brokenChart    = "apiVersion: v2\nname: [\n"
+	// These parse as YAML, but do not decode into a value.
+	duplicateKey       = "kind: ConfigMap\ndata:\n  a: b\ndata:\n  c: d\n"
+	templatedNamespace = "kind: ConfigMap\nmetadata:\n  namespace: {{ .Values.ns }}\n"
 	// Valid YAML that fails GenerateComponents when it is read as OpenAPI,
 	// where "components" is an object.
 	componentsList = "components:\n  - name: widgets\n"
@@ -151,6 +154,9 @@ func TestProcessContentReadsTheFoldersOfAnArchive(t *testing.T) {
 		{name: "two CRDs in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, gadgetCRD)}}, want: []string{"Widget", "Gadget"}},
 		{name: "CRDs around other documents in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, webhookConfiguration, componentsList, "- a\n- b\n", gadgetCRD)}}, want: []string{"Widget", "Gadget"}},
 		{name: "CRD, then a broken document in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, brokenTemplate)}}, want: []string{"Widget"}, skipped: "repo/all.yaml"},
+		{name: "CRDs around a document with a duplicate key in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, duplicateKey, gadgetCRD)}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
+		{name: "CRDs around a document with an unquoted template value in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, templatedNamespace, gadgetCRD)}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
+		{name: "CRDs around a document with a syntax error in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, brokenTemplate, gadgetCRD)}}, want: []string{"Widget"}, skipped: "repo/all.yaml"},
 		{name: "CRDs around an unreadable OpenAPI document in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, externalRefOpenAPI, gadgetCRD)}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
 	}
 

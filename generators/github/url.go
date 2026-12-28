@@ -201,11 +201,16 @@ func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
 	var unreadable error
 	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
 	for {
-		var value any
-		if err := decoder.Decode(&value); err == io.EOF {
+		var node yaml.Node
+		if err := decoder.Decode(&node); err == io.EOF {
 			return documents.Bytes(), unreadable
 		} else if err != nil {
 			return documents.Bytes(), errors.Join(unreadable, utils.ErrDecodeYaml(err))
+		}
+		var value any
+		if err := node.Decode(&value); err != nil {
+			unreadable = errors.Join(unreadable, utils.ErrDecodeYaml(err))
+			continue
 		}
 		doc, _ := value.(map[string]any)
 		isCRD := doc["kind"] == "CustomResourceDefinition"
