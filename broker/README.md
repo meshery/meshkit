@@ -71,7 +71,9 @@ defer handler.Unsubscribe(subject) // release the subscription on session teardo
 ```
 
 Subscriptions that live for the whole process (a server's long-running consumer)
-do not need explicit unsubscription; `CloseConnection` tears everything down.
+do not need explicit unsubscription; `CloseConnection` tears everything down,
+and for durable consumers it waits for each in-flight handler to finish before
+closing the connection.
 
 ## Durable delivery (JetStream)
 
@@ -202,11 +204,14 @@ defer subscription.Drain()
 - The handler must call exactly one of `Ack`, `Nak(delay)` or `Term(reason)` on
   every message. A message with no call is redelivered after `AckWait`. A
   handler panic is logged with its stack trace and the message is Nak'd unless
-  the handler already answered it, so on its last delivery it goes to the DLQ.
+  the handler already answered it, so on its last delivery it enters the
+  dead-letter path.
   Delivery is at least once, so the handler must be idempotent.
 - `Unsubscribe` stops now. `Drain` first handles the messages already fetched.
   Both return once the handler call in progress has finished, so do not call
-  them from inside the handler.
+  them from inside the handler. `CloseConnection` also waits for each durable
+  subscription's in-flight handler before closing the connection, so it too
+  must not be called from inside a handler callback.
 - `ctx` covers setup only. Errors while consuming are logged.
 - If the consumer is deleted while subscribed, delivery stops and a warning is
   logged. Call `SubscribeDurable` again to recreate it. The new consumer starts
@@ -227,13 +232,18 @@ with its original bytes and then terminated when:
 - the handler calls `Nak` on the last delivery (`MaxDeliver` reached),
 - the payload does not decode into a `broker.Message`.
 
+Termination only happens when the DLQ copy succeeds. If the DLQ publish fails,
+the error is returned and the message is left unacked in the primary stream, so
+JetStream redelivers it after `AckWait`. That redelivery guarantee holds only
+below `MaxDeliver`: JetStream does not redeliver past `MaxDeliver`, so a message
+that fails to dead-letter on its last delivery stays preserved (unterminated) in
+the primary stream for replay or manual recovery after the DLQ recovers, rather
+than being silently terminated or lost.
+
 The DLQ stream caps `Duplicates` at its own 7-day retention. Each copy is
-logged. A failed copy is logged and the message is terminated anyway: the
-server would drop a `Nak` on the last delivery. Turning a `Term` into a
-redelivery would run the handler again on a message it rejected. A handler that
-never answers on its last delivery is not copied: the server drops it without
-telling the subscriber. Without `DLQSubject` these messages are only
-terminated. Nothing in MeshKit reads the DLQ yet.
+logged. A handler that never answers on its last delivery is not copied: the
+server drops it without telling the subscriber. Without `DLQSubject` these
+messages are only terminated. Nothing in MeshKit reads the DLQ yet.
 
 ### Errors
 
@@ -242,7 +252,7 @@ terminated. Nothing in MeshKit reads the DLQ yet.
 | `ErrJetStreamUnavailable` | None | The server has no JetStream, or no stream captures the subject | Fall back to `Publish` or `SubscribeWithChannel`. Check with `IsJetStreamUnavailable(err)` |
 | `ErrEnsureStream` | Alert | JetStream is present but the stream could not be created or updated (for example a conflicting config, or more `Replicas` than servers) | Report it, do not fall back silently |
 | `ErrPublishDurable` | Alert | JetStream is present but the publish failed or timed out | Retry with the same key, or report it |
-| `ErrSubscribeDurable` | Alert | JetStream is present but the consumer could not be created, for example an empty `durableName` or a `durableName` already used for another subject | Fix the name or the consumer configuration, then report it |
+| `ErrSubscribeDurable` | Alert | JetStream is present but the consumer could not be created, for example an empty `durableName` or a `durableName` already used for another subject, or the connection is closed | Fix the name or the consumer configuration, then report it |
 
 ## Tier-3 infrastructure discovery messages
 

@@ -148,6 +148,24 @@ func (f *failOnNonEmptyWrite) Write(p []byte) (int, error) {
 	return 0, nil
 }
 
+type failAfterBytesWriter struct {
+	remaining int
+	err       error
+}
+
+func (w *failAfterBytesWriter) Write(p []byte) (int, error) {
+	if w.remaining <= 0 {
+		return 0, w.err
+	}
+	if len(p) > w.remaining {
+		n := w.remaining
+		w.remaining = 0
+		return n, w.err
+	}
+	w.remaining -= len(p)
+	return len(p), nil
+}
+
 type unsupportedTypeJSON struct{}
 
 func (*unsupportedTypeJSON) UnmarshalJSON([]byte) error {
@@ -1189,6 +1207,21 @@ func TestArchiveAndExtractionCoverage(t *testing.T) {
 			t.Fatal("expected Compress to fail when copying file data into the tar writer fails")
 		}
 		copyToTarWriter = originalCopyToTarWriter
+
+		var okBuf bytes.Buffer
+		if err := Compress(successDir, &okBuf); err != nil {
+			t.Fatalf("Compress() baseline failed: %v", err)
+		}
+		closeErr := stderrors.New("close failed")
+		limit := okBuf.Len() - 1
+		if limit < 0 {
+			limit = 0
+		}
+		if err := Compress(successDir, &failAfterBytesWriter{remaining: limit, err: closeErr}); err == nil {
+			t.Fatal("expected Compress to fail when writer finalization fails")
+		} else if !stderrors.Is(err, closeErr) {
+			t.Fatalf("expected close/finalization error, got %v", err)
+		}
 	})
 
 	t.Run("extract tar.gz and zip", func(t *testing.T) {

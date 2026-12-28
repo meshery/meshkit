@@ -29,7 +29,8 @@ type ApplyOptions struct {
 // ApplyManifest applies, updates or deletes resources as specified in ApplyOptions.
 // The namespace specified in ApplyOptions is used, if no namespace is specified then
 // the namespace from manifest is used.
-// If the namespace does not exist, it is created when the credentials allow it.
+// If the namespace does not exist, it is created when the credentials allow it,
+// unless ApplyOptions.Delete is set.
 // Credentials that cannot create namespaces are still allowed through, and the
 // resource operation reports whether they can act inside the namespace.
 // An update that changes an immutable field returns the API server's error,
@@ -100,7 +101,7 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 		}
 
 		// Create namespace if it doesnt already exist (at most once per namespace in this ApplyManifest call)
-		if options.Namespace != "" {
+		if options.Namespace != "" && !options.Delete {
 			if _, ok := ensuredNamespaces[options.Namespace]; !ok {
 				if err = createNamespaceIfNotExist(context.TODO(), kubeClient, options.Namespace); err != nil {
 					if recvOptions.IgnoreErrors {

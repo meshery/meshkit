@@ -110,9 +110,10 @@ Intentionally reusable across Meshery services and tools:
   someone else: it is skipped when the config already has a token, basic auth, or a
   client certificate (client-go precedence), when the stanza selects its own identity
   (static AWS keys in exec env, the gcloud CLI account, impersonation), and when the
-  server is not an endpoint of that cloud (EKS `*.eks.amazonaws.com[.cn]` or
-  the IPv6 form `*.api.aws` with a matching region; GKE `*.gke.goog` or
-  Connect Gateway; always https, TLS verified, no `proxy-url`). A GKE IP
+  server fails the cloud endpoint checks. The Authenticator and
+  `cloudauth.MintEKSToken` share EKS host and signing region checks.
+  Both clouds require HTTPS, verified TLS and no `proxy-url`.
+  GKE accepts `*.gke.goog` or Connect Gateway. A GKE IP
   endpoint is accepted only when `container.clusters.get` or
   `container.clusters.list` shows that same IP and the kubeconfig CA (PEM) on
   a cluster in a trusted project. Trusted projects are only the ADC project
