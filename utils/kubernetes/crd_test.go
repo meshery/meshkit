@@ -93,7 +93,12 @@ func TestGetAllCustomResourcesInCluster(t *testing.T) {
 	})
 
 	t.Run("deadline exceeded aborts in-flight request", func(t *testing.T) {
+		started := make(chan struct{}, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
 			select {
 			case <-r.Context().Done():
 			case <-time.After(5 * time.Second):
@@ -102,13 +107,18 @@ func TestGetAllCustomResourcesInCluster(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		client := newCRDTestRESTClient(t, server.URL)
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 		defer cancel()
 
-		client := newCRDTestRESTClient(t, server.URL)
 		_, err := GetAllCustomResourcesInCluster(ctx, client)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("GetAllCustomResourcesInCluster() error = %v, want context.DeadlineExceeded", err)
+		}
+		select {
+		case <-started:
+		default:
+			t.Fatal("expected request to reach the handler before the deadline expired")
 		}
 	})
 }
