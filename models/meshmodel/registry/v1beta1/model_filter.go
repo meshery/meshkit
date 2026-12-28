@@ -128,9 +128,9 @@ func (mf *ModelFilter) Get(db *database.Handler) ([]entity.Entity, int64, int, e
 	}
 	switch mf.Annotations {
 	case "true":
-		finder = finder.Where("model_dbs.metadata->>'isAnnotation' = true")
+		finder = finder.Where(annotationsWhereClause(db, "model_dbs", true))
 	case "false":
-		finder = finder.Where("model_dbs.metadata->>'isAnnotation' = false")
+		finder = finder.Where(annotationsWhereClause(db, "model_dbs", false))
 	}
 	if mf.Version != "" {
 		finder = finder.Where("model_dbs.model->>'version' = ?", mf.Version)

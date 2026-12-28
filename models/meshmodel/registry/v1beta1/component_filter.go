@@ -124,9 +124,9 @@ func (componentFilter *ComponentFilter) Get(db *database.Handler) ([]entity.Enti
 
 	switch componentFilter.Annotations {
 	case "true":
-		finder = finder.Where("component_definition_dbs.metadata->>'isAnnotation' = true")
+		finder = finder.Where(annotationsWhereClause(db, "component_definition_dbs", true))
 	case "false":
-		finder = finder.Where("component_definition_dbs.metadata->>'isAnnotation' = false")
+		finder = finder.Where(annotationsWhereClause(db, "component_definition_dbs", false))
 	}
 
 	if componentFilter.APIVersion != "" {
