@@ -2,8 +2,10 @@ package github
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -11,9 +13,12 @@ import (
 
 	// "github.com/meshery/meshkit/files"
 	"github.com/meshery/meshkit/generators/models"
+	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
+	"github.com/meshery/meshkit/utils/component"
 	"github.com/meshery/meshkit/utils/helm"
 	// "k8s.io/apimachinery/pkg/util/validation/field"
+	"go.yaml.in/yaml/v3"
 )
 
 type URL struct {
@@ -68,31 +73,159 @@ func (u URL) GetContent() (models.Package, error) {
 }
 
 func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error {
-	var err error
-	if utils.IsTarGz(downloadfilePath) {
-		err = utils.ExtractTarGz(downloadDirPath, downloadfilePath)
-	} else if utils.IsZip(downloadfilePath) {
-		err = utils.ExtractZip(downloadDirPath, downloadfilePath)
-	} else {
+	extract := utils.ExtractTarGz
+	if utils.IsZip(downloadfilePath) || isEmptyZip(downloadfilePath) {
+		extract = utils.ExtractZip
+	} else if !utils.IsTarGz(downloadfilePath) {
 		// If it is not an archive/zip, then the file itself is to be processed.
-		downloadDirPath = downloadfilePath
+		return utils.ProcessContent(downloadfilePath, func(path string) error {
+			return helm.ConvertToK8sManifest(path, "", w)
+		})
 	}
 
+	// The download can be in downloadDirPath itself. Next to the unpacked files
+	// it would be loaded as a file of a chart at the root of the archive, and
+	// Helm rejects a chart with a file over 5 MiB.
+	unpackDirPath, err := os.MkdirTemp(downloadDirPath, "unpacked-")
 	if err != nil {
+		return utils.ErrCreateDir(err, downloadDirPath)
+	}
+	if err := extract(unpackDirPath, downloadfilePath); err != nil {
 		return err
 	}
+	return convertArchive(w, unpackDirPath)
+}
 
-	err = utils.ProcessContent(downloadDirPath, func(path string) error {
+// isEmptyZip reports whether the file is a zip without entries. Such a zip has
+// only the end of central directory record, which utils.IsZip does not recognize.
+func isEmptyZip(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
 
-		err = helm.ConvertToK8sManifest(path, "", w)
+	signature := make([]byte, 4)
+	_, err = io.ReadFull(file, signature)
+	return err == nil && string(signature) == "PK\x05\x06"
+}
+
+// convertArchive converts the files at the top level of an unpacked archive,
+// every Helm chart, once and as a directory, and the YAML and JSON files in
+// folders. Of a file in a folder and of a chart in a folder below the top level,
+// only the CRDs and OpenAPI documents are kept.
+//
+// A file in a folder, a chart in a folder below the top level, or a folder that
+// cannot be read is reported and skipped. Its error is returned only when the
+// archive gave no output at all. Nothing is written to w on an error.
+func convertArchive(w io.Writer, root string) error {
+	root = filepath.Clean(root)
+	var skippedErr error
+	skip := func(path string, err error) {
+		fmt.Printf("skipped archive entry %q: %s\n", strings.TrimPrefix(path, root+string(filepath.Separator)), err)
+		if skippedErr == nil {
+			skippedErr = err
+		}
+	}
+	var manifest bytes.Buffer
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			skip(path, utils.ErrReadDir(err, path))
+			return nil
+		}
+		nested := path != root && filepath.Dir(path) != root
+		isChart := d.IsDir()
+		var next error
+		if isChart {
+			if !helm.IsHelmChart(path) {
+				return nil
+			}
+			next = filepath.SkipDir
+		} else if ext := filepath.Ext(path); nested && ext != ".yaml" && ext != ".yml" && ext != ".json" {
+			return nil
+		}
+
+		if nested {
+			var content []byte
+			if isChart {
+				var output bytes.Buffer
+				err = helm.ConvertToK8sManifest(path, "", &output)
+				content = output.Bytes()
+			} else if content, err = os.ReadFile(path); err != nil {
+				err = utils.ErrReadFile(err, path)
+			}
+			if err == nil {
+				content, err = readCRDsAndOpenAPI(content)
+				manifest.Write(content)
+			}
+			if err != nil {
+				skip(path, err)
+			}
+			return next
+		}
+
+		start := manifest.Len()
+		if err := helm.ConvertToK8sManifest(path, "", &manifest); err != nil {
 			return err
 		}
-		return nil
+		// A file written to w after a chart, from this archive or later in a
+		// repository walk, must start a new document.
+		if isChart && manifest.Len() > start {
+			manifest.WriteString("---\n")
+		}
+		return next
 	})
-
 	if err != nil {
 		return err
 	}
+	if manifest.Len() == 0 {
+		if skippedErr != nil {
+			return skippedErr
+		}
+		return ErrNoComponentsInArchive()
+	}
+	if _, err := w.Write(manifest.Bytes()); err != nil {
+		return utils.ErrWriteFile(err, root)
+	}
 	return nil
+}
+
+// readCRDsAndOpenAPI returns the CRDs and the OpenAPI documents of a manifest.
+// GenerateComponents reads whatever is not a CRD as OpenAPI and fails the whole
+// package if it cannot, so any other document is left out.
+//
+// An error is about what could not be read. The documents returned with it are
+// still good.
+func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
+	var documents bytes.Buffer
+	var unreadable error
+	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
+	for {
+		var node yaml.Node
+		if err := decoder.Decode(&node); err == io.EOF {
+			return documents.Bytes(), unreadable
+		} else if err != nil {
+			return documents.Bytes(), errors.Join(unreadable, utils.ErrDecodeYaml(err))
+		}
+		var value any
+		if err := node.Decode(&value); err != nil {
+			unreadable = errors.Join(unreadable, utils.ErrDecodeYaml(err))
+			continue
+		}
+		doc, _ := value.(map[string]any)
+		isCRD := doc["kind"] == "CustomResourceDefinition"
+		if _, isOpenAPI := doc["openapi"].(string); !isCRD && !isOpenAPI {
+			continue
+		}
+		resource, err := yamlwrite.Marshal(doc, 2)
+		if err == nil && !isCRD {
+			_, err = component.GenerateFromOpenAPI(string(resource), GitHubPackage{})
+		}
+		if err != nil {
+			unreadable = errors.Join(unreadable, err)
+			continue
+		}
+		documents.Write(resource)
+		documents.WriteString("\n---\n")
+	}
 }
