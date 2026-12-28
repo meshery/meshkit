@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -221,5 +222,53 @@ func testGenerateComponents(t *testing.T, ghPackageManager GitHubPackageManager,
 	}
 	if len(comps) != want {
 		t.Errorf("generated %d components, want %d", len(comps), want)
+	}
+}
+
+func TestExtractRepoDetailsFromSourceURL(t *testing.T) {
+	type details struct{ owner, repo, branch, root string }
+	tests := []struct {
+		name      string
+		sourceURL string
+		want      details
+		wantErr   bool
+	}{
+		{
+			name:      "file at the root",
+			sourceURL: "git://github.com/owner/repo/main/chart.tar.gz",
+			want:      details{"owner", "repo", "main", "chart.tar.gz"},
+		},
+		{
+			name:      "nested path is kept whole",
+			sourceURL: "git://github.com/owner/repo/main/config/crd/widget.yaml",
+			want:      details{"owner", "repo", "main", "config/crd/widget.yaml"},
+		},
+		{
+			name:      "path missing",
+			sourceURL: "git://github.com/owner/repo/main",
+			wantErr:   true,
+		},
+		{
+			name:      "branch and path missing",
+			sourceURL: "git://github.com/owner/repo",
+			wantErr:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sourceURL, err := url.Parse(tt.sourceURL)
+			if err != nil {
+				t.Fatalf("parse %q: %v", tt.sourceURL, err)
+			}
+			var got details
+			got.owner, got.repo, got.branch, got.root, err = GitRepo{URL: sourceURL}.extractRepoDetailsFromSourceURL()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }
