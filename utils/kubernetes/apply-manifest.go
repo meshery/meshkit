@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/serializer/yaml"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/cli-runtime/pkg/resource"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
@@ -320,13 +321,37 @@ func (c *manifestHelperCache) recordAppliedCRD(obj runtime.Object) {
 	}
 }
 
-func (c *manifestHelperCache) refreshMapper() error {
+func (c *manifestHelperCache) refreshMapper(requested *schema.GroupVersion) error {
 	if c.kubeClientset == nil {
 		return fmt.Errorf("kubernetes client is not initialized")
 	}
-	groupResources, err := restmapper.GetAPIGroupResources(c.kubeClientset.Discovery())
-	if err != nil {
+	groups, resources, err := c.kubeClientset.Discovery().ServerGroupsAndResources()
+	if groups == nil || resources == nil {
 		return err
+	}
+	if requested != nil {
+		var partial *discovery.ErrGroupDiscoveryFailed
+		if errors.As(err, &partial) {
+			if failure := partial.Groups[*requested]; failure != nil {
+				return failure
+			}
+		} else if err != nil {
+			return err
+		}
+	}
+	byVersion := make(map[string][]metav1.APIResource)
+	for _, resourceList := range resources {
+		byVersion[resourceList.GroupVersion] = resourceList.APIResources
+	}
+	groupResources := make([]*restmapper.APIGroupResources, 0, len(groups))
+	for _, group := range groups {
+		entry := &restmapper.APIGroupResources{Group: *group, VersionedResources: make(map[string][]metav1.APIResource)}
+		for _, version := range group.Versions {
+			if list, ok := byVersion[version.GroupVersion]; ok {
+				entry.VersionedResources[version.Version] = list
+			}
+		}
+		groupResources = append(groupResources, entry)
 	}
 	c.restMapper = restmapper.NewDiscoveryRESTMapper(groupResources)
 	return nil
@@ -334,7 +359,7 @@ func (c *manifestHelperCache) refreshMapper() error {
 
 func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Helper, error) {
 	if c.restMapper == nil {
-		if err := c.refreshMapper(); err != nil {
+		if err := c.refreshMapper(nil); err != nil {
 			return nil, err
 		}
 	}
@@ -351,7 +376,8 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 				if err := ctx.Err(); err != nil {
 					return false, err
 				}
-				if refreshErr := c.refreshMapper(); refreshErr != nil {
+				gv := gvk.GroupVersion()
+				if refreshErr := c.refreshMapper(&gv); refreshErr != nil {
 					if kubeerror.IsUnauthorized(refreshErr) || kubeerror.IsForbidden(refreshErr) || kubeerror.IsBadRequest(refreshErr) {
 						return false, refreshErr
 					}

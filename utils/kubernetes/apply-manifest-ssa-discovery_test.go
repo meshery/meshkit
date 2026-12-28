@@ -22,7 +22,7 @@ func TestApplyManifestSSARefreshesDiscoveryAfterCRD(t *testing.T) {
 	t.Run("delayed discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, false, false, "") })
 	t.Run("canceled discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, true, false, "") })
 	t.Run("multiple versions", func(t *testing.T) { testSSARefreshAfterCRD(t, false, false, "versions") })
-	for _, mode := range []string{"deadline", "deadline with later document"} {
+	for _, mode := range []string{"deadline", "deadline with later document", "partial forbidden", "deadline partial", "partial transient", "unrelated"} {
 		t.Run(mode, func(t *testing.T) { testSSARefreshAfterCRD(t, false, false, mode) })
 	}
 }
@@ -30,7 +30,7 @@ func TestApplyManifestSSARefreshesDiscoveryAfterCRD(t *testing.T) {
 func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mode string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if strings.HasPrefix(mode, "deadline") {
+	if strings.HasPrefix(mode, "deadline") || mode == "partial forbidden" {
 		var deadlineCancel context.CancelFunc
 		ctx, deadlineCancel = context.WithTimeout(ctx, 500*time.Millisecond)
 		defer deadlineCancel()
@@ -63,7 +63,7 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mo
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/apis":
 			apisCalls.Add(1)
-			if strings.HasPrefix(mode, "deadline") && crdCreated.Load() {
+			if strings.HasPrefix(mode, "deadline") && mode != "deadline partial" && crdCreated.Load() {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"discovery temporarily unavailable","reason":"ServiceUnavailable","code":503}`))
@@ -94,6 +94,9 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mo
 			if mode == "versions" && widgetCreated.Load() && len(groups) == 2 {
 				groups[1].Versions = append(groups[1].Versions, metav1.GroupVersionForDiscovery{GroupVersion: "example.com/v2", Version: "v2"})
 			}
+			if mode == "unrelated" {
+				groups = append(groups, metav1.APIGroup{Name: "broken.example.com", Versions: []metav1.GroupVersionForDiscovery{{GroupVersion: "broken.example.com/v1", Version: "v1"}}, PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "broken.example.com/v1", Version: "v1"}})
+			}
 			discovery(w, &metav1.APIGroupList{Groups: groups})
 		case r.Method == http.MethodGet && r.URL.Path == "/apis/apiextensions.k8s.io/v1":
 			discovery(w, &metav1.APIResourceList{
@@ -102,7 +105,19 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mo
 					{Name: "customresourcedefinitions", Kind: "CustomResourceDefinition", Namespaced: false},
 				},
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/broken.example.com/v1":
+			w.WriteHeader(http.StatusForbidden)
 		case r.Method == http.MethodGet && (r.URL.Path == "/apis/example.com/v1" || r.URL.Path == "/apis/example.com/v2") && crdCreated.Load():
+			if mode == "partial forbidden" || mode == "deadline partial" || (mode == "partial transient" && apisCalls.Load() == 4) {
+				code, reason := http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable
+				if mode == "partial forbidden" {
+					code, reason = http.StatusForbidden, metav1.StatusReasonForbidden
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(code)
+				discovery(w, &metav1.Status{Status: "Failure", Reason: reason, Code: int32(code), Message: "resource discovery failed"})
+				return
+			}
 			discovery(w, &metav1.APIResourceList{
 				GroupVersion: strings.TrimPrefix(r.URL.Path, "/apis/"),
 				APIResources: []metav1.APIResource{
@@ -167,6 +182,15 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mo
 		}
 		return
 	}
+	if mode == "partial forbidden" {
+		if !apierrors.IsForbidden(err) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected prompt forbidden, got %v", err)
+		}
+		if widgetPatches.Load() != 0 {
+			t.Fatal("resource written after forbidden discovery")
+		}
+		return
+	}
 	if cancelDiscovery {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("ApplyManifestContext() = %v, want context.Canceled", err)
@@ -189,7 +213,7 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mo
 	if crdPatches.Load() != 1 || widgetPatches.Load() != wantWidgets {
 		t.Fatalf("patch counts CRD=%d CR=%d", crdPatches.Load(), widgetPatches.Load())
 	}
-	if got := apisCalls.Load(); got != wantDiscovery {
+	if got := apisCalls.Load(); mode != "unrelated" && mode != "partial transient" && got != wantDiscovery {
 		t.Fatalf("GET /apis = %d, want %d", got, wantDiscovery)
 	}
 }
