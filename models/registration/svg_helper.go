@@ -26,14 +26,7 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 		}
 		successCreatingDirectory = true
 
-		f, err := os.Create(filepath.Join(path, filename+"-color.svg"))
-		if err != nil {
-			fmt.Println(err)
-			return
-		}
-		defer func() { _ = f.Close() }()
-
-		_, err = f.WriteString(svgColor)
+		err = os.WriteFile(filepath.Join(path, filename+"-color.svg"), []byte(svgColor), 0666)
 		if err != nil {
 			fmt.Println(err)
 			return
@@ -50,14 +43,7 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 		}
 		successCreatingDirectory = true
 
-		f, err := os.Create(filepath.Join(path, filename+"-white.svg"))
-		if err != nil {
-			fmt.Println(err)
-			return
-		}
-		defer func() { _ = f.Close() }()
-
-		_, err = f.WriteString(svgWhite)
+		err = os.WriteFile(filepath.Join(path, filename+"-white.svg"), []byte(svgWhite), 0666)
 		if err != nil {
 			fmt.Println(err)
 			return
@@ -74,14 +60,7 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 		}
 		successCreatingDirectory = true
 
-		f, err := os.Create(filepath.Join(path, filename+"-complete.svg"))
-		if err != nil {
-			fmt.Println(err)
-			return
-		}
-		defer func() { _ = f.Close() }()
-
-		_, err = f.WriteString(svgComplete)
+		err = os.WriteFile(filepath.Join(path, filename+"-complete.svg"), []byte(svgComplete), 0666)
 		if err != nil {
 			fmt.Println(err)
 			return
