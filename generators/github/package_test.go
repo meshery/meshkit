@@ -10,13 +10,34 @@ import (
 	"testing"
 )
 
-// commentedCRD is widgetCRD with comments where published CRDs have them:
-// above the document, on a line of their own and after a value.
+// commentedCRD is a CRD with comments where published CRDs have them: above
+// the document, on a line of their own and after a value.
 const commentedCRD = `# Copyright The Widget Authors
 #
 # Licensed under the Apache License, Version 2.0
 
-` + widgetCRD + `              # Widgets accept any field.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+spec:
+  group: example.com
+  names:
+    kind: Widget
+    plural: widgets
+    singular: widget
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              # Widgets accept any field.
               x-kubernetes-preserve-unknown-fields: true # until v2
 `
 
@@ -60,6 +81,7 @@ func TestGenerateCompFromGitHub(t *testing.T) {
 			{"service.yaml", widgetService},
 		}),
 	}
+	// http and https sources share the URL downloader in NewDownloaderForScheme, so these cases take the same path as https ones.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := sources[r.URL.Path]
 		if !ok {
