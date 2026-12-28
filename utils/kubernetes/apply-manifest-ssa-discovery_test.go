@@ -4,27 +4,37 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
 func TestApplyManifestSSARefreshesDiscoveryAfterCRD(t *testing.T) {
-	t.Run("partial SSA uses returned CRD identity", func(t *testing.T) { testSSARefreshAfterCRD(t, false, true) })
-	t.Run("delayed discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, false, false) })
-	t.Run("canceled discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, true, false) })
+	t.Run("partial SSA uses returned CRD identity", func(t *testing.T) { testSSARefreshAfterCRD(t, false, true, "") })
+	t.Run("delayed discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, false, false, "") })
+	t.Run("canceled discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, true, false, "") })
+	t.Run("multiple versions", func(t *testing.T) { testSSARefreshAfterCRD(t, false, false, "versions") })
+	for _, mode := range []string{"deadline", "deadline with later document"} {
+		t.Run(mode, func(t *testing.T) { testSSARefreshAfterCRD(t, false, false, mode) })
+	}
 }
 
-func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool) {
+func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mode string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if strings.HasPrefix(mode, "deadline") {
+		var deadlineCancel context.CancelFunc
+		ctx, deadlineCancel = context.WithTimeout(ctx, 500*time.Millisecond)
+		defer deadlineCancel()
+	}
 	var (
 		apisCalls     atomic.Int64
 		crdPatches    atomic.Int64
@@ -53,6 +63,12 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool) {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/apis":
 			apisCalls.Add(1)
+			if strings.HasPrefix(mode, "deadline") && crdCreated.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"discovery temporarily unavailable","reason":"ServiceUnavailable","code":503}`))
+				return
+			}
 			if cancelDiscovery && crdCreated.Load() {
 				cancel()
 			}
@@ -75,6 +91,9 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool) {
 					PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "example.com/v1", Version: "v1"},
 				})
 			}
+			if mode == "versions" && widgetCreated.Load() && len(groups) == 2 {
+				groups[1].Versions = append(groups[1].Versions, metav1.GroupVersionForDiscovery{GroupVersion: "example.com/v2", Version: "v2"})
+			}
 			discovery(w, &metav1.APIGroupList{Groups: groups})
 		case r.Method == http.MethodGet && r.URL.Path == "/apis/apiextensions.k8s.io/v1":
 			discovery(w, &metav1.APIResourceList{
@@ -83,9 +102,9 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool) {
 					{Name: "customresourcedefinitions", Kind: "CustomResourceDefinition", Namespaced: false},
 				},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/apis/example.com/v1" && crdCreated.Load():
+		case r.Method == http.MethodGet && (r.URL.Path == "/apis/example.com/v1" || r.URL.Path == "/apis/example.com/v2") && crdCreated.Load():
 			discovery(w, &metav1.APIResourceList{
-				GroupVersion: "example.com/v1",
+				GroupVersion: strings.TrimPrefix(r.URL.Path, "/apis/"),
 				APIResources: []metav1.APIResource{
 					{Name: "widgets", Kind: "Widget", Namespaced: true},
 				},
@@ -103,7 +122,7 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"demo"}}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/apis/example.com/v1/namespaces/demo/widgets/my-widget":
+		case r.Method == http.MethodPatch && (r.URL.Path == "/apis/example.com/v1/namespaces/demo/widgets/my-widget" || r.URL.Path == "/apis/example.com/v2/namespaces/demo/widgets/my-widget"):
 			widgetPatches.Add(1)
 			widgetCreated.Store(true)
 			if !crdCreated.Load() {
@@ -134,7 +153,20 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool) {
 	if partial {
 		manifest = strings.Replace(manifest, "spec:\n  group: example.com\n  names:\n    kind: Widget\n", "", 1)
 	}
-	err = client.ApplyManifestContext(ctx, []byte(manifest), ApplyOptions{ServerSideApply: true})
+	if mode == "versions" || mode == "deadline with later document" {
+		manifest += "---\napiVersion: example.com/v2\nkind: Widget\nmetadata:\n  name: my-widget\n  namespace: demo\n"
+	}
+	err = client.ApplyManifestContext(ctx, []byte(manifest), ApplyOptions{ServerSideApply: true, IgnoreErrors: strings.HasPrefix(mode, "deadline")})
+	if strings.HasPrefix(mode, "deadline") {
+		var status apierrors.APIStatus
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &status) || status.Status().Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected deadline and discovery diagnostic, got %v", err)
+		}
+		if widgetPatches.Load() != 0 {
+			t.Fatal("resource written after discovery deadline")
+		}
+		return
+	}
 	if cancelDiscovery {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("ApplyManifestContext() = %v, want context.Canceled", err)
@@ -150,10 +182,14 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool) {
 	if !crdCreated.Load() || !widgetCreated.Load() {
 		t.Fatalf("expected both CRD (%v) and Widget CR (%v) to be created", crdCreated.Load(), widgetCreated.Load())
 	}
-	if crdPatches.Load() != 1 || widgetPatches.Load() != 1 {
+	wantWidgets, wantDiscovery := int64(1), int64(4)
+	if mode == "versions" {
+		wantWidgets, wantDiscovery = 2, 5
+	}
+	if crdPatches.Load() != 1 || widgetPatches.Load() != wantWidgets {
 		t.Fatalf("patch counts CRD=%d CR=%d", crdPatches.Load(), widgetPatches.Load())
 	}
-	if got := apisCalls.Load(); got != 4 {
-		t.Fatalf("GET /apis = %d, want 4 (initial + delayed post-CRD refreshes)", got)
+	if got := apisCalls.Load(); got != wantDiscovery {
+		t.Fatalf("GET /apis = %d, want %d", got, wantDiscovery)
 	}
 }

@@ -115,6 +115,9 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 
 		helper, err := cache.helperForObject(object)
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
 			if recvOptions.IgnoreErrors {
 				continue
 			}
@@ -364,7 +367,6 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 			if retryErr != nil {
 				return nil, fmt.Errorf("waiting for discovery of %s: %w", gvk, errors.Join(retryErr, lastRefreshErr))
 			}
-			delete(c.pendingCRDs, gk)
 		}
 	}
 	if err != nil {
