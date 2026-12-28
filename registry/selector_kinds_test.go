@@ -243,6 +243,60 @@ func TestComponentKindLookupTreatsIncompleteModelAsUnknown(t *testing.T) {
 	}
 }
 
+// A directory that cannot be read hides the kinds under it, whichever level it is
+// at, so the model is unknown rather than checked against the kinds left over.
+func TestComponentKindLookupTreatsUnreadableDirectoryAsUnknown(t *testing.T) {
+	for name, unreadable := range map[string]string{
+		"model":              "",
+		"version":            "v1.1.0",
+		"definition version": filepath.Join("v1.1.0", "v1.0.0"),
+		"components":         filepath.Join("v1.1.0", "v1.0.0", "components"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			previousLog := Log
+			Log = SetupLogger("selector-kinds-test", false, &out)
+			t.Cleanup(func() { Log = previousLog })
+
+			root := t.TempDir()
+			modelDir := filepath.Join(root, "some-model")
+			writeComponent(t, filepath.Join(modelDir, "v1.0.0", "v1.0.0", "components"), "Api")
+			writeComponent(t, filepath.Join(modelDir, "v1.1.0", "v1.0.0", "components"), "API")
+
+			dir := filepath.Join(modelDir, unreadable)
+			require.NoError(t, os.Chmod(dir, 0))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+			if _, err := os.ReadDir(dir); err == nil {
+				t.Skip("directory permissions are not enforced for this user")
+			}
+
+			selectors := _rel.SelectorSet{{Allow: _rel.Selector{From: []_rel.SelectorItem{item("some-model", "api")}}}}
+			corrections, unresolved := CanonicalizeSelectorKinds(&selectors, newComponentKindLookup(root))
+
+			assert.Empty(t, corrections)
+			assert.Empty(t, unresolved)
+			assert.Equal(t, "api", *selectors[0].Allow.From[0].Kind)
+			assert.Contains(t, out.String(), dir, "the failure is logged")
+		})
+	}
+}
+
+// Files beside the version directories, and a version without components, are
+// normal in a models tree and do not make a model unknown.
+func TestComponentKindLookupIgnoresUnrelatedEntries(t *testing.T) {
+	root := t.TempDir()
+	modelDir := filepath.Join(root, "some-model")
+	components := filepath.Join(modelDir, "v1.0.0", "v1.0.0", "components")
+	writeComponent(t, components, "API")
+	require.NoError(t, os.WriteFile(filepath.Join(modelDir, "README.md"), nil, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(components, "notes.txt"), []byte("{"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(modelDir, "v1.1.0", "v1.0.0"), 0o755))
+
+	kinds, ok := newComponentKindLookup(root)("some-model")
+	assert.True(t, ok)
+	assert.Equal(t, map[string]struct{}{"API": {}}, kinds)
+}
+
 // A `*` version row is written for every version of the model, but its
 // selectors are the same each time, so they are reported once.
 func TestProcessRelationshipsReportsSelectorKindsOncePerRow(t *testing.T) {

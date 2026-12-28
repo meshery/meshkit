@@ -120,9 +120,10 @@ func resolveSelectorKind(kind string, registered map[string]struct{}) (string, [
 // Kinds from every version of a model are combined. Results are cached, so each
 // model is read once per run.
 //
-// If any definition of a model cannot be read or decoded, the failure is logged
-// and the model is treated as unknown: with a kind missing from the set, an
-// ambiguous selector kind could look like a single match and be rewritten.
+// If any definition of a model, or a directory holding them, cannot be read or
+// decoded, the failure is logged and the model is treated as unknown: with a
+// kind missing from the set, an ambiguous selector kind could look like a single
+// match and be rewritten.
 func newComponentKindLookup(outputPath string) componentKindLookup {
 	cache := map[string]map[string]struct{}{}
 	known := map[string]bool{}
@@ -135,16 +136,7 @@ func newComponentKindLookup(outputPath string) componentKindLookup {
 		kinds := map[string]struct{}{}
 		cache[modelName] = kinds
 
-		modelDir := filepath.Join(outputPath, modelName)
-		if info, err := os.Stat(modelDir); err != nil || !info.IsDir() {
-			return kinds, false
-		}
-
-		files, err := filepath.Glob(filepath.Join(modelDir, "*", "*", "components", "*.json"))
-		if err != nil {
-			return kinds, false
-		}
-		complete := true
+		files, complete := componentDefinitionFiles(filepath.Join(outputPath, modelName))
 		for _, file := range files {
 			raw, err := os.ReadFile(file)
 			if err != nil {
@@ -171,4 +163,46 @@ func newComponentKindLookup(outputPath string) componentKindLookup {
 		known[modelName] = complete && len(kinds) > 0
 		return kinds, known[modelName]
 	}
+}
+
+// componentDefinitionFiles lists the generated component definitions under
+// modelDir, and reports whether the listing is complete. A directory that does
+// not exist holds no definitions; one that cannot be read is logged and makes the
+// listing incomplete. filepath.Glob is not used because it ignores such failures.
+func componentDefinitionFiles(modelDir string) ([]string, bool) {
+	complete := true
+	list := func(dir string) []string {
+		info, err := os.Stat(dir)
+		if err == nil && !info.IsDir() {
+			return nil
+		}
+		var entries []os.DirEntry
+		if err == nil {
+			entries, err = os.ReadDir(dir)
+		}
+		if err != nil {
+			if !os.IsNotExist(err) {
+				Log.Error(utils.ErrReadDir(err, dir))
+				complete = false
+			}
+			return nil
+		}
+		paths := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
+		}
+		return paths
+	}
+
+	var files []string
+	for _, versionDir := range list(modelDir) {
+		for _, definitionDir := range list(versionDir) {
+			for _, file := range list(filepath.Join(definitionDir, "components")) {
+				if filepath.Ext(file) == ".json" {
+					files = append(files, file)
+				}
+			}
+		}
+	}
+	return files, complete
 }
