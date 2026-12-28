@@ -5,11 +5,15 @@ import (
 	"bytes"
 	"io/fs"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	meshkiterrors "github.com/meshery/meshkit/errors"
 )
 
 const (
@@ -204,6 +208,38 @@ func TestProcessContentFailsForAnArchive(t *testing.T) {
 				}
 				if len(manifest) != 0 {
 					t.Errorf("ProcessContent wrote %q, want nothing", manifest)
+				}
+			})
+		}
+	}
+}
+
+func TestGetPackageErrorCodeForAnArchive(t *testing.T) {
+	tests := []struct {
+		name  string
+		files []tarFile
+		want  string
+	}{
+		{name: "without entries", want: ErrNoComponentsInArchiveCode},
+		{name: "without manifests", files: []tarFile{{"repo/README.md", "# Widgets\n"}, {"repo/list.yaml", componentsList}}, want: ErrNoComponentsInArchiveCode},
+		{name: "with a broken file at the top level", files: []tarFile{{"broken.yaml", brokenTemplate}, {"widget.yaml", widgetCRD}}, want: ErrGenerateGitHubPackageCode},
+	}
+
+	for _, format := range archiveFormats {
+		for _, tt := range tests {
+			t.Run(format.name+"/"+tt.name, func(t *testing.T) {
+				archive := format.pack(t, tt.files)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write(archive)
+				}))
+				defer srv.Close()
+
+				_, err := GitHubPackageManager{PackageName: "widgets", SourceURL: srv.URL + "/v1.0.0"}.GetPackage()
+				if err == nil {
+					t.Fatal("GetPackage gave no error")
+				}
+				if got := meshkiterrors.GetCode(err); got != tt.want {
+					t.Errorf("error code = %q, want %q: %v", got, tt.want, err)
 				}
 			})
 		}

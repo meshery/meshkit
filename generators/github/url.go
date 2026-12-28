@@ -182,7 +182,7 @@ func convertArchive(w io.Writer, root string) error {
 		if skippedErr != nil {
 			return skippedErr
 		}
-		return errors.New("the archive holds no CRD or OpenAPI document")
+		return ErrNoComponentsInArchive()
 	}
 	if _, err := w.Write(manifest.Bytes()); err != nil {
 		return utils.ErrWriteFile(err, root)
