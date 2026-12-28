@@ -164,7 +164,7 @@ func main() {
 
 ## W3C Trace Context Propagation
 
-The package automatically configures W3C Trace Context propagation. This ensures that:
+`InitTracer` configures W3C Trace Context propagation only when tracing is enabled and an endpoint is set. When tracing is disabled, it does not set a global propagator, so unless your application sets one, trace context is not forwarded. When configured, propagation ensures that:
 
 1. Incoming requests with `traceparent` headers are properly linked to parent traces
 2. Outgoing requests include `traceparent` headers for distributed tracing
