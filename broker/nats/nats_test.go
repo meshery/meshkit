@@ -20,8 +20,8 @@ func TestSubscriptionsAddTake(t *testing.T) {
 
 	// add records multiple subscriptions per subject; take returns and removes them.
 	a, b := &nats.Subscription{}, &nats.Subscription{}
-	s.add("subj", a)
-	s.add("subj", b)
+	s.add("subj", a, nil, nil)
+	s.add("subj", b, nil, nil)
 	if got := s.take("subj"); len(got) != 2 {
 		t.Fatalf("take(subj) returned %d subscriptions, want 2", len(got))
 	}
@@ -32,8 +32,8 @@ func TestSubscriptionsAddTake(t *testing.T) {
 
 	// add is nil-safe for both a nil receiver and a nil subscription.
 	var nilTracker *subscriptions
-	nilTracker.add("x", a) // must not panic
-	s.add("y", nil)
+	nilTracker.add("x", a, nil, nil) // must not panic
+	s.add("y", nil, nil, nil)
 	if got := s.take("y"); len(got) != 0 {
 		t.Fatalf("take(y) after adding a nil subscription = %v, want empty", got)
 	}
@@ -48,5 +48,37 @@ func TestNatsUnsubscribeNilConnectionIsNoOp(t *testing.T) {
 	}
 	if err := (&Nats{}).Unsubscribe("subj"); err != nil {
 		t.Fatalf("uninitialized handler Unsubscribe = %v, want nil", err)
+	}
+}
+
+func TestSubscribeWithChannelNilTrackerReturnsError(t *testing.T) {
+	srv := runServer(t, false)
+	h, err := New(Options{URLS: []string{srv.ClientURL()}, ConnectionName: "test-nil-subs"})
+	if err != nil {
+		t.Fatalf("nats.New: %v", err)
+	}
+	defer h.CloseConnection()
+
+	partial := &Nats{nc: h.(*Nats).nc}
+	ch := make(chan *broker.Message, 1)
+	if err := partial.SubscribeWithChannel("test.untracked", "q", ch); err == nil {
+		t.Fatal("expected error when subscription tracker is nil")
+	}
+	if got := h.(*Nats).nc.NumSubscriptions(); got != 0 {
+		t.Fatalf("NumSubscriptions = %d, want 0", got)
+	}
+}
+
+func TestSubscriptionsTakeAll(t *testing.T) {
+	s := newSubscriptions()
+	s.add("a", &nats.Subscription{}, nil, nil)
+	s.add("b", &nats.Subscription{}, nil, nil)
+
+	all := s.takeAll()
+	if len(all) != 2 {
+		t.Fatalf("takeAll() returned %d subscriptions, want 2", len(all))
+	}
+	if got := s.takeAll(); len(got) != 0 {
+		t.Fatalf("second takeAll() returned %d subscriptions, want 0", len(got))
 	}
 }

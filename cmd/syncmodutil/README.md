@@ -13,6 +13,9 @@ shared module, instead of rewriting it in place.
 2. Appends a `replace` block that pins every module in the source module
    graph to the source's exact selected version. Source-declared `replace`
    directives are preserved verbatim and take precedence over pinning.
+3. Preserves the destination `go.mod`'s existing file permissions when
+   rewriting it (falling back to `0644` if unavailable) instead of writing
+   with executable `0777` permissions.
 
 Step 2 is what makes the result safe for **Go plugin builds**. Without it, a
 `go mod tidy` run after sync can upgrade transitive dependencies past what

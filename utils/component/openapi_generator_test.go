@@ -2,10 +2,13 @@ package component
 
 import (
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/meshery/schemas/models/v1beta3/component"
 )
 
 func TestGetResolvedManifest(t *testing.T) {
@@ -401,4 +404,307 @@ func splitDot(s string) []string {
 	}
 	parts = append(parts, s[start:])
 	return parts
+}
+
+// scopeTestPath is one API path of a spec built by scopeTestSpec. A nil gvk
+// leaves the operation untagged, as discovery endpoints and non-Kubernetes
+// specs are.
+type scopeTestPath struct {
+	path string
+	gvk  map[string]string
+}
+
+func testGVK(group, version, kind string) map[string]string {
+	return map[string]string{"group": group, "version": version, "kind": kind}
+}
+
+// scopeTestSpec builds a minimal OpenAPI 3 document shaped like the upstream
+// Kubernetes api/openapi-spec/v3 files: each schema carries its GVK and, when
+// tagged is true, each operation carries the GVK it serves.
+func scopeTestSpec(t *testing.T, tagged bool) string {
+	t.Helper()
+	schemas := map[string]interface{}{}
+	for _, g := range scopeTestSchemas {
+		schemas[g["group"]+"."+g["version"]+"."+g["kind"]] = map[string]interface{}{
+			"type":                            "object",
+			"properties":                      map[string]interface{}{"spec": map[string]interface{}{"type": "object"}},
+			"x-kubernetes-group-version-kind": []interface{}{g},
+		}
+	}
+	paths := map[string]interface{}{}
+	for _, p := range scopeTestPaths {
+		op := map[string]interface{}{
+			"responses": map[string]interface{}{"200": map[string]interface{}{"description": "OK"}},
+		}
+		if tagged && p.gvk != nil {
+			op["x-kubernetes-group-version-kind"] = p.gvk
+		}
+		paths[p.path] = map[string]interface{}{"get": op}
+	}
+	b, err := json.Marshal(map[string]interface{}{
+		"openapi":    "3.0.0",
+		"info":       map[string]interface{}{"title": "Kubernetes", "version": "v1"},
+		"paths":      paths,
+		"components": map[string]interface{}{"schemas": schemas},
+	})
+	if err != nil {
+		t.Fatalf("marshal spec: %v", err)
+	}
+	return string(b)
+}
+
+var scopeTestSchemas = []map[string]string{
+	testGVK("", "v1", "Namespace"),
+	testGVK("", "v1", "PersistentVolume"),
+	testGVK("", "v1", "PersistentVolumeClaim"),
+	testGVK("", "v1", "Pod"),
+	testGVK("", "v1", "Endpoints"),
+	testGVK("networking.k8s.io", "v1", "NetworkPolicy"),
+	testGVK("networking.k8s.io", "v1", "Ingress"),
+	testGVK("networking.k8s.io", "v1", "IngressClass"),
+	testGVK("gateway.networking.k8s.io", "v1", "Gateway"),
+	testGVK("storage.k8s.io", "v1", "CSIStorageCapacity"),
+	testGVK("authorization.k8s.io", "v1", "SubjectAccessReview"),
+	testGVK("authorization.k8s.io", "v1", "LocalSubjectAccessReview"),
+}
+
+// scopeTestPaths mirrors the real paths of these kinds. Namespace and
+// PersistentVolume are cluster-scoped, yet every namespaced path contains
+// "namespace" and the PVC path contains "persistentvolume"; NetworkPolicy is
+// namespaced, yet its path segment "networkpolicies" does not contain
+// "networkpolicy"; CSIStorageCapacity is namespaced, yet
+// "csistoragecapacities" does not contain "csistoragecapacity".
+// SubjectAccessReview is cluster-scoped, but LocalSubjectAccessReview
+// is namespaced and its path contains "subjectaccessreview".
+var scopeTestPaths = []scopeTestPath{
+	{path: "/api/v1/"},
+	{path: "/api/v1/namespaces", gvk: testGVK("", "v1", "Namespace")},
+	{path: "/api/v1/namespaces/{name}", gvk: testGVK("", "v1", "Namespace")},
+	{path: "/api/v1/persistentvolumes/{name}", gvk: testGVK("", "v1", "PersistentVolume")},
+	{path: "/api/v1/namespaces/{namespace}/persistentvolumeclaims/{name}", gvk: testGVK("", "v1", "PersistentVolumeClaim")},
+	{path: "/api/v1/namespaces/{namespace}/pods/{name}", gvk: testGVK("", "v1", "Pod")},
+	{path: "/api/v1/namespaces/{namespace}/endpoints", gvk: testGVK("", "v1", "Endpoints")},
+	{path: "/apis/networking.k8s.io/v1/namespaces/{namespace}/networkpolicies", gvk: testGVK("networking.k8s.io", "v1", "NetworkPolicy")},
+	{path: "/apis/networking.k8s.io/v1/namespaces/{namespace}/ingresses/{name}", gvk: testGVK("networking.k8s.io", "v1", "Ingress")},
+	{path: "/apis/networking.k8s.io/v1/ingressclasses", gvk: testGVK("networking.k8s.io", "v1", "IngressClass")},
+	{path: "/apis/gateway.networking.k8s.io/v1/namespaces/{namespace}/gateways", gvk: testGVK("gateway.networking.k8s.io", "v1", "Gateway")},
+	{path: "/apis/storage.k8s.io/v1/namespaces/{namespace}/csistoragecapacities", gvk: testGVK("storage.k8s.io", "v1", "CSIStorageCapacity")},
+	{path: "/apis/authorization.k8s.io/v1/subjectaccessreviews", gvk: testGVK("authorization.k8s.io", "v1", "SubjectAccessReview")},
+	{path: "/apis/authorization.k8s.io/v1/namespaces/{namespace}/localsubjectaccessreviews", gvk: testGVK("authorization.k8s.io", "v1", "LocalSubjectAccessReview")},
+}
+
+func mustParseSpecPaths(t *testing.T, spec string) map[string]interface{} {
+	t.Helper()
+	paths, err := parseSpecPaths(spec)
+	if err != nil {
+		t.Fatalf("parseSpecPaths() error = %v", err)
+	}
+	return paths
+}
+
+func TestGetResourceScope(t *testing.T) {
+	specs := map[bool]map[string]interface{}{
+		true:  mustParseSpecPaths(t, scopeTestSpec(t, true)),
+		false: mustParseSpecPaths(t, scopeTestSpec(t, false)),
+	}
+
+	tests := []struct {
+		name                 string
+		group, version, kind string
+		want                 bool
+		// taggedOnly marks cases that only GVK matching can tell apart; every
+		// other case runs against both the tagged and the untagged spec.
+		taggedOnly bool
+	}{
+		{name: "Namespace is cluster-scoped", version: "v1", kind: "Namespace", want: false},
+		{name: "PersistentVolume is not matched by persistentvolumeclaims", version: "v1", kind: "PersistentVolume", want: false},
+		{name: "PersistentVolumeClaim is namespaced", version: "v1", kind: "PersistentVolumeClaim", want: true},
+		{name: "Pod is namespaced", version: "v1", kind: "Pod", want: true},
+		{name: "Endpoints, named as its own plural, is namespaced", version: "v1", kind: "Endpoints", want: true},
+		{name: "NetworkPolicy, with an -ies plural, is namespaced", group: "networking.k8s.io", version: "v1", kind: "NetworkPolicy", want: true},
+		{name: "Ingress, with an -es plural, is namespaced", group: "networking.k8s.io", version: "v1", kind: "Ingress", want: true},
+		{name: "Gateway, a vowel+y kind, is namespaced", group: "gateway.networking.k8s.io", version: "v1", kind: "Gateway", want: true},
+		{name: "IngressClass is cluster-scoped", group: "networking.k8s.io", version: "v1", kind: "IngressClass", want: false},
+		{name: "CSIStorageCapacity is namespaced", group: "storage.k8s.io", version: "v1", kind: "CSIStorageCapacity", want: true},
+		{name: "SubjectAccessReview is cluster-scoped", group: "authorization.k8s.io", version: "v1", kind: "SubjectAccessReview", want: false},
+		{name: "LocalSubjectAccessReview is namespaced", group: "authorization.k8s.io", version: "v1", kind: "LocalSubjectAccessReview", want: true},
+		{name: "a GVK in another group does not match", group: "example.io", version: "v1", kind: "Pod", want: false, taggedOnly: true},
+		{name: "a GVK in another version does not match", version: "v2", kind: "Pod", want: false, taggedOnly: true},
+		{name: "a kind no operation serves is cluster-scoped", version: "v1", kind: "PodList", want: false},
+		{name: "an empty kind matches no path", version: "v1", kind: "", want: false},
+	}
+
+	for _, tagged := range []bool{true, false} {
+		for _, tt := range tests {
+			if tt.taggedOnly && !tagged {
+				continue
+			}
+			t.Run(fmt.Sprintf("tagged=%v/%s", tagged, tt.name), func(t *testing.T) {
+				got := getResourceScope(specs[tagged], tt.group, tt.version, tt.kind)
+				if got != tt.want {
+					t.Errorf("getResourceScope(%q, %q, %q) = %v, want %v", tt.group, tt.version, tt.kind, got, tt.want)
+				}
+			})
+		}
+	}
+}
+
+// TestGetResourceScopeExtensionShapes covers operation tags that are not the
+// object Kubernetes emits: none may panic, a missing "group" reads as the core
+// group, and a tag that is not an object of strings counts as no tag, so the
+// path-segment fallback decides.
+func TestGetResourceScopeExtensionShapes(t *testing.T) {
+	tests := []struct {
+		name string
+		ext  string
+		want bool
+	}{
+		{name: "core tag without a group key", ext: `{"version": "v1", "kind": "Pod"}`, want: true},
+		{name: "non-string group is not a tag and falls back to path segments", ext: `{"group": 1, "version": "v1", "kind": "Pod"}`, want: true},
+		{name: "tag for another kind on the pods path", ext: `{"group": "", "version": "v1", "kind": "Binding"}`, want: false},
+		{name: "list instead of object falls back to path segments", ext: `[{"group": "", "version": "v1", "kind": "Pod"}]`, want: true},
+		{name: "string instead of object falls back to path segments", ext: `"v1/Pod"`, want: true},
+		{name: "null falls back to path segments", ext: `null`, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := `{"paths": {"/api/v1/namespaces/{namespace}/pods": {"get": {"x-kubernetes-group-version-kind": ` + tt.ext + `}}}}`
+			got := getResourceScope(mustParseSpecPaths(t, spec), "", "v1", "Pod")
+			if got != tt.want {
+				t.Errorf("getResourceScope() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseSpecPathsWithoutPaths(t *testing.T) {
+	if _, err := parseSpecPaths(`{"openapi": "3.0.0"}`); err == nil {
+		t.Fatal("parseSpecPaths() error = nil, want an error for a spec without paths")
+	}
+}
+
+// TestGenerateFromOpenAPIWithoutPaths checks that a spec without paths still
+// generates its components, as cluster-scoped, instead of failing.
+func TestGenerateFromOpenAPIWithoutPaths(t *testing.T) {
+	spec := `{
+		"openapi": "3.0.0",
+		"info": {"title": "test", "version": "1.0"},
+		"components": {"schemas": {"Pod": {
+			"type": "object",
+			"x-kubernetes-group-version-kind": [{"group": "", "version": "v1", "kind": "Pod"}]
+		}}}
+	}`
+	comps, err := GenerateFromOpenAPI(spec, scopeTestPackage{})
+	if err != nil {
+		t.Fatalf("GenerateFromOpenAPI() error = %v", err)
+	}
+	if len(comps) != 1 {
+		t.Fatalf("GenerateFromOpenAPI() returned %d components, want 1", len(comps))
+	}
+	if comps[0].Metadata.IsNamespaced {
+		t.Error("IsNamespaced = true, want false for a spec without paths")
+	}
+}
+
+type scopeTestPackage struct{}
+
+func (scopeTestPackage) GenerateComponents(string) ([]component.ComponentDefinition, error) {
+	return nil, nil
+}
+func (scopeTestPackage) GetVersion() string   { return "v1.0.0" }
+func (scopeTestPackage) GetSourceURL() string { return "" }
+func (scopeTestPackage) GetName() string      { return "kubernetes" }
+
+// TestGenerateFromOpenAPIResourceScope runs the scope check end to end, so it
+// also covers that the operation tags survive getResolvedManifest's
+// kin-openapi round trip.
+func TestGenerateFromOpenAPIResourceScope(t *testing.T) {
+	comps, err := GenerateFromOpenAPI(scopeTestSpec(t, true), scopeTestPackage{})
+	if err != nil {
+		t.Fatalf("GenerateFromOpenAPI() error = %v", err)
+	}
+
+	want := map[string]bool{
+		"Namespace":                false,
+		"PersistentVolume":         false,
+		"PersistentVolumeClaim":    true,
+		"Pod":                      true,
+		"Endpoints":                true,
+		"NetworkPolicy":            true,
+		"Ingress":                  true,
+		"IngressClass":             false,
+		"Gateway":                  true,
+		"CSIStorageCapacity":       true,
+		"SubjectAccessReview":      false,
+		"LocalSubjectAccessReview": true,
+	}
+	got := map[string]bool{}
+	for _, c := range comps {
+		got[c.Component.Kind] = c.Metadata.IsNamespaced
+	}
+	for kind, wantNamespaced := range want {
+		isNamespaced, ok := got[kind]
+		if !ok {
+			t.Errorf("%s: no component generated", kind)
+			continue
+		}
+		if isNamespaced != wantNamespaced {
+			t.Errorf("%s: IsNamespaced = %v, want %v", kind, isNamespaced, wantNamespaced)
+		}
+	}
+}
+
+// TestGenerateFromOpenAPIUnquotedStatusCodes checks that a YAML spec with
+// unquoted response codes (200:), which decode as numbers and not as strings,
+// gives the same component as the same spec with quoted ones ("200":).
+func TestGenerateFromOpenAPIUnquotedStatusCodes(t *testing.T) {
+	const spec = `
+openapi: "3.0.0"
+info:
+  title: test
+  version: "1.0"
+paths:
+  /api/v1/namespaces/{namespace}/pods:
+    get:
+      responses:
+        %s:
+          description: OK
+      x-kubernetes-group-version-kind:
+        group: ""
+        version: v1
+        kind: Pod
+components:
+  schemas:
+    Pod:
+      type: object
+      properties:
+        spec:
+          type: object
+          properties:
+            hostname:
+              type: string
+      x-kubernetes-group-version-kind:
+        - group: ""
+          version: v1
+          kind: Pod
+`
+	generate := func(statusCode string) component.ComponentDefinition {
+		t.Helper()
+		comps, err := GenerateFromOpenAPI(fmt.Sprintf(spec, statusCode), scopeTestPackage{})
+		if err != nil {
+			t.Fatalf("status code %s: GenerateFromOpenAPI() error = %v", statusCode, err)
+		}
+		if len(comps) != 1 {
+			t.Fatalf("status code %s: GenerateFromOpenAPI() returned %d components, want 1", statusCode, len(comps))
+		}
+		return comps[0]
+	}
+
+	quoted, unquoted := generate(`"200"`), generate(`200`)
+	if !unquoted.Metadata.IsNamespaced {
+		t.Error("IsNamespaced = false, want true for a namespaced kind")
+	}
+	if !reflect.DeepEqual(unquoted, quoted) {
+		t.Errorf("component with unquoted status codes = %+v, want %+v", unquoted, quoted)
+	}
 }

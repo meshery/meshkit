@@ -8,6 +8,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/meshery/meshkit/broker"
@@ -38,33 +39,133 @@ type Options struct {
 	RetryOnFailedConnect bool
 }
 
-// subscriptions tracks the live nats.Subscription handles per subject so they
-// can be torn down by Unsubscribe. It is held behind a pointer on Nats so the
-// shallow DeepCopyInto copy shares it (and does not copy the mutex by value).
+type subscriptionState struct {
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
+}
+
+type subscription struct {
+	sub    *nats.Subscription
+	cancel context.CancelFunc
+	state  *subscriptionState
+}
+
+// close marks the subscription closed, cancels its callbacks, unsubscribes the
+// NATS handle, and waits for any in-flight callback to finish before returning.
+func (s *subscription) close() error {
+	if s == nil {
+		return nil
+	}
+	if s.state != nil {
+		s.state.mu.Lock()
+		s.state.closed = true
+		if s.cancel != nil {
+			s.cancel()
+		}
+		s.state.mu.Unlock()
+	} else if s.cancel != nil {
+		s.cancel()
+	}
+
+	var err error
+	if s.sub != nil {
+		// An already-unsubscribed subscription (e.g. via AutoUnsubscribe on the
+		// blocking Subscribe, or a concurrent Unsubscribe) reports
+		// ErrBadSubscription; ignore it so teardown stays idempotent.
+		if uerr := s.sub.Unsubscribe(); uerr != nil && !errors.Is(uerr, nats.ErrBadSubscription) {
+			err = uerr
+		}
+	}
+	if s.state != nil {
+		s.state.wg.Wait()
+	}
+	return err
+}
+
+// subscriptions tracks the live NATS subscriptions and their callback state
+// per subject so Unsubscribe and CloseConnection can tear them down. It is held
+// behind a pointer on Nats so the shallow DeepCopyInto copy shares it (and does
+// not copy the mutex by value).
 type subscriptions struct {
-	mu    sync.Mutex
-	items map[string][]*nats.Subscription
+	mu sync.Mutex
+	// teardown serializes Unsubscribe and CloseConnection so concurrent
+	// callers wait for any in-flight teardown to finish.
+	teardown  sync.Mutex
+	items     map[string][]subscription
+	durables  []*durableSubscription
+	closeDone chan struct{}
 }
 
 func newSubscriptions() *subscriptions {
-	return &subscriptions{items: make(map[string][]*nats.Subscription)}
+	return &subscriptions{
+		items:     make(map[string][]subscription),
+		closeDone: make(chan struct{}),
+	}
 }
 
-// add records a subscription for a subject.
-func (s *subscriptions) add(subject string, sub *nats.Subscription) {
+// addDurable records an active durable subscription so CloseConnection can stop
+// and drain it before closing the underlying NATS connection.
+func (s *subscriptions) addDurable(sub *durableSubscription) {
 	if s == nil || sub == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.items == nil {
-		s.items = make(map[string][]*nats.Subscription)
+	s.durables = append(s.durables, sub)
+}
+
+// removeDurable unregisters a durable subscription after it has stopped and
+// its in-flight handlers have returned.
+func (s *subscriptions) removeDurable(sub *durableSubscription) {
+	if s == nil || sub == nil {
+		return
 	}
-	s.items[subject] = append(s.items[subject], sub)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, existing := range s.durables {
+		if existing == sub {
+			copy(s.durables[i:], s.durables[i+1:])
+			s.durables[len(s.durables)-1] = nil
+			s.durables = s.durables[:len(s.durables)-1]
+			return
+		}
+	}
+}
+
+// snapshotDurables returns a copy of all tracked durable subscriptions without
+// removing them, so concurrent CloseConnection calls still join any durable
+// whose stopAndWait is already in progress.
+func (s *subscriptions) snapshotDurables() []*durableSubscription {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.durables) == 0 {
+		return nil
+	}
+	out := make([]*durableSubscription, len(s.durables))
+	copy(out, s.durables)
+	return out
+}
+
+// add records a subscription for a subject and reports whether it was tracked.
+func (s *subscriptions) add(subject string, sub *nats.Subscription, cancel context.CancelFunc, state *subscriptionState) bool {
+	if s == nil || sub == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.items == nil {
+		s.items = make(map[string][]subscription)
+	}
+	s.items[subject] = append(s.items[subject], subscription{sub: sub, cancel: cancel, state: state})
+	return true
 }
 
 // take removes and returns all subscriptions recorded for a subject.
-func (s *subscriptions) take(subject string) []*nats.Subscription {
+func (s *subscriptions) take(subject string) []subscription {
 	if s == nil {
 		return nil
 	}
@@ -75,14 +176,31 @@ func (s *subscriptions) take(subject string) []*nats.Subscription {
 	return subs
 }
 
+// takeAll removes and returns all tracked subscriptions across every subject.
+func (s *subscriptions) takeAll() []subscription {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var all []subscription
+	for _, list := range s.items {
+		all = append(all, list...)
+	}
+	s.items = make(map[string][]subscription)
+	return all
+}
+
 // Nats will implement Nats subscribe and publish functionality
 type Nats struct {
-	nc     *nats.Conn
-	wg     *sync.WaitGroup
-	ctx    context.Context
-	cancel context.CancelFunc
-	log    logger.Handler
-	subs   *subscriptions
+	nc      *nats.Conn
+	wg      *sync.WaitGroup
+	closeMu *sync.Mutex
+	closed  *atomic.Bool
+	ctx     context.Context
+	cancel  context.CancelFunc
+	log     logger.Handler
+	subs    *subscriptions
 }
 
 // New - constructor
@@ -156,7 +274,16 @@ func New(opts Options) (broker.Handler, error) {
 		}
 	}
 
-	return &Nats{nc: nc, wg: &sync.WaitGroup{}, ctx: ctx, cancel: cancel, log: lg, subs: newSubscriptions()}, nil
+	return &Nats{
+		nc:      nc,
+		wg:      &sync.WaitGroup{},
+		closeMu: &sync.Mutex{},
+		closed:  &atomic.Bool{},
+		ctx:     ctx,
+		cancel:  cancel,
+		log:     lg,
+		subs:    newSubscriptions(),
+	}, nil
 }
 
 func (n *Nats) ConnectedEndpoints() (endpoints []string) {
@@ -187,12 +314,69 @@ func (n *Nats) CloseConnection() {
 	if n == nil {
 		return
 	}
+	var first bool
+	var ordinary []subscription
+	var durables []*durableSubscription
+	var closeDone chan struct{}
+	if n.subs != nil {
+		// Match SubscribeWithChannel's lock order: subs.teardown before closeMu.
+		n.subs.teardown.Lock()
+		closeDone = n.subs.closeDone
+	}
+	if n.closeMu != nil && n.closed != nil {
+		n.closeMu.Lock()
+		if !n.closed.Load() {
+			first = true
+			n.closed.Store(true)
+			if n.subs != nil {
+				ordinary = n.subs.takeAll()
+				durables = n.subs.snapshotDurables()
+			}
+		}
+		n.closeMu.Unlock()
+	}
+	for _, entry := range ordinary {
+		_ = entry.close()
+	}
+	if n.subs != nil {
+		n.subs.teardown.Unlock()
+	}
+	// Neither subs.teardown nor closeMu is held while waiting for durable
+	// handlers, so an in-flight handler may call SubscribeDurable,
+	// SubscribeWithChannel, or PublishWithChannel without deadlocking.
+	if n.closeMu != nil && n.closed != nil {
+		if !first {
+			if closeDone != nil {
+				<-closeDone
+			}
+			return
+		}
+		// Cancel blocking operations (e.g. Subscribe waiting on n.ctx.Done())
+		// before waiting on durable handlers, while keeping n.nc open until
+		// handlers and publishers finish so acks and DLQ publishes can complete.
+		if n.cancel != nil {
+			n.cancel()
+		}
+		for _, durable := range durables {
+			_ = durable.Unsubscribe()
+		}
+		if n.wg != nil {
+			n.wg.Wait()
+		}
+		if n.nc != nil {
+			n.nc.Close()
+		}
+		if closeDone != nil {
+			close(closeDone)
+		}
+		return
+	}
 	// Cancel background go routines first
 	if n.cancel != nil {
 		n.cancel()
 	}
-	if n.nc != nil {
-		n.nc.Close()
+	if n.wg != nil {
+		n.wg.Wait()
 	}
 }
 
@@ -225,16 +409,40 @@ func (n *Nats) Publish(subject string, message *broker.Message) error {
 
 // PublishWithChannel - publishes all messages from channel
 func (n *Nats) PublishWithChannel(subject string, msgch chan *broker.Message) error {
-	if n == nil {
-		return ErrPublish(fmt.Errorf("nats handler is nil"))
+	if n == nil || n.nc == nil {
+		return ErrPublish(fmt.Errorf("nats connection is not initialized"))
 	}
+	if n.wg == nil {
+		return ErrPublish(fmt.Errorf("nats waitgroup is not initialized"))
+	}
+	var ctxDone <-chan struct{}
+	if n.ctx != nil {
+		ctxDone = n.ctx.Done()
+	}
+	if n.closeMu == nil || n.closed == nil {
+		return ErrPublish(fmt.Errorf("nats close state is not initialized"))
+	}
+	n.closeMu.Lock()
+	if n.closed.Load() {
+		n.closeMu.Unlock()
+		return ErrPublish(fmt.Errorf("nats connection is closed"))
+	}
+	n.wg.Add(1)
+	n.closeMu.Unlock()
 	go func() {
+		defer n.wg.Done()
 		for {
+			if n.ctx != nil && n.ctx.Err() != nil {
+				return
+			}
 			select {
-			case <-n.ctx.Done():
+			case <-ctxDone:
 				return
 			case msg, ok := <-msgch:
 				if !ok {
+					return
+				}
+				if n.ctx != nil && n.ctx.Err() != nil {
 					return
 				}
 				if err := n.Publish(subject, msg); err != nil {
@@ -256,22 +464,16 @@ func (n *Nats) Subscribe(subject, queue string, message []byte) error {
 		return ErrQueueSubscribe(fmt.Errorf("nats connection is not initialized"))
 	}
 
-	n.wg.Add(1)
+	done := make(chan struct{})
+	var once sync.Once
+	var payload []byte
 	sub, err := n.nc.QueueSubscribe(subject, queue, func(msg *nats.Msg) {
-		copied := copy(message, msg.Data)
-		if copied < len(msg.Data) {
-			if n.log != nil {
-				n.log.Info(fmt.Sprintf("warning: message truncated in Subscribe. buffer size: %d, message size: %d", len(message), len(msg.Data)))
-			} else {
-				log.Printf("warning: message truncated in Subscribe. buffer size: %d, message size: %d", len(message), len(msg.Data))
-			}
-		}
-		n.wg.Done()
+		once.Do(func() {
+			payload = append([]byte(nil), msg.Data...)
+			close(done)
+		})
 	})
 	if err != nil {
-		// The callback (which calls wg.Done) will never run, so balance the Add(1)
-		// here; otherwise a later wg.Wait would block forever.
-		n.wg.Done()
 		if n.log != nil {
 			n.log.Error(err)
 		} else {
@@ -279,13 +481,27 @@ func (n *Nats) Subscribe(subject, queue string, message []byte) error {
 		}
 		return ErrQueueSubscribe(err)
 	}
-	// Single-shot: auto-unsubscribe after the first message so a later message
-	// cannot fire the callback again and call wg.Done() on an already-zero
-	// WaitGroup (panic). The subscription is deliberately not tracked in n.subs,
-	// because AutoUnsubscribe already tears it down and a tracked entry would
-	// otherwise accumulate across repeated Subscribe calls.
 	_ = sub.AutoUnsubscribe(1)
-	n.wg.Wait()
+	defer func() {
+		_ = sub.Unsubscribe()
+	}()
+	if n.ctx != nil {
+		select {
+		case <-done:
+		case <-n.ctx.Done():
+			return ErrQueueSubscribe(n.ctx.Err())
+		}
+	} else {
+		<-done
+	}
+	copied := copy(message, payload)
+	if copied < len(payload) {
+		if n.log != nil {
+			n.log.Info(fmt.Sprintf("warning: message truncated in Subscribe. buffer size: %d, message size: %d", len(message), len(payload)))
+		} else {
+			log.Printf("warning: message truncated in Subscribe. buffer size: %d, message size: %d", len(message), len(payload))
+		}
+	}
 	return nil
 }
 
@@ -294,6 +510,26 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 	if n == nil || n.nc == nil {
 		return ErrQueueSubscribe(fmt.Errorf("nats connection is not initialized"))
 	}
+	if n.subs == nil {
+		return ErrQueueSubscribe(fmt.Errorf("nats subscription tracker is not initialized"))
+	}
+	n.subs.teardown.Lock()
+	defer n.subs.teardown.Unlock()
+
+	if n.closeMu != nil && n.closed != nil {
+		n.closeMu.Lock()
+		closed := n.closed.Load()
+		n.closeMu.Unlock()
+		if closed {
+			return ErrQueueSubscribe(fmt.Errorf("nats connection is closed"))
+		}
+	}
+	parentCtx := n.ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	subCtx, subCancel := context.WithCancel(parentCtx)
+	state := &subscriptionState{}
 
 	sub, err := n.nc.QueueSubscribe(subject, queue, func(msg *nats.Msg) {
 		var parsed broker.Message
@@ -305,7 +541,20 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 			}
 			return
 		}
-		msgch <- &parsed
+		state.mu.Lock()
+		if state.closed || subCtx.Err() != nil {
+			state.mu.Unlock()
+			return
+		}
+		state.wg.Add(1)
+		state.mu.Unlock()
+		defer state.wg.Done()
+
+		select {
+		case msgch <- &parsed:
+		case <-subCtx.Done():
+			return
+		}
 	})
 	if err != nil {
 		if n.log != nil {
@@ -313,9 +562,18 @@ func (n *Nats) SubscribeWithChannel(subject, queue string, msgch chan *broker.Me
 		} else {
 			log.Printf("queue subscribe error: %v", err)
 		}
+		subCancel()
 		return ErrQueueSubscribe(err)
 	}
-	n.subs.add(subject, sub)
+	entry := subscription{sub: sub, cancel: subCancel, state: state}
+	if n.closed != nil && n.closed.Load() {
+		_ = entry.close()
+		return ErrQueueSubscribe(fmt.Errorf("nats connection is closed"))
+	}
+	if !n.subs.add(subject, sub, subCancel, state) {
+		_ = entry.close()
+		return ErrQueueSubscribe(fmt.Errorf("failed to track nats subscription"))
+	}
 	return nil
 }
 
@@ -326,17 +584,15 @@ func (n *Nats) Unsubscribe(subject string) error {
 	if n == nil || n.nc == nil {
 		return nil
 	}
+	if n.subs != nil {
+		n.subs.teardown.Lock()
+		defer n.subs.teardown.Unlock()
+	}
 
 	subs := n.subs.take(subject)
 	var errs []error
-	for _, sub := range subs {
-		if sub == nil {
-			continue
-		}
-		// An already-unsubscribed subscription (e.g. via AutoUnsubscribe on the
-		// blocking Subscribe, or a concurrent Unsubscribe) reports
-		// ErrBadSubscription; ignore it so Unsubscribe stays idempotent.
-		if err := sub.Unsubscribe(); err != nil && !errors.Is(err, nats.ErrBadSubscription) {
+	for i := range subs {
+		if err := subs[i].close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -353,7 +609,21 @@ func (n *Nats) Unsubscribe(subject string) error {
 }
 
 func (in *Nats) DeepCopyInto(out broker.Handler) {
-	*out.(*Nats) = *in
+	if in == nil || out == nil {
+		return
+	}
+	dst, ok := out.(*Nats)
+	if !ok || dst == nil {
+		return
+	}
+	dst.nc = in.nc
+	dst.ctx = in.ctx
+	dst.cancel = in.cancel
+	dst.log = in.log
+	dst.subs = in.subs
+	dst.wg = in.wg
+	dst.closeMu = in.closeMu
+	dst.closed = in.closed
 }
 
 func (in *Nats) DeepCopy() *Nats {

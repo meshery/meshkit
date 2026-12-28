@@ -111,6 +111,9 @@ func (rh *RegistrationHelper) register(pkg PackagingUnit) {
 	// Prepare slices to hold successfully registered components and relationships
 	var registeredComponents []component.ComponentDefinition
 	var registeredRelationships []relationship.RelationshipDefinition
+	// Components embed the v1beta2 model; adapt the v1beta1 package model once
+	// and share it across every component registered under it.
+	compModel := meshmodel.ModelDefinitionToV1beta2(model)
 	// 2. Register components
 	for _, comp := range pkg.Components {
 		if comp.Status == nil {
@@ -123,7 +126,7 @@ func (rh *RegistrationHelper) register(pkg PackagingUnit) {
 			continue
 		}
 
-		comp.Model = &model
+		comp.Model = compModel
 
 		if comp.Styles != nil {
 			// Write SVG for components

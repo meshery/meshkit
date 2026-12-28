@@ -22,19 +22,39 @@ import (
 	inmem "github.com/open-policy-agent/opa/v1/storage/inmem"
 	printpkg "github.com/open-policy-agent/opa/v1/topdown/print"
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sync/singleflight"
 )
 
+// Deprecated: RegoPolicyHandler is concurrency-safe without external locking.
 var SyncRelationship sync.Mutex
 
+// Rego evaluates MeshModel relationship policies using a pre-compiled query cache.
+//
+// Compiled PreparedEvalQuery entries are cached for the lifetime of this Rego
+// instance and are never evicted or reloaded from disk. Callers must create a
+// new instance via NewRegoInstance to pick up policy file edits or updated
+// relationships. The cache is keyed by query string and assumes a small, fixed
+// set of evaluation queries per instance.
 type Rego struct {
 	store     storagepkg.Store
-	txn       storagepkg.Transaction
 	ctx       context.Context
 	policyDir string
+	mu        sync.RWMutex
+	// prepGroup coalesces concurrent cache misses for the same query string.
+	prepGroup singleflight.Group
+	// preparedQueries caches compiled queries for the lifetime of Rego; assumes a
+	// small fixed set of queries and static policyDir contents.
+	preparedQueries map[string]rego.PreparedEvalQuery
 }
 
-// NewRegoInstance creates a new Rego evaluator with relationships loaded
+// NewRegoInstance creates a new Rego evaluator with relationships loaded.
+// Policy files in policyDir are loaded and compiled lazily per query on first
+// evaluation and cached for the lifetime of the returned Rego instance; create a
+// new instance to pick up policy file changes on disk.
 func NewRegoInstance(policyDir string, regManager *registry.RegistryManager) (*Rego, error) {
+	if regManager == nil {
+		return nil, ErrNilRegistryManager()
+	}
 	ctx := context.Background()
 
 	registeredRels, _, _, err := regManager.GetEntities(&v1alpha3.RelationshipFilter{})
@@ -42,19 +62,16 @@ func NewRegoInstance(policyDir string, regManager *registry.RegistryManager) (*R
 		return nil, err
 	}
 
-	// initialize in-memory store with relationships
+	// initialize in-memory store with relationships; omit an open write transaction
+	// so each PreparedEvalQuery.Eval acquires its own read-only transaction safely.
 	data := map[string]interface{}{"relationships": registeredRels}
 	store := inmem.NewFromObject(data)
-	txn, err := store.NewTransaction(ctx, storagepkg.WriteParams)
-	if err != nil {
-		return nil, fmt.Errorf("failed to start transaction: %w", err)
-	}
 
 	return &Rego{
-		store:     store,
-		txn:       txn,
-		ctx:       ctx,
-		policyDir: policyDir,
+		store:           store,
+		ctx:             ctx,
+		policyDir:       policyDir,
+		preparedQueries: make(map[string]rego.PreparedEvalQuery),
 	}, nil
 }
 
@@ -76,6 +93,59 @@ type ComponentUpdateActionPayload struct {
 	Path  []string    `json:"path"`
 }
 
+func (r *Rego) preparedQuery(query string) (rego.PreparedEvalQuery, error) {
+	r.mu.RLock()
+	pq, ok := r.preparedQueries[query]
+	r.mu.RUnlock()
+	if ok {
+		return pq, nil
+	}
+
+	// Coalesce concurrent cache misses for the same query while keeping r.mu
+	// unlocked during preparation so cache hits for other queries never stall.
+	v, err, _ := r.prepGroup.Do(query, func() (interface{}, error) {
+		r.mu.RLock()
+		cached, exists := r.preparedQueries[query]
+		r.mu.RUnlock()
+		if exists {
+			return cached, nil
+		}
+
+		txn, err := r.store.NewTransaction(r.ctx, storagepkg.WriteParams)
+		if err != nil {
+			return rego.PreparedEvalQuery{}, ErrPrepareForEval(fmt.Errorf("failed to start transaction: %w", err))
+		}
+
+		compiled, err := rego.New(
+			rego.Query(query),
+			rego.Load([]string{r.policyDir}, nil),
+			rego.Store(r.store),
+			rego.Transaction(txn),
+			rego.EnablePrintStatements(true),
+		).PrepareForEval(r.ctx)
+		if err != nil {
+			r.store.Abort(r.ctx, txn)
+			logrus.Error("error preparing Rego evaluation:", err)
+			return rego.PreparedEvalQuery{}, ErrPrepareForEval(err)
+		}
+		if err := r.store.Commit(r.ctx, txn); err != nil {
+			return rego.PreparedEvalQuery{}, ErrPrepareForEval(fmt.Errorf("failed to commit transaction: %w", err))
+		}
+
+		r.mu.Lock()
+		if r.preparedQueries == nil {
+			r.preparedQueries = make(map[string]rego.PreparedEvalQuery)
+		}
+		r.preparedQueries[query] = compiled
+		r.mu.Unlock()
+		return compiled, nil
+	})
+	if err != nil {
+		return rego.PreparedEvalQuery{}, err
+	}
+	return v.(rego.PreparedEvalQuery), nil
+}
+
 // RegoPolicyHandler evaluates the given policy query against the design
 func (r *Rego) RegoPolicyHandler(
 	design pattern.PatternFile,
@@ -86,23 +156,18 @@ func (r *Rego) RegoPolicyHandler(
 		return resp, fmt.Errorf("policy engine is not initialized")
 	}
 
-	// Prepare Rego evaluation
-	printHook := &CustomPrint{}
-	rg, err := rego.New(
-		rego.Query(query),
-		rego.Load([]string{r.policyDir}, nil),
-		rego.Store(r.store),
-		rego.Transaction(r.txn),
-		rego.PrintHook(printHook),
-		rego.EnablePrintStatements(true),
-	).PrepareForEval(r.ctx)
+	pq, err := r.preparedQuery(query)
 	if err != nil {
-		logrus.Error("error preparing Rego evaluation:", err)
 		return resp, err
 	}
 
-	// Execute evaluation
-	evalResult, err := rg.Eval(r.ctx, rego.EvalInput(design))
+	// Attach a fresh CustomPrint per evaluation so concurrent Eval calls never race.
+	printHook := &CustomPrint{}
+	evalResult, err := pq.Eval(
+		r.ctx,
+		rego.EvalInput(design),
+		rego.EvalPrintHook(printHook),
+	)
 	if err != nil {
 		return resp, err
 	}
@@ -144,6 +209,10 @@ func (r *Rego) RegoPolicyHandler(
 		var patches []patching.Patch
 		for _, up := range updates {
 			if up.Id == comp.ID.String() {
+				if len(up.Path) < 2 {
+					logrus.Warn("ignoring update_component_configuration action with missing configuration path")
+					continue
+				}
 				patches = append(patches, patching.Patch{Path: up.Path[1:], Value: up.Value})
 			}
 		}

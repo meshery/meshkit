@@ -21,8 +21,11 @@ cmd/errorutil/errorutil
 **errorutil_analyze_errors.json
 **errorutil_analyze_summary.json
 **errorutil_errors_export.json
+**errorutil_errors_index.json
 *.DS_Store
 coverage.txt
+__pycache__/
 
 
 .claude/worktrees
+.claude/settings.local.json
