@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 
 	v1 "k8s.io/api/core/v1"
@@ -24,6 +25,14 @@ type ApplyOptions struct {
 	Update       bool
 	Delete       bool
 	IgnoreErrors bool
+	// ServerSideApply upserts named resources with an apply PATCH, regardless of Update.
+	ServerSideApply bool
+	// FieldManager identifies the SSA workflow and defaults to meshkit.
+	FieldManager string
+	// DryRun previews SSA and namespace writes without persistence.
+	DryRun bool
+	// ForceConflicts explicitly takes ownership of conflicting SSA fields.
+	ForceConflicts bool
 }
 
 // ApplyManifest applies, updates or deletes resources as specified in ApplyOptions.
@@ -36,6 +45,22 @@ type ApplyOptions struct {
 // An update that changes an immutable field returns the API server's error,
 // unless ApplyOptions.IgnoreErrors is set.
 func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) error {
+	return client.ApplyManifestContext(context.Background(), contents, recvOptions)
+}
+
+// ApplyManifestContext applies manifests with cancellation and optional server-side apply.
+func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte, recvOptions ApplyOptions) (result error) {
+	defer func() {
+		if ctx.Err() != nil {
+			result = ctx.Err()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateApplyOptions(recvOptions); err != nil {
+		return err
+	}
 	manifests := splitManifests(contents)
 
 	// Number the documents that hold something to apply, so an error names the
@@ -51,11 +76,24 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 		restConfig = client.RestConfig
 	}
 
+	if ctx.Done() != nil {
+		restConfig.Wrap(func(rt http.RoundTripper) http.RoundTripper { return &manifestContextTransport{ctx: ctx, next: rt} })
+		if kubeClient != nil {
+			var err error
+			kubeClient, err = kubernetes.NewForConfig(&restConfig)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	document := 0
 	cache := newManifestHelperCache(kubeClient, restConfig)
 	ensuredNamespaces := make(map[string]struct{})
 
 	for _, manifest := range manifests {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if isEmptyDocument(manifest) {
 			continue
 		}
@@ -100,10 +138,24 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 			}
 		}
 
+		if options.ServerSideApply {
+			if err = resolveSSAScope(helper, object, recvOptions.Namespace, &options); err != nil {
+				if options.IgnoreErrors {
+					continue
+				}
+				return fmt.Errorf("document %d: %w", document, err)
+			}
+		}
 		// Create namespace if it doesnt already exist (at most once per namespace in this ApplyManifest call)
 		if options.Namespace != "" && !options.Delete {
 			if _, ok := ensuredNamespaces[options.Namespace]; !ok {
-				if err = createNamespaceIfNotExist(context.TODO(), kubeClient, options.Namespace); err != nil {
+				ensureNamespace := createNamespaceIfNotExist
+				if options.DryRun {
+					ensureNamespace = func(ctx context.Context, k kubernetes.Interface, ns string) error {
+						return createNamespaceWithOptions(ctx, k, ns, true)
+					}
+				}
+				if err = ensureNamespace(ctx, kubeClient, options.Namespace); err != nil {
 					if recvOptions.IgnoreErrors {
 						continue
 					}
@@ -114,7 +166,19 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 			}
 		}
 
-		if options.Delete {
+		if options.ServerSideApply {
+			_, err = applyObjectContext(ctx, helper, options.Namespace, object, options)
+			if err != nil {
+				if options.IgnoreErrors {
+					continue
+				}
+				name, _ := meta.NewAccessor().Name(object)
+				return fmt.Errorf("document %d: %s %s/%s: %w", document, object.GetObjectKind().GroupVersionKind().Kind, options.Namespace, name, err)
+			}
+			if !options.DryRun && object.GetObjectKind().GroupVersionKind().Kind == "CustomResourceDefinition" {
+				cache.recordAppliedCRD(object)
+			}
+		} else if options.Delete {
 			_, err = deleteObject(helper, options.Namespace, object)
 			if err != nil && !kubeerror.IsNotFound(err) {
 				if recvOptions.IgnoreErrors {
@@ -440,6 +504,10 @@ func deleteObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 }
 
 func createNamespaceIfNotExist(ctx context.Context, kubeClientset kubernetes.Interface, namespace string) error {
+	return createNamespaceWithOptions(ctx, kubeClientset, namespace, false)
+}
+
+func createNamespaceWithOptions(ctx context.Context, kubeClientset kubernetes.Interface, namespace string, dryRun bool) error {
 	if namespace == "" {
 		return nil
 	}
@@ -448,7 +516,11 @@ func createNamespaceIfNotExist(ctx context.Context, kubeClientset kubernetes.Int
 	}
 
 	nsSpec := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
-	_, err := kubeClientset.CoreV1().Namespaces().Create(ctx, nsSpec, metav1.CreateOptions{})
+	opts := metav1.CreateOptions{}
+	if dryRun {
+		opts.DryRun = []string{metav1.DryRunAll}
+	}
+	_, err := kubeClientset.CoreV1().Namespaces().Create(ctx, nsSpec, opts)
 	if err == nil || kubeerror.IsAlreadyExists(err) {
 		return nil
 	}
