@@ -97,12 +97,12 @@ func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error
 }
 
 // convertArchive converts the files at the top level of an unpacked archive,
-// every Helm chart, once and as a directory, and the YAML and JSON files in
-// folders that hold a CRD or an OpenAPI document.
+// every Helm chart, once and as a directory, and the CRDs and OpenAPI documents
+// of the YAML and JSON files in folders.
 //
 // A file in a folder, a chart in a folder below the top level, or a folder that
 // cannot be read is reported and skipped. Its error is returned only when the
-// archive gave no output at all.
+// archive gave no output at all. Nothing is written to w on an error.
 func convertArchive(w io.Writer, root string) error {
 	root = filepath.Clean(root)
 	var skippedErr error
@@ -112,7 +112,7 @@ func convertArchive(w io.Writer, root string) error {
 			skippedErr = err
 		}
 	}
-	written := false
+	var manifest bytes.Buffer
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			skip(path, utils.ErrReadDir(err, path))
@@ -130,81 +130,82 @@ func convertArchive(w io.Writer, root string) error {
 			return nil
 		}
 
-		// The buffer keeps the output of an entry that fails halfway out of w.
-		var entry bytes.Buffer
-		if err := helm.ConvertToK8sManifest(path, "", &entry); err != nil {
-			if !nested {
-				return err
-			}
-			skip(path, err)
-			return next
-		}
-		if entry.Len() == 0 {
-			return next
-		}
 		if nested && !isChart {
-			holds, err := holdsCRDOrOpenAPI(entry.Bytes())
+			documents, err := readCRDsAndOpenAPI(path)
 			if err != nil {
 				skip(path, err)
 			}
-			if !holds {
-				return nil
+			manifest.Write(documents)
+			return nil
+		}
+
+		start := manifest.Len()
+		if err := helm.ConvertToK8sManifest(path, "", &manifest); err != nil {
+			if !nested {
+				return err
 			}
+			// A chart can fail after it has written a part of its output.
+			manifest.Truncate(start)
+			skip(path, err)
+			return next
 		}
 		// A file written to w after a chart, from this archive or later in a
 		// repository walk, must start a new document.
-		if isChart {
-			entry.WriteString("---\n")
+		if isChart && manifest.Len() > start {
+			manifest.WriteString("---\n")
 		}
-		if _, err := w.Write(entry.Bytes()); err != nil {
-			return utils.ErrWriteFile(err, path)
-		}
-		written = true
 		return next
 	})
-	if err != nil || written {
+	if err != nil {
 		return err
 	}
-	if skippedErr != nil {
-		return skippedErr
+	if manifest.Len() == 0 {
+		if skippedErr != nil {
+			return skippedErr
+		}
+		return errors.New("the archive holds no CRD or OpenAPI document")
 	}
-	return errors.New("the archive holds no CRD or OpenAPI document")
+	if _, err := w.Write(manifest.Bytes()); err != nil {
+		return utils.ErrWriteFile(err, root)
+	}
+	return nil
 }
 
-// holdsCRDOrOpenAPI reports whether any document of a converted file is a CRD
-// or an OpenAPI document. It returns an error if such a file also holds a
-// document that would fail the whole package, as GenerateComponents reads
-// whatever is not a CRD as OpenAPI. Other Kubernetes objects are passed over.
-func holdsCRDOrOpenAPI(manifest []byte) (bool, error) {
-	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
-	holds := false
+// readCRDsAndOpenAPI returns the CRDs and the OpenAPI documents of a file.
+// GenerateComponents reads whatever is not a CRD as OpenAPI and fails the whole
+// package if it cannot, so any other document is left out.
+//
+// An error is about what could not be read. The documents returned with it are
+// still good.
+func readCRDsAndOpenAPI(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, utils.ErrReadFile(err, path)
+	}
+	var documents bytes.Buffer
 	var unreadable error
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	for {
-		var doc map[string]any
-		if err := decoder.Decode(&doc); err == io.EOF {
-			break
+		var value any
+		if err := decoder.Decode(&value); err == io.EOF {
+			return documents.Bytes(), unreadable
 		} else if err != nil {
-			return false, utils.ErrDecodeYaml(err)
+			return documents.Bytes(), errors.Join(unreadable, utils.ErrDecodeYaml(err))
 		}
-		if doc["kind"] == "CustomResourceDefinition" {
-			holds = true
-			continue
-		}
-		if _, isOpenAPI := doc["openapi"].(string); isOpenAPI {
-			holds = true
-		} else if doc["apiVersion"] != nil && doc["kind"] != nil {
+		doc, _ := value.(map[string]any)
+		isCRD := doc["kind"] == "CustomResourceDefinition"
+		if _, isOpenAPI := doc["openapi"].(string); !isCRD && !isOpenAPI {
 			continue
 		}
 		resource, err := yamlwrite.Marshal(doc, 2)
-		if err == nil {
+		if err == nil && !isCRD {
 			_, err = component.GenerateFromOpenAPI(string(resource), GitHubPackage{})
 		}
-		if unreadable == nil {
-			unreadable = err
+		if err != nil {
+			unreadable = errors.Join(unreadable, err)
+			continue
 		}
+		documents.Write(resource)
+		documents.WriteString("\n---\n")
 	}
-	if !holds {
-		return false, nil
-	}
-	return unreadable == nil, unreadable
 }

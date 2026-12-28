@@ -19,6 +19,9 @@ const (
 	// Valid YAML that fails GenerateComponents when it is read as OpenAPI,
 	// where "components" is an object.
 	componentsList = "components:\n  - name: widgets\n"
+	namespace      = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: widgets\n"
+	// The OpenAPI loader rejects a list of webhooks.
+	webhookConfiguration = "apiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingWebhookConfiguration\nmetadata:\n  name: widgets\nwebhooks:\n  - name: widgets.example.com\n"
 	// The "openapi" of a kustomization is an object.
 	kustomization = "kind: Kustomization\nopenapi:\n  path: schema.json\n"
 	// The OpenAPI loader does not follow a reference to another file.
@@ -42,6 +45,10 @@ components:
 }
 `
 )
+
+func bundle(documents ...string) string {
+	return strings.Join(documents, "---\n")
+}
 
 func zipArchive(t *testing.T, files []tarFile) []byte {
 	t.Helper()
@@ -132,6 +139,11 @@ func TestProcessContentReadsTheFoldersOfAnArchive(t *testing.T) {
 		{name: "top-level CRD and a broken chart two folders deep", files: []tarFile{{"repo/broken/Chart.yaml", brokenChart}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}, skipped: "repo/broken"},
 		{name: "top-level CRD and a kustomization in a folder", files: []tarFile{{"config/crd/kustomization.yaml", kustomization}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}},
 		{name: "top-level CRD and an OpenAPI document with an external reference in a folder", files: []tarFile{{"api/openapi.yaml", externalRefOpenAPI}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}, skipped: "api/openapi.yaml"},
+		{name: "Namespace, then a CRD in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(namespace, widgetCRD)}}, want: []string{"Widget"}},
+		{name: "two CRDs in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, gadgetCRD)}}, want: []string{"Widget", "Gadget"}},
+		{name: "CRDs around other documents in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, webhookConfiguration, componentsList, "- a\n- b\n", gadgetCRD)}}, want: []string{"Widget", "Gadget"}},
+		{name: "CRD, then a broken document in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, brokenTemplate)}}, want: []string{"Widget"}, skipped: "repo/all.yaml"},
+		{name: "CRDs around an unreadable OpenAPI document in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, externalRefOpenAPI, gadgetCRD)}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
 	}
 
 	for _, format := range archiveFormats {
@@ -174,6 +186,8 @@ func TestProcessContentFailsForAnArchive(t *testing.T) {
 		{name: "with only a broken file in a folder", files: []tarFile{{"repo/broken.yaml", brokenTemplate}}, want: "yaml: "},
 		{name: "with a broken file at the top level", files: []tarFile{{"broken.yaml", brokenTemplate}, {"widget.yaml", widgetCRD}}, want: "yaml: "},
 		{name: "with a broken chart at the top level", files: []tarFile{{"broken/Chart.yaml", brokenChart}, {"widget.yaml", widgetCRD}}, want: "Chart.yaml"},
+		{name: "with a broken file at the top level after a CRD in a folder", files: []tarFile{{"a/widget.yaml", widgetCRD}, {"z.yaml", brokenTemplate}}, want: "yaml: "},
+		{name: "with a broken file at the top level after a chart in a folder", files: []tarFile{{"a/Chart.yaml", widgetChart}, {"a/crds/widget.yaml", widgetCRD}, {"z.yaml", brokenTemplate}}, want: "yaml: "},
 	}
 
 	for _, format := range archiveFormats {
@@ -256,34 +270,24 @@ func TestFileInterceptorReadsAFileAfterAChartArchive(t *testing.T) {
 	}
 }
 
-// Every document counts: a CRD often follows the Namespace it is used with.
-func TestHoldsCRDOrOpenAPI(t *testing.T) {
-	const (
-		namespace = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: widgets\n"
-		// The OpenAPI loader rejects a list of webhooks.
-		webhook = "apiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingWebhookConfiguration\nmetadata:\n  name: widgets\nwebhooks:\n  - name: widgets.example.com\n"
-	)
-
-	tests := []struct {
-		name     string
-		manifest string
-		want     bool
-		wantErr  bool
-	}{
-		{name: "a Namespace, then a CRD", manifest: namespace + "\n---\n" + widgetCRD, want: true},
-		{name: "only a Namespace", manifest: namespace + "\n---\n", want: false},
-		{name: "a components list", manifest: componentsList, want: false},
-		{name: "an OpenAPI document", manifest: gearOpenAPI, want: true},
-		{name: "a CRD, then a webhook configuration", manifest: widgetCRD + "\n---\n" + webhook, want: true},
-		{name: "a CRD, then a components list", manifest: widgetCRD + "\n---\n" + componentsList, wantErr: true},
+func TestConvertArchiveReportsAFileItCannotOpen(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "repo", "widget.yaml")
+	if err := os.Mkdir(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(widgetCRD), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("this user can read a file without read permission")
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := holdsCRDOrOpenAPI([]byte(tt.manifest))
-			if got != tt.want || (err != nil) != tt.wantErr {
-				t.Errorf("holdsCRDOrOpenAPI = %v, %v, want %v and an error: %v", got, err, tt.want, tt.wantErr)
-			}
-		})
+	var manifest bytes.Buffer
+	if err := convertArchive(&manifest, root); err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("convertArchive error = %v, want the error of the file", err)
+	}
+	if manifest.Len() != 0 {
+		t.Errorf("convertArchive wrote %q, want nothing", manifest.String())
 	}
 }
