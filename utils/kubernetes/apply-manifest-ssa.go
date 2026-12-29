@@ -338,10 +338,11 @@ func (d *manifestContextDiscovery) ServerGroupsAndResources() ([]*metav1.APIGrou
 		resources []*metav1.APIResourceList
 		err       error
 	)
+	failures := make(map[schema.GroupVersion]error)
 	for range 2 {
 		if ctxErr := d.ctx.Err(); ctxErr != nil {
 			if err != nil {
-				return groups, resources, errors.Join(ctxErr, err)
+				return groups, resources, errors.Join(ctxErr, &discovery.ErrGroupDiscoveryFailed{Groups: failures}, err)
 			}
 			return nil, nil, ctxErr
 		}
@@ -349,10 +350,17 @@ func (d *manifestContextDiscovery) ServerGroupsAndResources() ([]*metav1.APIGrou
 		if err == nil {
 			return groups, resources, nil
 		}
-		if ctxErr := d.ctx.Err(); ctxErr != nil {
-			return groups, resources, errors.Join(ctxErr, err)
-		}
 		var partial *discovery.ErrGroupDiscoveryFailed
+		if errors.As(err, &partial) {
+			for gv, failure := range partial.Groups {
+				if !errors.Is(failure, context.Canceled) && !errors.Is(failure, context.DeadlineExceeded) {
+					failures[gv] = failure
+				}
+			}
+		}
+		if ctxErr := d.ctx.Err(); ctxErr != nil {
+			return groups, resources, errors.Join(ctxErr, &discovery.ErrGroupDiscoveryFailed{Groups: failures}, err)
+		}
 		if !errors.As(err, &partial) {
 			return nil, nil, err
 		}

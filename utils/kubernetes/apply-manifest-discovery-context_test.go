@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -159,5 +160,59 @@ func TestManifestDiscoveryPreservesDisabledRateLimit(t *testing.T) {
 	}
 	if scoped.Discovery().RESTClient().GetRateLimiter() != nil {
 		t.Fatal("disabled discovery rate limiter was replaced")
+	}
+}
+
+func TestManifestDiscoveryRetryRetainsFailureOnCancellation(t *testing.T) {
+	for _, deadline := range []bool{false, true} {
+		t.Run(fmt.Sprint(deadline), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			if deadline {
+				ctx, cancel = context.WithTimeout(context.Background(), 500*time.Millisecond)
+			}
+			defer cancel()
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api":
+					json.NewEncoder(w).Encode(&metav1.APIVersions{})
+				case "/apis":
+					json.NewEncoder(w).Encode(&metav1.APIGroupList{Groups: []metav1.APIGroup{{Name: "example.com", Versions: []metav1.GroupVersionForDiscovery{{GroupVersion: "example.com/v1", Version: "v1"}}, PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "example.com/v1", Version: "v1"}}}})
+				case "/apis/example.com/v1":
+					if calls.Add(1) == 1 {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						json.NewEncoder(w).Encode(&metav1.Status{Status: "Failure", Reason: metav1.StatusReasonServiceUnavailable, Code: 503, Message: "original discovery failure"})
+						return
+					}
+					if !deadline {
+						cancel()
+					}
+					<-r.Context().Done()
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			original, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL, QPS: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			scoped, err := manifestClientWithContext(ctx, original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = scoped.Discovery().ServerGroupsAndResources()
+			if !errors.Is(err, ctx.Err()) || ctx.Err() == nil {
+				t.Fatalf("caller cancellation lost: %v", err)
+			}
+			var partial *discovery.ErrGroupDiscoveryFailed
+			if !errors.As(err, &partial) || !apierrors.IsServiceUnavailable(partial.Groups[schema.GroupVersion{Group: "example.com", Version: "v1"}]) {
+				t.Fatalf("original 503 lost: %v", err)
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("resource requests = %d, want 2", calls.Load())
+			}
+		})
 	}
 }
