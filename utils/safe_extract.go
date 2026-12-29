@@ -263,19 +263,24 @@ type limitReader struct {
 }
 
 func (l *limitReader) Read(p []byte) (int, error) {
-	// Offer at most one byte past the tightest remaining limit, so the byte
-	// that crosses a limit is detected without writing a whole buffer past it.
-	if remaining := min(l.limit-l.read, l.totalLimit-*l.total); remaining >= 0 && remaining < int64(len(p)) {
+	remaining := min(l.limit-l.read, l.totalLimit-*l.total)
+	// Offer at most one byte past the tightest remaining limit to detect an
+	// overflow. Only the bytes within the limit are returned to the writer.
+	if remaining >= 0 && remaining < int64(len(p)) {
 		p = p[:remaining+1]
 	}
 	n, err := l.r.Read(p)
 	l.read += int64(n)
 	*l.total += int64(n)
+	allowed := n
+	if remaining < int64(n) {
+		allowed = int(max(remaining, 0))
+	}
 	if l.read > l.limit {
-		return n, ErrArchiveLimitExceeded(l.name, fmt.Sprintf("file exceeds the per-file extraction limit of %d bytes", l.limit))
+		return allowed, ErrArchiveLimitExceeded(l.name, fmt.Sprintf("file exceeds the per-file extraction limit of %d bytes", l.limit))
 	}
 	if *l.total > l.totalLimit {
-		return n, ErrArchiveLimitExceeded(l.name, fmt.Sprintf("archive exceeds the total extraction limit of %d bytes", l.totalLimit))
+		return allowed, ErrArchiveLimitExceeded(l.name, fmt.Sprintf("archive exceeds the total extraction limit of %d bytes", l.totalLimit))
 	}
 	return n, err
 }
