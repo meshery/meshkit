@@ -120,12 +120,42 @@ type archiveExtractor struct {
 }
 
 func newArchiveExtractor(dest string, limits ExtractLimits, skipLinks bool) (*archiveExtractor, error) {
+	// Clean removes trailing separators, which would make Lstat follow a
+	// final-component symbolic link. Symbolic links in parent directories are
+	// allowed, since only the destination itself belongs to this extraction.
+	check := filepath.Clean(dest)
+	if dest == "" {
+		check = dest
+	}
+	if info, err := os.Lstat(check); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, ErrUnsafeArchiveEntry(dest, "destination directory is a symbolic link")
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return nil, err
+	}
+	before, err := os.Lstat(check)
+	if err != nil {
+		return nil, err
+	}
+	if before.Mode()&os.ModeSymlink != 0 {
+		return nil, ErrUnsafeArchiveEntry(dest, "destination directory is a symbolic link")
 	}
 	root, err := os.OpenRoot(dest)
 	if err != nil {
 		return nil, err
+	}
+	opened, err := root.Stat(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	if !os.SameFile(before, opened) {
+		_ = root.Close()
+		return nil, ErrUnsafeArchiveEntry(dest, "destination directory changed while opening it")
 	}
 	return &archiveExtractor{
 		dest:      filepath.Clean(dest),

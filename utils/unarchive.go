@@ -72,7 +72,8 @@ func ExtractZip(path, artifactPath string) error {
 // Every entry is confined to path: entries with absolute names, drive-letter
 // or UNC names, or ".." components are rejected, as are symbolic links,
 // hard links and special files. Entries are never written through a symbolic
-// link that already exists in path. File modes lose their setuid, setgid and
+// link that already exists in path. If path itself is a symbolic link,
+// extraction is refused. File modes lose their setuid, setgid and
 // sticky bits. Extraction stops with an error when an entry, the total output
 // or the count of entries and created directories exceeds limits, or when an
 // entry path has more than 128 components.
