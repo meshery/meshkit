@@ -150,7 +150,7 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 					t.Fatal(err)
 				}
 				helper := resource.NewHelper(client, &meta.RESTMapping{Resource: gvr, Scope: meta.RESTScopeNamespace})
-				replaced, err := createObject(helper, "default", obj, true)
+				replaced, err := createObject(context.Background(), helper, "default", obj, true)
 				if err != nil {
 					t.Fatal(err)
 				}

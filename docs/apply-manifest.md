@@ -86,11 +86,14 @@ The integration test creates and deletes a unique namespace with the prefix
 When a create-only CRD request returns AlreadyExists, MeshKit defers reading
 the live CRD until a subsequent resource in the same manifest encounters a
 missing discovery mapping for that kind, then uses the live CRD's served
-versions for discovery. Versions declared only in the unapplied manifest do not
-enter publication polling. Standalone CRD redeploys and resources whose mappings
-are already discoverable do not issue a live CRD read or require get permission
-on the CRD. Successfully written CRDs retain publication retries.
+versions for discovery. A failed live read leaves the deferred reference in
+place so later same-kind documents can retry it. Versions declared only in the
+unapplied manifest do not enter publication polling. Standalone CRD redeploys
+and resources whose mappings are already discoverable do not issue a live CRD
+read or require get permission on the CRD. Successfully written CRDs record the
+server-returned object's served versions and retain publication retries.
 
-Caller cancellation interrupts rate-limiter waits for legacy resource requests
-as well as discovery. Existing limiter token accounting and configured QPS/burst
-values are preserved.
+Caller cancellation and deadlines apply directly to legacy create, replace,
+delete, and get requests—including rate-limiter waits and `Retry-After` retry
+delays—as well as discovery, preserving caller deadline errors. Existing
+limiter token accounting and configured QPS/burst values are preserved.

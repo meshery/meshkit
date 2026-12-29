@@ -35,6 +35,9 @@ func (t *manifestContextTransport) RoundTrip(req *http.Request) (*http.Response,
 	if err != nil {
 		stop()
 		cancel()
+		if ctxErr := t.ctx.Err(); ctxErr != nil {
+			return nil, errors.Join(ctxErr, err)
+		}
 		return nil, err
 	}
 	resp.Body = &manifestContextBody{ReadCloser: resp.Body, cleanup: func() { stop(); cancel() }}

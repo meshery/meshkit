@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -356,7 +357,7 @@ func TestApplyManifestRefreshesDiscoveryAfterCRD(t *testing.T) {
 			crdCreated.Store(true)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"widgets.example.com"}}`))
+			_, _ = io.Copy(w, r.Body)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -461,7 +462,7 @@ func TestApplyManifestRefreshesDiscoveryPerStaggeredCRD(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/apis/apiextensions.k8s.io/v1/customresourcedefinitions":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"crd"}}`))
+			_, _ = io.Copy(w, r.Body)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)

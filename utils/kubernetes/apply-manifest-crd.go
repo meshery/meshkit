@@ -108,14 +108,14 @@ func (c *manifestHelperCache) recordExistingCRD(helper *resource.Helper, namespa
 }
 
 func (c *manifestHelperCache) resolveExistingCRD(gk schema.GroupKind, ref existingCRDRef) error {
-	delete(c.existingCRDs, gk)
-	live, err := ref.helper.Get(ref.namespace, ref.name)
+	live, err := getObjectContext(c.ctx, ref.helper, ref.namespace, ref.name)
 	if err != nil {
 		return err
 	}
 	if u, ok := live.(*unstructured.Unstructured); ok {
 		c.pendingCRDs[gk] = servedCRDVersions(u)
 	}
+	delete(c.existingCRDs, gk)
 	return nil
 }
 
@@ -123,7 +123,7 @@ func (c *manifestHelperCache) resolveExistingCRD(gk schema.GroupKind, ref existi
 // existing CRD reference and defer reading its live served versions until a later
 // document encounters a missing discovery mapping for that kind.
 func (c *manifestHelperCache) createManifestObject(helper *resource.Helper, namespace string, obj runtime.Object, update bool) (runtime.Object, error) {
-	applied, err := createObject(helper, namespace, obj, update)
+	applied, err := createObject(c.ctx, helper, namespace, obj, update)
 	if obj.GetObjectKind().GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}) {
 		return applied, err
 	}
@@ -134,7 +134,7 @@ func (c *manifestHelperCache) createManifestObject(helper *resource.Helper, name
 		}
 		c.recordExistingCRD(helper, namespace, name, obj)
 	} else if err == nil {
-		c.recordAppliedCRD(obj)
+		c.recordAppliedCRD(applied)
 	}
 	return applied, err
 }

@@ -183,7 +183,7 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 				cache.recordAppliedCRD(applied)
 			}
 		} else if options.Delete {
-			_, err = deleteObject(helper, options.Namespace, object)
+			_, err = deleteObject(ctx, helper, options.Namespace, object)
 			if err != nil && !kubeerror.IsNotFound(err) {
 				if recvOptions.IgnoreErrors {
 					continue
@@ -430,7 +430,99 @@ func newRestClientContext(ctx context.Context, restConfig rest.Config, gv schema
 	return rest.RESTClientFor(&restConfig)
 }
 
-func createObject(restHelper *resource.Helper, namespace string, obj runtime.Object, update bool) (runtime.Object, error) {
+func getObjectContext(ctx context.Context, h *resource.Helper, namespace, name string) (runtime.Object, error) {
+	return h.RESTClient.Get().
+		NamespaceIfScoped(namespace, h.NamespaceScoped).
+		Resource(h.Resource).
+		Name(name).
+		SubResource(h.Subresource).
+		Do(ctx).
+		Get()
+}
+
+func createResourceContext(ctx context.Context, h *resource.Helper, namespace string, modify bool, obj runtime.Object) (runtime.Object, error) {
+	options := &metav1.CreateOptions{}
+	if h.ServerDryRun {
+		options.DryRun = []string{metav1.DryRunAll}
+	}
+	if h.FieldManager != "" {
+		options.FieldManager = h.FieldManager
+	}
+	if h.FieldValidation != "" {
+		options.FieldValidation = h.FieldValidation
+	}
+	if modify {
+		accessor := meta.NewAccessor()
+		if version, err := accessor.ResourceVersion(obj); err == nil && version != "" {
+			if err := accessor.SetResourceVersion(obj, ""); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return h.RESTClient.Post().
+		NamespaceIfScoped(namespace, h.NamespaceScoped).
+		Resource(h.Resource).
+		VersionedParams(options, metav1.ParameterCodec).
+		Body(obj).
+		Do(ctx).
+		Get()
+}
+
+func replaceResourceContext(ctx context.Context, h *resource.Helper, namespace, name string, overwrite bool, obj runtime.Object) (runtime.Object, error) {
+	options := &metav1.UpdateOptions{}
+	if h.ServerDryRun {
+		options.DryRun = []string{metav1.DryRunAll}
+	}
+	if h.FieldManager != "" {
+		options.FieldManager = h.FieldManager
+	}
+	if h.FieldValidation != "" {
+		options.FieldValidation = h.FieldValidation
+	}
+	accessor := meta.NewAccessor()
+	if version, err := accessor.ResourceVersion(obj); err == nil && version == "" && overwrite {
+		// Retrieve the current version of the object to overwrite the server object.
+		serverObj, getErr := getObjectContext(ctx, h, namespace, name)
+		if getErr == nil {
+			serverVersion, rvErr := accessor.ResourceVersion(serverObj)
+			if rvErr != nil {
+				return nil, rvErr
+			}
+			if rvErr := accessor.SetResourceVersion(obj, serverVersion); rvErr != nil {
+				return nil, rvErr
+			}
+		} else if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, errors.Join(ctxErr, getErr)
+		}
+	}
+	return h.RESTClient.Put().
+		NamespaceIfScoped(namespace, h.NamespaceScoped).
+		Resource(h.Resource).
+		Name(name).
+		SubResource(h.Subresource).
+		VersionedParams(options, metav1.ParameterCodec).
+		Body(obj).
+		Do(ctx).
+		Get()
+}
+
+func deleteObjectContext(ctx context.Context, h *resource.Helper, namespace, name string, options *metav1.DeleteOptions) (runtime.Object, error) {
+	if options == nil {
+		options = &metav1.DeleteOptions{}
+	}
+	if h.ServerDryRun {
+		options.DryRun = []string{metav1.DryRunAll}
+	}
+	return h.RESTClient.Delete().
+		NamespaceIfScoped(namespace, h.NamespaceScoped).
+		Resource(h.Resource).
+		Name(name).
+		Body(options).
+		Do(ctx).
+		Get()
+}
+
+func createObject(ctx context.Context, restHelper *resource.Helper, namespace string, obj runtime.Object, update bool) (runtime.Object, error) {
 	name, err := meta.NewAccessor().Name(obj)
 	if err != nil {
 		return nil, err
@@ -439,13 +531,13 @@ func createObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 	var object runtime.Object
 	var er error
 
-	object, err = restHelper.Create(namespace, update, obj)
+	object, err = createResourceContext(ctx, restHelper, namespace, update, obj)
 	if err != nil {
-		if update && (kubeerror.IsAlreadyExists(err) || (kubeerror.IsInvalid(err) && jobExists(restHelper, namespace, name, obj))) {
-			if er = keepJobSelector(restHelper, namespace, name, obj); er != nil {
+		if update && (kubeerror.IsAlreadyExists(err) || (kubeerror.IsInvalid(err) && jobExists(ctx, restHelper, namespace, name, obj))) {
+			if er = keepJobSelector(ctx, restHelper, namespace, name, obj); er != nil {
 				return nil, er
 			}
-			object, er = replaceObject(restHelper, namespace, name, obj)
+			object, er = replaceObject(ctx, restHelper, namespace, name, obj)
 			if er != nil {
 				// A redeployed manifest leaves out the clusterIP the API server
 				// assigned, so this one is not a change the user asked for.
@@ -467,11 +559,11 @@ func createObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 // server validates a Job's selector before it looks at the name, so a manifest
 // that repeats the live selector without the generated pod labels is refused as
 // invalid on create, not as already existing.
-func jobExists(restHelper *resource.Helper, namespace, name string, obj runtime.Object) bool {
+func jobExists(ctx context.Context, restHelper *resource.Helper, namespace, name string, obj runtime.Object) bool {
 	if obj.GetObjectKind().GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
 		return false
 	}
-	_, err := restHelper.Get(namespace, name)
+	_, err := getObjectContext(ctx, restHelper, namespace, name)
 	return err == nil
 }
 
@@ -480,7 +572,7 @@ func jobExists(restHelper *resource.Helper, namespace, name string, obj runtime.
 // them, replacing a Job with an unchanged manifest is rejected as a change to
 // immutable fields. A selector or pod label set in the manifest is kept, and
 // only the generated labels it leaves out are copied.
-func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj runtime.Object) error {
+func keepJobSelector(ctx context.Context, restHelper *resource.Helper, namespace, name string, obj runtime.Object) error {
 	job, ok := obj.(*unstructured.Unstructured)
 	if !ok || job.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
 		return nil
@@ -495,7 +587,7 @@ func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj ru
 	matchExpressions, _ := own["matchExpressions"].([]interface{})
 	hasOwnSelector := len(matchLabels)+len(matchExpressions) > 0
 
-	current, err := restHelper.Get(namespace, name)
+	current, err := getObjectContext(ctx, restHelper, namespace, name)
 	if err != nil {
 		return err
 	}
@@ -553,7 +645,7 @@ func dropNull(object map[string]interface{}, path ...string) {
 	}
 }
 
-func deleteObject(restHelper *resource.Helper, namespace string, obj runtime.Object) (runtime.Object, error) {
+func deleteObject(ctx context.Context, restHelper *resource.Helper, namespace string, obj runtime.Object) (runtime.Object, error) {
 	name, err := meta.NewAccessor().Name(obj)
 	if err != nil {
 		return nil, err
@@ -562,7 +654,7 @@ func deleteObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 	// Without a policy the API server deletes a Job or a ReplicationController but keeps its pods running.
 	background := metav1.DeletePropagationBackground
 
-	return restHelper.DeleteWithOptions(namespace, name, &metav1.DeleteOptions{PropagationPolicy: &background})
+	return deleteObjectContext(ctx, restHelper, namespace, name, &metav1.DeleteOptions{PropagationPolicy: &background})
 }
 
 func createNamespaceIfNotExist(ctx context.Context, kubeClientset kubernetes.Interface, namespace string) error {
