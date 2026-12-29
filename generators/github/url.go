@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	// "github.com/meshery/meshkit/files"
@@ -190,6 +191,11 @@ func convertArchive(w io.Writer, root string) error {
 	return nil
 }
 
+// documentSeparator matches the "---" that starts a YAML document. Content or a
+// comment can follow it on the same line. A "---" at the start of a line is never
+// part of a value, because YAML does not allow it there.
+var documentSeparator = regexp.MustCompile(`(?m)^---(?:[ \t\r]|$)`)
+
 // readCRDsAndOpenAPI returns the CRDs and the OpenAPI documents of a manifest.
 // GenerateComponents reads whatever is not a CRD as OpenAPI and fails the whole
 // package if it cannot, so any other document is left out.
@@ -198,18 +204,38 @@ func convertArchive(w io.Writer, root string) error {
 // still good.
 func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
 	var documents bytes.Buffer
-	var unreadable error
+	var unreadable []error
 	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
 	for {
 		var node yaml.Node
 		if err := decoder.Decode(&node); err == io.EOF {
-			return documents.Bytes(), unreadable
+			return documents.Bytes(), errors.Join(unreadable...)
 		} else if err != nil {
-			return documents.Bytes(), errors.Join(unreadable, utils.ErrDecodeYaml(err))
+			separators := documentSeparator.FindAllIndex(manifest, -1)
+			if len(separators) == 0 || len(separators) == 1 && separators[0][0] == 0 {
+				return documents.Bytes(), errors.Join(append(unreadable, utils.ErrDecodeYaml(err))...)
+			}
+			// The decoder cannot continue after a syntax error, so start over
+			// and read each document on its own. A document keeps its separator:
+			// without it, content that is not valid on that line could be read.
+			documents.Reset()
+			unreadable = nil
+			start, line := 0, 1
+			for _, separator := range append(separators, []int{len(manifest)}) {
+				next := separator[0]
+				content, err := readCRDsAndOpenAPI(manifest[start:next])
+				documents.Write(content)
+				if err != nil {
+					unreadable = append(unreadable, fmt.Errorf("in the document that starts at line %d: %w", line, err))
+				}
+				line += bytes.Count(manifest[start:next], []byte("\n"))
+				start = next
+			}
+			return documents.Bytes(), errors.Join(unreadable...)
 		}
 		var value any
 		if err := node.Decode(&value); err != nil {
-			unreadable = errors.Join(unreadable, utils.ErrDecodeYaml(err))
+			unreadable = append(unreadable, utils.ErrDecodeYaml(err))
 			continue
 		}
 		doc, _ := value.(map[string]any)
@@ -222,7 +248,7 @@ func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
 			_, err = component.GenerateFromOpenAPI(string(resource), GitHubPackage{})
 		}
 		if err != nil {
-			unreadable = errors.Join(unreadable, err)
+			unreadable = append(unreadable, err)
 			continue
 		}
 		documents.Write(resource)

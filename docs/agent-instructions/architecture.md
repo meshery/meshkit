@@ -171,8 +171,10 @@ Intentionally reusable across Meshery services and tools:
   as part of the package (meshery/meshery#10504). `generators/github/temp_dir_test.go`
   checks that generation leaves the temp root as it found it.
 - In an archive, `generators/github` converts the files at the top level, each Helm chart once
-  as a directory, and the YAML and JSON files in folders. Of a file in a folder, and of a chart
-  in a folder below the top level, only the CRDs and OpenAPI documents are kept. A top-level
+  as a directory, and the YAML and JSON files in folders. Of a file in a folder, only the
+  CRDs and OpenAPI documents are kept. A chart gives only the documents of its files that contain
+  a CRD, so its separate OpenAPI files are not read; of a chart in a folder below the top level,
+  only the CRDs and OpenAPI documents among them are kept. A top-level
   file or chart that cannot be converted fails the archive, and nothing of it is written;
   anything deeper is reported and skipped, but the CRDs and OpenAPI documents that can still be
   read from it are kept. An archive that gives no output at all is an error: the first skipped
