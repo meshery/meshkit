@@ -99,3 +99,31 @@ func TestWriteAndReplaceSVGDoesNotFollowLinksOutOfBaseDir(t *testing.T) {
 		t.Errorf("SVG written through a link outside the base dir: %v", files)
 	}
 }
+
+func TestWriteAndReplaceSVGDoesNotFollowDanglingLinksOutOfBaseDir(t *testing.T) {
+	for _, variant := range []string{"color", "white", "complete"} {
+		t.Run(variant, func(t *testing.T) {
+			root := t.TempDir()
+			baseDir := filepath.Join(root, "svg")
+			dir := filepath.Join(baseDir, "model", variant)
+			outside := filepath.Join(root, "outside")
+			for _, d := range []string{dir, outside} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link := filepath.Join(dir, "pod-"+variant+".svg")
+			if err := os.Symlink(filepath.Join(outside, "new.svg"), link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			color, white, complete := WriteAndReplaceSVGWithFileSystemPath("<svg/>", "<svg/>", "<svg/>", baseDir, "model", "pod", false)
+			got := map[string]string{"color": color, "white": white, "complete": complete}[variant]
+			if got != "" {
+				t.Errorf("expected no SVG path through a dangling link, got %q", got)
+			}
+			if files := svgFilesUnder(t, outside); len(files) != 0 {
+				t.Errorf("SVG written through a link outside the base dir: %v", files)
+			}
+		})
+	}
+}

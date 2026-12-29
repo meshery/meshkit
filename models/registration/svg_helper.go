@@ -1,7 +1,9 @@
 package registration
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,8 +150,14 @@ func isWithinBaseDir(baseDir, target string) bool {
 	if err != nil {
 		return false
 	}
-	realBase := resolveExistingPrefix(absBase)
-	realTarget := resolveExistingPrefix(absTarget)
+	realBase, err := resolveExistingPrefix(absBase)
+	if err != nil {
+		return false
+	}
+	realTarget, err := resolveExistingPrefix(absTarget)
+	if err != nil {
+		return false
+	}
 	rel, err := filepath.Rel(realBase, realTarget)
 	if err != nil {
 		return false
@@ -158,17 +166,24 @@ func isWithinBaseDir(baseDir, target string) bool {
 }
 
 // resolveExistingPrefix resolves symbolic links in the deepest ancestor of
-// path that exists and appends the part that does not exist yet.
-func resolveExistingPrefix(path string) string {
+// path that exists and appends the part that does not exist yet. It fails when
+// something exists on the path but cannot be resolved, such as a dangling link.
+func resolveExistingPrefix(path string) (string, error) {
 	rest := ""
 	cur := path
 	for {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Join(resolved, rest)
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			return filepath.Join(resolved, rest), nil
+		}
+		if _, statErr := os.Lstat(cur); statErr == nil {
+			return "", err
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			return "", statErr
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return path
+			return path, nil
 		}
 		rest = filepath.Join(filepath.Base(cur), rest)
 		cur = parent
