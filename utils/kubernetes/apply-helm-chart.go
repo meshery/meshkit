@@ -411,12 +411,6 @@ func fetchHelmChart(chartURL, downloadPath string) (string, error) {
 	return fetchHelmChartWith(chartURL, downloadPath, utils.DownloadFile)
 }
 
-// fetchHelmChartPublicOnly is fetchHelmChart with the guarded downloader, for
-// chart URLs that come from an outside publisher.
-func fetchHelmChartPublicOnly(chartURL, downloadPath string) (string, error) {
-	return fetchHelmChartWith(chartURL, downloadPath, utils.DownloadFilePublicOnly)
-}
-
 func fetchHelmChartWith(chartURL, downloadPath string, download func(string, string) error) (string, error) {
 	filename := filepath.Base(chartURL)
 

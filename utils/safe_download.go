@@ -6,12 +6,14 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -34,9 +36,8 @@ const safeDownloadMaxRedirects = 10
 // exactly (case-insensitive). An IP or CIDR entry matches the addresses the
 // host resolves to. Entries let a guarded download reach loopback, private and
 // other non-public destinations, but cloud metadata addresses stay blocked
-// unless an entry names the metadata address itself or is a single-address
-// prefix (/32 or /128) that contains it. The variable is unset by default, so
-// only public destinations are reachable.
+// in every case, including when an entry names the metadata address itself.
+// The variable is unset by default, so only public destinations are reachable.
 const AllowedInternalHostsEnv = "MESHKIT_ALLOWED_INTERNAL_HOSTS"
 
 // DownloadTimeoutEnv names an optional environment variable that overrides the
@@ -44,8 +45,19 @@ const AllowedInternalHostsEnv = "MESHKIT_ALLOWED_INTERNAL_HOSTS"
 // such as "90s" or "10m". PublicDownloadOptions.Timeout takes precedence.
 const DownloadTimeoutEnv = "MESHKIT_DOWNLOAD_TIMEOUT"
 
+// safeDownloadMaxBytes bounds the decoded response body of one guarded download.
+const safeDownloadMaxBytes int64 = 100 << 20
+
+// DownloadMaxBytesEnv names an optional environment variable that overrides the
+// default 100 MiB limit on the response body of one guarded download. Its value
+// is a positive number of bytes, up to 9223372036854775806.
+// PublicDownloadOptions.MaxBytes takes precedence. A larger response fails
+// with an error and is not returned truncated.
+const DownloadMaxBytesEnv = "MESHKIT_DOWNLOAD_MAX_BYTES"
+
 // PublicDownloadOptions configures a guarded download. The zero value uses
-// AllowedInternalHostsEnv, DownloadTimeoutEnv and the default timeout.
+// AllowedInternalHostsEnv, DownloadTimeoutEnv, DownloadMaxBytesEnv and the
+// default timeout and size limits.
 type PublicDownloadOptions struct {
 	// AllowedInternalHosts adds hostnames, IP addresses or CIDR prefixes that
 	// may be reached even when they are private or internal. They are combined
@@ -55,6 +67,11 @@ type PublicDownloadOptions struct {
 	// Timeout bounds one download, redirects included. Zero or negative means
 	// the DownloadTimeoutEnv value, or 5 minutes when that is unset.
 	Timeout time.Duration
+
+	// MaxBytes bounds the decoded response body in bytes. Zero means the
+	// DownloadMaxBytesEnv value, or 100 MiB when that is unset. A negative
+	// value is invalid.
+	MaxBytes int64
 }
 
 // publicIPv6Prefix is the global unicast space. IPv6 destinations outside it,
@@ -83,15 +100,15 @@ var reservedDownloadPrefixes = []netip.Prefix{
 }
 
 // metadataDownloadAddrs are cloud metadata and platform endpoints. They, and
-// the NAT64 and 6to4 addresses that lead to them, stay blocked even when an
-// allowlist entry covers them, unless the entry names the address itself or is
-// a single-address prefix containing it.
+// the NAT64 and 6to4 addresses that lead to them, stay blocked regardless of
+// any allowlist entry.
 var metadataDownloadAddrs = []netip.Addr{
 	netip.MustParseAddr("169.254.169.254"), // AWS, GCP, Azure, OpenStack, DigitalOcean
 	netip.MustParseAddr("fd00:ec2::254"),   // AWS IPv6
 	netip.MustParseAddr("192.0.0.192"),     // Oracle Cloud
 	netip.MustParseAddr("168.63.129.16"),   // Azure platform
 	netip.MustParseAddr("100.100.100.200"), // Alibaba Cloud
+	netip.MustParseAddr("fe80::a9fe:a9fe"), // OpenStack IPv6
 }
 
 // ipv4EmbeddingLayouts are the IPv6 ranges that deliver to an IPv4 address
@@ -154,9 +171,6 @@ type downloadPolicy struct {
 	hosts    map[string]bool
 	addrs    map[netip.Addr]bool
 	prefixes []netip.Prefix
-	// explicitMetadata holds metadata addresses named by an entry that is the
-	// address itself or a single-address prefix.
-	explicitMetadata map[netip.Addr]bool
 }
 
 func normalizeHost(host string) string {
@@ -165,9 +179,8 @@ func normalizeHost(host string) string {
 
 func newDownloadPolicy(entries []string) *downloadPolicy {
 	p := &downloadPolicy{
-		hosts:            map[string]bool{},
-		addrs:            map[netip.Addr]bool{},
-		explicitMetadata: map[netip.Addr]bool{},
+		hosts: map[string]bool{},
+		addrs: map[netip.Addr]bool{},
 	}
 	for _, raw := range entries {
 		entry := strings.TrimSpace(raw)
@@ -181,17 +194,11 @@ func newDownloadPolicy(entries []string) *downloadPolicy {
 			}
 			prefix = prefix.Masked()
 			p.prefixes = append(p.prefixes, prefix)
-			if prefix.Bits() == prefix.Addr().BitLen() && isMetadataDownloadAddr(prefix.Addr()) {
-				p.explicitMetadata[prefix.Addr()] = true
-			}
 			continue
 		}
 		if addr, err := netip.ParseAddr(strings.Trim(entry, "[]")); err == nil {
 			addr = addr.Unmap().WithZone("")
 			p.addrs[addr] = true
-			if isMetadataDownloadAddr(addr) {
-				p.explicitMetadata[addr] = true
-			}
 			continue
 		}
 		p.hosts[normalizeHost(entry)] = true
@@ -223,11 +230,11 @@ func (p *downloadPolicy) allowsAddr(host string, addr netip.Addr) bool {
 		return false
 	}
 	addr = addr.Unmap().WithZone("")
+	if isMetadataDownloadAddr(addr) {
+		return false
+	}
 	if !IsRestrictedDownloadAddr(addr) {
 		return true
-	}
-	if isMetadataDownloadAddr(addr) {
-		return p.explicitMetadata[addr]
 	}
 	return p.hosts[normalizeHost(host)] || p.covers(addr)
 }
@@ -335,6 +342,52 @@ func (p *downloadPolicy) checkRedirect(req *http.Request, via []*http.Request) e
 	return p.checkDownloadURL(req.URL)
 }
 
+type limitedDownloadBody struct {
+	io.Reader
+	io.Closer
+}
+
+// downloadSizeReader returns an error instead of silently truncating a body
+// larger than the limit. A body exactly as large as the limit succeeds.
+type downloadSizeReader struct {
+	reader io.Reader
+	host   string
+	limit  int64
+	read   int64
+}
+
+func (r *downloadSizeReader) Read(buf []byte) (int, error) {
+	remaining := r.limit - r.read + 1
+	if int64(len(buf)) > remaining {
+		buf = buf[:remaining]
+	}
+	n, err := r.reader.Read(buf)
+	if int64(n) > r.limit-r.read {
+		allowed := int(r.limit - r.read)
+		r.read = r.limit
+		return allowed, ErrDownloadFile(r.host, fmt.Errorf("response exceeds the download size limit of %d bytes", r.limit))
+	}
+	r.read += int64(n)
+	return n, err
+}
+
+func downloadMaxBytes(opts PublicDownloadOptions) (int64, error) {
+	if opts.MaxBytes < 0 || opts.MaxBytes == math.MaxInt64 {
+		return 0, ErrDownloadFile("", fmt.Errorf("download size limit must be a positive number of bytes less than %d", int64(math.MaxInt64)))
+	}
+	if opts.MaxBytes > 0 {
+		return opts.MaxBytes, nil
+	}
+	if v := strings.TrimSpace(os.Getenv(DownloadMaxBytesEnv)); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 || n == math.MaxInt64 {
+			return 0, ErrDownloadFile("", fmt.Errorf("%s must be a positive number of bytes less than %d", DownloadMaxBytesEnv, int64(math.MaxInt64)))
+		}
+		return n, nil
+	}
+	return safeDownloadMaxBytes, nil
+}
+
 func downloadTimeout(opts PublicDownloadOptions) (time.Duration, error) {
 	if opts.Timeout > 0 {
 		return opts.Timeout, nil
@@ -419,6 +472,10 @@ func guardedGet(rawURL string, opts PublicDownloadOptions) (*http.Response, stri
 	if err != nil {
 		return nil, u.Host, err
 	}
+	maxBytes, err := downloadMaxBytes(opts)
+	if err != nil {
+		return nil, u.Host, err
+	}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, u.Host, ErrDownloadFile(u.Host, withoutURL(err))
@@ -433,6 +490,16 @@ func guardedGet(rawURL string, opts PublicDownloadOptions) (*http.Response, stri
 		}
 		return nil, u.Host, ErrDownloadFile(u.Host, withoutURL(err))
 	}
+	if resp.StatusCode == http.StatusOK {
+		if resp.ContentLength > maxBytes {
+			_ = resp.Body.Close()
+			return nil, u.Host, ErrDownloadFile(u.Host, fmt.Errorf("response exceeds the download size limit of %d bytes", maxBytes))
+		}
+		resp.Body = limitedDownloadBody{
+			Reader: &downloadSizeReader{reader: resp.Body, host: u.Host, limit: maxBytes},
+			Closer: resp.Body,
+		}
+	}
 	return resp, u.Host, nil
 }
 
@@ -440,8 +507,8 @@ func guardedGet(rawURL string, opts PublicDownloadOptions) (*http.Response, stri
 // refuses destinations that resolve to loopback, private, link-local,
 // metadata or other non-public addresses, both for the first request and for
 // every redirect, unless the destination is allowed by
-// MESHKIT_ALLOWED_INTERNAL_HOSTS. Cloud metadata addresses stay blocked unless
-// explicitly listed there. HTTP_PROXY, HTTPS_PROXY and NO_PROXY are honored.
+// MESHKIT_ALLOWED_INTERNAL_HOSTS. Cloud metadata addresses stay blocked even
+// when allowlisted. HTTP_PROXY, HTTPS_PROXY and NO_PROXY are honored.
 // Behind a proxy the destination host must still resolve locally, or the
 // download is refused.
 // Use it for URLs supplied by users.
@@ -504,6 +571,10 @@ func ReadRemoteFilePublicOnlyWithOptions(rawURL string, opts PublicDownloadOptio
 	}
 	buf := new(bytes.Buffer)
 	if _, err := io.Copy(buf, resp.Body); err != nil {
+		var coded *errors.Error
+		if stderrors.As(err, &coded) {
+			return " ", coded
+		}
 		return " ", ErrReadingRemoteFile(err)
 	}
 	return buf.String(), nil

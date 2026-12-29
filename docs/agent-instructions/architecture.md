@@ -176,12 +176,16 @@ Intentionally reusable across Meshery services and tools:
   public addresses only, checked before each request, at connect time and on every redirect.
   `MESHKIT_ALLOWED_INTERNAL_HOSTS` (comma-separated hostnames, IPs or CIDRs) opts internal
   hosts in, but cloud metadata addresses, and the NAT64 and 6to4 addresses that lead to
-  them, stay blocked unless listed explicitly.
+  them, stay blocked even when listed explicitly.
   `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are honored; behind a proxy the destination is
   checked by resolving it before the request, and the proxy does the final resolution.
   The destination host must therefore also resolve locally: without that the download fails,
   even for an allowlisted host.
-  `MESHKIT_DOWNLOAD_TIMEOUT` overrides the 5-minute cap. The rules are documented on the
+  `MESHKIT_DOWNLOAD_TIMEOUT` overrides the 5-minute timeout. `MESHKIT_DOWNLOAD_MAX_BYTES`
+  (a positive number of bytes) or `utils.PublicDownloadOptions.MaxBytes` overrides the
+  default 100 MiB response size limit. An oversized response returns an error, and a
+  partial downloaded file is removed. Guarded Helm chart downloads use a private temporary
+  directory and never reuse a file from the shared temporary directory. The rules are documented on the
   functions in [`safe_download.go`](../../utils/safe_download.go).
 - In an archive, `generators/github` converts the files at the top level, each Helm chart once
   as a directory, and the YAML and JSON files in folders. Of a file in a folder, and of a chart

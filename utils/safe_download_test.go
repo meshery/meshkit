@@ -23,6 +23,7 @@ func clearDownloadEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv(AllowedInternalHostsEnv, "")
 	t.Setenv(DownloadTimeoutEnv, "")
+	t.Setenv(DownloadMaxBytesEnv, "")
 	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD"} {
 		t.Setenv(k, "")
 	}
@@ -228,11 +229,11 @@ func TestMetadataStaysBlockedUnderBroadAllowlist(t *testing.T) {
 		t.Error("hostname entry should allow a private address")
 	}
 
-	// Explicit listing unlocks exactly that metadata address.
+	// Listing a metadata address itself does not unlock it either.
 	for _, entry := range []string{"169.254.169.254", "169.254.169.254/32"} {
 		p := newDownloadPolicy([]string{entry})
-		if !p.allowsAddr("x", netip.MustParseAddr("169.254.169.254")) {
-			t.Errorf("explicit entry %q should allow 169.254.169.254", entry)
+		if p.allowsAddr("x", netip.MustParseAddr("169.254.169.254")) {
+			t.Errorf("explicit entry %q allowed metadata address 169.254.169.254", entry)
 		}
 		if p.allowsAddr("x", netip.MustParseAddr("192.0.0.192")) {
 			t.Errorf("entry %q should not allow a different metadata address", entry)
@@ -332,7 +333,7 @@ func TestProxyFromEnvironmentIsUsed(t *testing.T) {
 	defer proxy.Close()
 
 	cmd := exec.Command(os.Args[0], "-test.run=^TestProxyFromEnvironmentIsUsed$", "-test.v")
-	cmd.Env = append(os.Environ(), proxyChildEnv+"=1", "HTTP_PROXY="+proxy.URL, "http_proxy="+proxy.URL, "NO_PROXY=", "no_proxy=", AllowedInternalHostsEnv+"=")
+	cmd.Env = append(os.Environ(), DownloadTimeoutEnv+"=", DownloadMaxBytesEnv+"=", "REQUEST_METHOD=", proxyChildEnv+"=1", "HTTP_PROXY="+proxy.URL, "http_proxy="+proxy.URL, "NO_PROXY=", "no_proxy=", AllowedInternalHostsEnv+"=")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("child test failed: %v\n%s", err, out)
