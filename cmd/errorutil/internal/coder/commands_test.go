@@ -512,7 +512,7 @@ func TestCommandCheck(t *testing.T) {
 				cErr := writeJSON(t, dir, "c_err.json", err2)
 
 				comp1 := &component.Info{NextErrorCode: 1001}
-				err := mesherr.SummarizeAnalysis(comp1, &err1, dir)
+				_, err := mesherr.SummarizeAnalysis(comp1, &err1, dir)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -520,7 +520,7 @@ func TestCommandCheck(t *testing.T) {
 				bSum := filepath.Join(dir, "b_sum.json")
 
 				comp2 := &component.Info{NextErrorCode: 1002}
-				err = mesherr.SummarizeAnalysis(comp2, &err2, dir)
+				_, err = mesherr.SummarizeAnalysis(comp2, &err2, dir)
 				if err != nil {
 					t.Fatal(err)
 				}
