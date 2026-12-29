@@ -116,6 +116,8 @@ func processDownload(t *testing.T, download []byte) (manifest []byte, printed st
 // of a repository in one, and an operator keeps its CRDs in config/crd.
 func TestProcessContentReadsTheFoldersOfAnArchive(t *testing.T) {
 	gadgetCRD := strings.NewReplacer("widget", "gadget", "Widget", "Gadget").Replace(widgetCRD)
+	// The indented "---" is a line of the description, not a separator.
+	describedCRD := strings.Replace(widgetCRD, "          type: object\n", "          description: |\n            one\n            ---\n            two\n          type: object\n", 1)
 	random := make([]byte, 6<<20)
 	_, _ = rand.New(rand.NewSource(1)).Read(random)
 
@@ -124,6 +126,8 @@ func TestProcessContentReadsTheFoldersOfAnArchive(t *testing.T) {
 		files   []tarFile
 		want    []string
 		skipped string
+		// What the message about the skipped entry says.
+		message []string
 	}{
 		{name: "CRD in a folder", files: []tarFile{{"repo-1.0.0/widget.yaml", widgetCRD}}, want: []string{"Widget"}},
 		{name: "CRDs at two depths", files: []tarFile{{"repo/a.yaml", widgetCRD}, {"repo/config/crd/b.yml", gadgetCRD}}, want: []string{"Widget", "Gadget"}},
@@ -162,6 +166,15 @@ func TestProcessContentReadsTheFoldersOfAnArchive(t *testing.T) {
 		{name: "syntax error in a file of a folder with CRLF line endings", files: []tarFile{{"repo/all.yaml", strings.ReplaceAll(bundle(widgetCRD, brokenTemplate, gadgetCRD), "\n", "\r\n")}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
 		{name: "syntax error in a file of a folder with comments on the separators", files: []tarFile{{"repo/all.yaml", strings.Join([]string{widgetCRD, brokenTemplate, gadgetCRD}, "--- # x\n")}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
 		{name: "syntax error and a CRD that starts on the separator line in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(brokenTemplate+"--- kind: CustomResourceDefinition\n"+strings.Replace(widgetCRD, "kind: CustomResourceDefinition\n", "", 1), gadgetCRD)}}, want: []string{"Gadget"}, skipped: "repo/all.yaml"},
+		{name: "CRD with a separator in its description, next to a syntax error in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(describedCRD, brokenTemplate)}}, want: []string{"Widget"}, skipped: "repo/all.yaml"},
+		{
+			name:    "syntax error and a duplicate key in a file of a folder",
+			files:   []tarFile{{"repo/all.yaml", bundle(widgetCRD, brokenTemplate, gadgetCRD, duplicateKey)}},
+			want:    []string{"Widget", "Gadget"},
+			skipped: "repo/all.yaml",
+			// A CRD has 21 lines and the broken document 3, with a separator between them.
+			message: []string{"in the document that starts at line 22: yaml: ", "in the document that starts at line 48: yaml: "},
+		},
 		{name: "top-level CRD and only a broken document after a separator in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle("", brokenTemplate)}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}, skipped: "repo/all.yaml"},
 		{name: "CRDs around an unreadable OpenAPI document in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, externalRefOpenAPI, gadgetCRD)}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
 	}
@@ -187,6 +200,11 @@ func TestProcessContentReadsTheFoldersOfAnArchive(t *testing.T) {
 				}
 				if want := `skipped archive entry "` + filepath.FromSlash(tt.skipped) + `": `; tt.skipped != "" && !strings.Contains(printed, want) {
 					t.Errorf("no %q in the output:\n%s", want, printed)
+				}
+				for _, want := range tt.message {
+					if !strings.Contains(printed, want) {
+						t.Errorf("no %q in the output:\n%s", want, printed)
+					}
 				}
 				if tt.skipped == "" && strings.Contains(printed, "skipped archive entry") {
 					t.Errorf("an entry was reported as skipped:\n%s", printed)
