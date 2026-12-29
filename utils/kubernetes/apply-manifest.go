@@ -20,6 +20,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
+	"k8s.io/client-go/util/flowcontrol"
 )
 
 type ApplyOptions struct {
@@ -191,16 +192,12 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 				return err
 			}
 		} else {
-			_, err = createObject(helper, options.Namespace, object, options.Update)
+			_, err = cache.createManifestObject(helper, options.Namespace, object, options.Update)
 			if err != nil && !kubeerror.IsAlreadyExists(err) {
 				if recvOptions.IgnoreErrors {
 					continue
 				}
 				return err
-			}
-			if object.GetObjectKind().GroupVersionKind().Kind == "CustomResourceDefinition" {
-				// A newly applied CRD may be referenced by subsequent documents in the same manifest.
-				cache.recordAppliedCRD(object)
 			}
 		}
 		completedDocument = true
@@ -296,6 +293,7 @@ type manifestHelperCache struct {
 	discoveryFailures map[schema.GroupVersion]error
 	restClients       map[schema.GroupVersion]rest.Interface
 	pendingCRDs       map[schema.GroupKind]map[string]struct{}
+	existingCRDs      map[schema.GroupKind]existingCRDRef
 }
 
 func newManifestHelperCache(kubeClientset kubernetes.Interface, restConfig rest.Config) *manifestHelperCache {
@@ -305,6 +303,7 @@ func newManifestHelperCache(kubeClientset kubernetes.Interface, restConfig rest.
 		restConfig:    restConfig,
 		restClients:   make(map[schema.GroupVersion]rest.Interface),
 		pendingCRDs:   make(map[schema.GroupKind]map[string]struct{}),
+		existingCRDs:  make(map[schema.GroupKind]existingCRDRef),
 	}
 }
 
@@ -316,7 +315,9 @@ func (c *manifestHelperCache) recordAppliedCRD(obj runtime.Object) {
 	group, _, _ := unstructured.NestedString(u.Object, "spec", "group")
 	kind, _, _ := unstructured.NestedString(u.Object, "spec", "names", "kind")
 	if group != "" && kind != "" {
-		c.pendingCRDs[schema.GroupKind{Group: group, Kind: kind}] = servedCRDVersions(u)
+		gk := schema.GroupKind{Group: group, Kind: kind}
+		delete(c.existingCRDs, gk)
+		c.pendingCRDs[gk] = servedCRDVersions(u)
 	}
 }
 
@@ -364,6 +365,13 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 	gk := schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}
 	mapping, err := c.restMapper.RESTMapping(gk, gvk.Version)
 	if err != nil && meta.IsNoMatchError(err) {
+		if _, ok := c.pendingCRDs[gk]; !ok {
+			if ref, pending := c.existingCRDs[gk]; pending {
+				if readErr := c.resolveExistingCRD(gk, ref); readErr != nil {
+					return nil, readErr
+				}
+			}
+		}
 		if _, ok := c.pendingCRDs[gk]; ok {
 			// CRD writes return before establishment and discovery publication.
 			// Only retry kinds introduced by this manifest, and honor cancellation.
@@ -385,7 +393,7 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 	gv := mapping.GroupVersionKind.GroupVersion()
 	restClient, ok := c.restClients[gv]
 	if !ok {
-		restClient, err = newRestClient(c.restConfig, gv)
+		restClient, err = newRestClientContext(c.ctx, c.restConfig, gv)
 		if err != nil {
 			return nil, err
 		}
@@ -396,6 +404,28 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 }
 
 func newRestClient(restConfig rest.Config, gv schema.GroupVersion) (rest.Interface, error) {
+	return newRestClientContext(context.Background(), restConfig, gv)
+}
+
+func newRestClientContext(ctx context.Context, restConfig rest.Config, gv schema.GroupVersion) (rest.Interface, error) {
+	if ctx.Done() != nil {
+		limiter := restConfig.RateLimiter
+		if limiter == nil {
+			qps, burst := restConfig.QPS, restConfig.Burst
+			if qps == 0 {
+				qps = rest.DefaultQPS
+			}
+			if burst == 0 {
+				burst = rest.DefaultBurst
+			}
+			if qps > 0 {
+				limiter = flowcontrol.NewTokenBucketRateLimiter(qps, burst)
+			}
+		}
+		if limiter != nil {
+			restConfig.RateLimiter = &manifestContextRateLimiter{RateLimiter: limiter, ctx: ctx}
+		}
+	}
 	restConfig.ContentConfig = resource.UnstructuredPlusDefaultContentConfig()
 	restConfig.GroupVersion = &gv
 	if len(gv.Group) == 0 {

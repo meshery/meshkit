@@ -9,8 +9,10 @@ import (
 	kubeerror "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/cli-runtime/pkg/resource"
 )
 
 func servedCRDVersions(crd *unstructured.Unstructured) map[string]struct{} {
@@ -76,4 +78,63 @@ func (c *manifestHelperCache) waitForCRDMapping(gvk schema.GroupVersionKind) (*m
 		return nil, fmt.Errorf("waiting for discovery of %s: %w", gvk, errors.Join(retryErr, lastRefreshErr))
 	}
 	return mapping, nil
+}
+
+type existingCRDRef struct {
+	helper    *resource.Helper
+	namespace string
+	name      string
+}
+
+func (c *manifestHelperCache) recordExistingCRD(helper *resource.Helper, namespace, name string, obj runtime.Object) {
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok {
+		return
+	}
+	group, _, _ := unstructured.NestedString(u.Object, "spec", "group")
+	kind, _, _ := unstructured.NestedString(u.Object, "spec", "names", "kind")
+	if group == "" || kind == "" {
+		return
+	}
+	gk := schema.GroupKind{Group: group, Kind: kind}
+	if _, ok := c.pendingCRDs[gk]; ok {
+		return
+	}
+	c.existingCRDs[gk] = existingCRDRef{
+		helper:    helper,
+		namespace: namespace,
+		name:      name,
+	}
+}
+
+func (c *manifestHelperCache) resolveExistingCRD(gk schema.GroupKind, ref existingCRDRef) error {
+	delete(c.existingCRDs, gk)
+	live, err := ref.helper.Get(ref.namespace, ref.name)
+	if err != nil {
+		return err
+	}
+	if u, ok := live.(*unstructured.Unstructured); ok {
+		c.pendingCRDs[gk] = servedCRDVersions(u)
+	}
+	return nil
+}
+
+// A create-only redeploy may name versions that were never installed. Record the
+// existing CRD reference and defer reading its live served versions until a later
+// document encounters a missing discovery mapping for that kind.
+func (c *manifestHelperCache) createManifestObject(helper *resource.Helper, namespace string, obj runtime.Object, update bool) (runtime.Object, error) {
+	applied, err := createObject(helper, namespace, obj, update)
+	if obj.GetObjectKind().GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}) {
+		return applied, err
+	}
+	if kubeerror.IsAlreadyExists(err) {
+		name, nameErr := meta.NewAccessor().Name(obj)
+		if nameErr != nil {
+			return nil, nameErr
+		}
+		c.recordExistingCRD(helper, namespace, name, obj)
+	} else if err == nil {
+		c.recordAppliedCRD(obj)
+	}
+	return applied, err
 }

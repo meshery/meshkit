@@ -79,3 +79,17 @@ Kubernetes field ownership, set `MESHKIT_SSA_KUBECONFIG` to a disposable cluster
 kubeconfig and run `go test ./utils/kubernetes -run TestApplyManifestSSAIntegration`.
 The integration test creates and deletes a unique namespace with the prefix
 `meshkit-ssa-test-`.
+
+## Legacy redeploys and cancellation
+
+When a create-only CRD request returns AlreadyExists, MeshKit defers reading
+the live CRD until a subsequent resource in the same manifest encounters a
+missing discovery mapping for that kind, then uses the live CRD's served
+versions for discovery. Versions declared only in the unapplied manifest do not
+enter publication polling. Standalone CRD redeploys and resources whose mappings
+are already discoverable do not issue a live CRD read or require get permission
+on the CRD. Successfully written CRDs retain publication retries.
+
+Caller cancellation interrupts rate-limiter waits for legacy resource requests
+as well as discovery. Existing limiter token accounting and configured QPS/burst
+values are preserved.
