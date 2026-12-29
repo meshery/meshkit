@@ -276,3 +276,29 @@ func ErrGoogleSheetSRV(err error) error {
 func ErrWritingIntoFile(err error, obj string) error {
 	return errors.New(ErrWritingIntoFileCode, errors.Alert, []string{fmt.Sprintf("failed to write into file %s", obj)}, []string{err.Error()}, []string{"Insufficient permissions to write into file", "file might be corrupted"}, []string{"check if sufficient permissions are givent to the file", "check if the file is corrupted"})
 }
+
+// Error codes for archive extraction hardening.
+const (
+	ErrUnsafeArchivePathCode    = "meshkit-11392"
+	ErrUnsafeArchiveEntryCode   = "meshkit-11393"
+	ErrArchiveLimitExceededCode = "meshkit-11394"
+)
+
+// ErrUnsafeArchivePath is returned when an archive entry name would resolve
+// outside the destination directory.
+func ErrUnsafeArchivePath(name, reason string) error {
+	return errors.New(ErrUnsafeArchivePathCode, errors.Alert, []string{fmt.Sprintf("Refusing to extract archive entry %q", name)}, []string{fmt.Sprintf("zip slip attempt: path %q is outside output directory: %s", name, reason)}, []string{"The archive entry name is absolute, uses a drive letter or UNC prefix, or contains a '..' component"}, []string{"Remove or rename the offending entry and recreate the archive"})
+}
+
+// ErrUnsafeArchiveEntry is returned when an archive entry is a symbolic link,
+// a hard link, a device, a FIFO or another special file, or when writing it
+// would pass through a symbolic link in the destination.
+func ErrUnsafeArchiveEntry(name, reason string) error {
+	return errors.New(ErrUnsafeArchiveEntryCode, errors.Alert, []string{fmt.Sprintf("Refusing to extract archive entry %q", name)}, []string{fmt.Sprintf("Archive entry %q was not extracted: %s", name, reason)}, []string{"The archive contains a link or special file, or the destination contains a symbolic link on the entry path"}, []string{"Remove links and special files from the archive, and extract into a directory that does not contain symbolic links"})
+}
+
+// ErrArchiveLimitExceeded is returned when extraction exceeds a configured
+// per-file size, total size or entry-count limit.
+func ErrArchiveLimitExceeded(name, reason string) error {
+	return errors.New(ErrArchiveLimitExceededCode, errors.Alert, []string{fmt.Sprintf("Archive extraction limit exceeded at entry %q", name)}, []string{reason}, []string{"The archive expands beyond the configured extraction limits"}, []string{"Use a smaller archive or raise the limit with the WithLimits variant of the extractor"})
+}

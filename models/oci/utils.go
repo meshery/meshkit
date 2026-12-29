@@ -11,7 +11,6 @@ import (
 
 	archiveTar "archive/tar"
 
-	"github.com/fluxcd/pkg/tar"
 	"github.com/google/go-containerregistry/pkg/crane"
 	gcrv1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
@@ -20,13 +19,13 @@ import (
 )
 
 func CreateTempOCIContentDir() (tempDir string, err error) {
-	wd := utils.GetHome()	
+	wd := utils.GetHome()
 	wd = filepath.Join(wd, ".meshery", "content")
-	
+
 	if err := os.MkdirAll(wd, 0755); err != nil {
 		return "", err
 	}
-	
+
 	tempDir, err = os.MkdirTemp(wd, "oci")
 	if err != nil {
 		return "", err
@@ -77,7 +76,9 @@ func uncompressFirstLayer(layers []gcrv1.Layer, destination string) error {
 	}
 	defer func() { _ = blob.Close() }()
 
-	if err = tar.Untar(blob, destination, tar.WithMaxUntarSize(-1), tar.WithSkipSymlinks()); err != nil {
+	// Symbolic links are skipped, as before; every other entry is confined to
+	// destination and bounded by the default extraction limits.
+	if err = utils.ExtractTarStreamSkipLinks(destination, blob, true, utils.DefaultExtractLimits()); err != nil {
 		return ErrUnTaringLayer(err)
 	}
 
