@@ -120,7 +120,15 @@ type archiveExtractor struct {
 }
 
 func newArchiveExtractor(dest string, limits ExtractLimits, skipLinks bool) (*archiveExtractor, error) {
+	// Reject a symlinked destination itself, not only links beneath it:
+	// extraction must not follow the final component into its target.
+	if err := rejectSymlinkDestination(dest); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return nil, err
+	}
+	if err := rejectSymlinkDestination(dest); err != nil {
 		return nil, err
 	}
 	root, err := os.OpenRoot(dest)
@@ -133,6 +141,20 @@ func newArchiveExtractor(dest string, limits ExtractLimits, skipLinks bool) (*ar
 		limits:    limits.withDefaults(),
 		skipLinks: skipLinks,
 	}, nil
+}
+
+func rejectSymlinkDestination(dest string) error {
+	info, err := os.Lstat(dest)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return ErrUnsafeArchiveEntry(dest, "destination is a symbolic link")
+	}
+	return nil
 }
 
 func (e *archiveExtractor) close() {

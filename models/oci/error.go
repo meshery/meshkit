@@ -66,7 +66,7 @@ func ErrCreateLayer(err error) error {
 	)
 }
 func ErrUnTaringLayer(err error) error {
-	return errors.New(ErrUnTaringLayerCode, errors.Alert, []string{"untaring layer failed"}, []string{err.Error()}, []string{"failed to untar the layer"}, []string{"Try using a different layer", "check if image is not malformed"})
+	return errors.New(ErrUnTaringLayerCode, errors.Alert, []string{"untaring layer failed"}, []string{err.Error()}, []string{"failed to untar the layer"}, []string{"Try using a different layer", "check if image is not malformed"}).WithCause(err)
 }
 
 func ErrGettingImage(err error) error {

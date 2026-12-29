@@ -350,6 +350,35 @@ func TestExtractDoesNotFollowPreexistingSymlink(t *testing.T) {
 	}
 }
 
+func TestExtractRejectsSymlinkedDestination(t *testing.T) {
+	for _, kind := range []string{"tar", "zip"} {
+		t.Run(kind, func(t *testing.T) {
+			base := t.TempDir()
+			outside := filepath.Join(base, "outside")
+			if err := os.MkdirAll(outside, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			dest := filepath.Join(base, "dest")
+			if err := os.Symlink(outside, dest); err != nil {
+				t.Skip("symlinks unavailable")
+			}
+			var err error
+			if kind == "tar" {
+				err = ExtractTarGz(dest, buildTarGz(t, []tarSpec{{name: "pwned.txt", body: "evil"}}))
+			} else {
+				err = ExtractZip(dest, buildZip(t, []zipSpec{{name: "pwned.txt", body: "evil"}}))
+			}
+			if err == nil {
+				t.Fatal("extraction into a symlinked destination was accepted")
+			}
+			if code := mesherrors.GetCode(err); code != ErrUnsafeArchiveEntryCode {
+				t.Fatalf("error code = %q, want %q (err: %v)", code, ErrUnsafeArchiveEntryCode, err)
+			}
+			assertOutsideEmpty(t, outside)
+		})
+	}
+}
+
 func TestExtractLimits(t *testing.T) {
 	big := strings.Repeat("x", 4096)
 	t.Run("per-file tar", func(t *testing.T) {
