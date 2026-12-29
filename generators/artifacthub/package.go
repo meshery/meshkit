@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -202,16 +201,19 @@ func findChartVersion(chartVersions []interface{}, matches func(string) bool) ma
 }
 
 func versionSegmentsEqual(a, b string) bool {
-	aParts := strings.Split(a, ".")
-	bParts := strings.Split(b, ".")
+	aRelease, aSuffix := splitVersionSuffix(a)
+	bRelease, bSuffix := splitVersionSuffix(b)
+	if aSuffix != bSuffix {
+		return false
+	}
+	aParts := strings.Split(aRelease, ".")
+	bParts := strings.Split(bRelease, ".")
 	if len(aParts) != len(bParts) {
 		return false
 	}
 	for i := range aParts {
-		aNum, aErr := strconv.ParseUint(aParts[i], 10, 64)
-		bNum, bErr := strconv.ParseUint(bParts[i], 10, 64)
-		if aErr == nil && bErr == nil {
-			if aNum != bNum {
+		if isDigits(aParts[i]) && isDigits(bParts[i]) {
+			if trimLeadingZeros(aParts[i]) != trimLeadingZeros(bParts[i]) {
 				return false
 			}
 			continue
@@ -221,6 +223,33 @@ func versionSegmentsEqual(a, b string) bool {
 		}
 	}
 	return true
+}
+
+func splitVersionSuffix(version string) (string, string) {
+	if i := strings.IndexAny(version, "-+"); i >= 0 {
+		return version[:i], version[i:]
+	}
+	return version, ""
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func trimLeadingZeros(s string) string {
+	trimmed := strings.TrimLeft(s, "0")
+	if trimmed == "" {
+		return "0"
+	}
+	return trimmed
 }
 
 func (pkg *AhPackage) Validator() {

@@ -162,6 +162,11 @@ func TestVersionSegmentsEqual(t *testing.T) {
 		{"1.2", "1.2.0", false},
 		{"1.0.0-rc.1", "1.0.0-rc.1", true},
 		{"1.0.0-rc.1", "1.0.0-rc.2", false},
+		{"1.2.003-rc.1", "1.2.3-rc.1", true},
+		{"1.0.0+build.01", "1.0.0+build.1", false},
+		{"1.0.0-rc.1", "1.0.0", false},
+		{"1.0.018446744073709551616", "1.0.18446744073709551616", true},
+		{"1.0.00", "1.0.0", true},
 	}
 	for _, tc := range cases {
 		if got := versionSegmentsEqual(tc.a, tc.b); got != tc.want {
