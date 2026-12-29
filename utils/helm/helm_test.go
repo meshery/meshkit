@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"go.yaml.in/yaml/v3"
 	"helm.sh/helm/v3/pkg/chart"
 )
@@ -256,5 +257,177 @@ func TestKubeVersionOfClientGo(t *testing.T) {
 		if got := kubeVersionOfClientGo(version); got != want {
 			t.Errorf("kubeVersionOfClientGo(%q) = %q, want %q", version, got, want)
 		}
+	}
+}
+
+func writeTestChart(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	chartYAML := "apiVersion: v2\nname: demo\nversion: 0.1.0\n"
+	if err := os.WriteFile(filepath.Join(dir, "Chart.yaml"), []byte(chartYAML), 0o600); err != nil {
+		t.Fatalf("write Chart.yaml: %v", err)
+	}
+	for rel, content := range files {
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", filepath.Dir(full), err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	return dir
+}
+
+func TestLoadHelmChart_SkipsInvalidCRDTemplate(t *testing.T) {
+	const validCRD = `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+spec:
+  group: example.com
+  names:
+    kind: Widget
+    plural: widgets
+  scope: Namespaced
+  versions:
+  - name: v1
+    served: true
+    storage: true
+`
+	tests := []struct {
+		name       string
+		badFile    string
+		badContent string
+	}{
+		{
+			name:    "multiline helm action listed first",
+			badFile: "crds/abad.yaml",
+			badContent: `{{- if .Values.crds.enabled
+  (not .Values.crds.external) }}
+` + validCRD + `{{- end }}
+`,
+		},
+		{
+			name:    "multiline helm comment at top",
+			badFile: "crds/abad.yaml",
+			badContent: `{{- /*
+  multiline comment
+*/ -}}
+` + validCRD,
+		},
+		{
+			name:    "with block around list item under versions",
+			badFile: "templates/zbad.yaml",
+			badContent: `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: bads.example.com
+spec:
+  group: example.com
+  versions:
+  - name: v1
+    served: true
+  {{- with .Values.extraVersion }}
+    - name: v2
+      served: true
+  {{- end }}
+`,
+		},
+		{
+			name:       "non-mapping top-level YAML document",
+			badFile:    "crds/abad.yaml",
+			badContent: "- kind: CustomResourceDefinition\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			chartDir := writeTestChart(t, map[string]string{
+				tt.badFile:         tt.badContent,
+				"crds/widget.yaml": validCRD,
+			})
+
+			var logBuf bytes.Buffer
+			origOut := logrus.StandardLogger().Out
+			logrus.SetOutput(&logBuf)
+			t.Cleanup(func() { logrus.SetOutput(origOut) })
+
+			var out bytes.Buffer
+			if err := LoadHelmChart(chartDir, &out, true, ""); err != nil {
+				t.Fatalf("LoadHelmChart() unexpected error: %v", err)
+			}
+
+			var docs []map[string]any
+			dec := yaml.NewDecoder(bytes.NewReader(out.Bytes()))
+			for {
+				var doc map[string]any
+				err := dec.Decode(&doc)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("output contains invalid YAML: %v\n%s", err, out.String())
+				}
+				if len(doc) > 0 {
+					docs = append(docs, doc)
+				}
+			}
+
+			if len(docs) != 1 {
+				t.Fatalf("got %d valid CRD docs, want 1\noutput:\n%s", len(docs), out.String())
+			}
+			meta, _ := docs[0]["metadata"].(map[string]any)
+			if meta["name"] != "widgets.example.com" {
+				t.Errorf("got CRD %q, want %q", meta["name"], "widgets.example.com")
+			}
+			if !strings.Contains(logBuf.String(), filepath.Base(tt.badFile)) {
+				t.Errorf("expected warning log mentioning %q, got %q", filepath.Base(tt.badFile), logBuf.String())
+			}
+		})
+	}
+}
+
+func TestLoadHelmChart_KeepsValidMultiDocumentCRD(t *testing.T) {
+	const multiCRD = `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: firsts.example.com
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: seconds.example.com
+`
+	chartDir := writeTestChart(t, map[string]string{
+		"crds/multi.yaml": multiCRD,
+	})
+
+	var out bytes.Buffer
+	if err := LoadHelmChart(chartDir, &out, true, ""); err != nil {
+		t.Fatalf("LoadHelmChart() unexpected error: %v", err)
+	}
+
+	var names []string
+	dec := yaml.NewDecoder(bytes.NewReader(out.Bytes()))
+	for {
+		var doc map[string]any
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("output contains invalid YAML: %v\n%s", err, out.String())
+		}
+		if meta, ok := doc["metadata"].(map[string]any); ok {
+			if name, ok := meta["name"].(string); ok {
+				names = append(names, name)
+			}
+		}
+	}
+
+	want := []string{"firsts.example.com", "seconds.example.com"}
+	if !slices.Equal(names, want) {
+		t.Errorf("got CRDs %v, want %v", names, want)
 	}
 }

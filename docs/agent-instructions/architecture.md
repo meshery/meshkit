@@ -110,9 +110,10 @@ Intentionally reusable across Meshery services and tools:
   someone else: it is skipped when the config already has a token, basic auth, or a
   client certificate (client-go precedence), when the stanza selects its own identity
   (static AWS keys in exec env, the gcloud CLI account, impersonation), and when the
-  server is not an endpoint of that cloud (EKS `*.eks.amazonaws.com[.cn]` or
-  the IPv6 form `*.api.aws` with a matching region; GKE `*.gke.goog` or
-  Connect Gateway; always https, TLS verified, no `proxy-url`). A GKE IP
+  server fails the cloud endpoint checks. The Authenticator and
+  `cloudauth.MintEKSToken` share EKS host and signing region checks.
+  Both clouds require HTTPS, verified TLS and no `proxy-url`.
+  GKE accepts `*.gke.goog` or Connect Gateway. A GKE IP
   endpoint is accepted only when `container.clusters.get` or
   `container.clusters.list` shows that same IP and the kubeconfig CA (PEM) on
   a cluster in a trusted project. Trusted projects are only the ADC project
@@ -169,6 +170,18 @@ Intentionally reusable across Meshery services and tools:
   anything already there (a stray `Chart.yaml`, other programs' symlinks) would be read
   as part of the package (meshery/meshery#10504). `generators/github/temp_dir_test.go`
   checks that generation leaves the temp root as it found it.
+- In an archive, `generators/github` converts the files at the top level, each Helm chart once
+  as a directory, and the YAML and JSON files in folders. Of a file in a folder, only the
+  CRDs and OpenAPI documents are kept. A chart gives only the documents of its files that contain
+  a CRD, so its separate OpenAPI files are not read; of a chart in a folder below the top level,
+  only the CRDs and OpenAPI documents among them are kept. A top-level
+  file or chart that cannot be converted fails the archive, and nothing of it is written;
+  anything deeper is reported and skipped, but the CRDs and OpenAPI documents that can still be
+  read from it are kept. An archive that gives no output at all is an error: the first skipped
+  one, or else `ErrNoComponentsInArchive`, which `GetPackage` returns unwrapped
+  so that its code is kept.
+  See `convertArchive` in [`url.go`](../../generators/github/url.go);
+  `generators/github/archive_folders_test.go` covers the cases.
 
 ## Helm chart export
 

@@ -65,8 +65,12 @@ func ErrCreateLayer(err error) error {
 		[]string{"Check the file system permissions and paths.", "Ensure the layer type is correct.", "Check for any underlying IO errors."},
 	)
 }
+
+// ErrUnTaringLayer is the error for unpacking an OCI layer. The returned error
+// keeps the OCI layer code and wraps err, so callers can inspect the underlying
+// extraction error.
 func ErrUnTaringLayer(err error) error {
-	return errors.New(ErrUnTaringLayerCode, errors.Alert, []string{"untaring layer failed"}, []string{err.Error()}, []string{"failed to untar the layer"}, []string{"Try using a different layer", "check if image is not malformed"})
+	return errors.New(ErrUnTaringLayerCode, errors.Alert, []string{"untaring layer failed"}, []string{err.Error()}, []string{"failed to untar the layer"}, []string{"Try using a different layer", "check if image is not malformed"}).WithCause(err)
 }
 
 func ErrGettingImage(err error) error {

@@ -25,6 +25,7 @@ const (
 	outDirCmdFlag              = "out-dir"
 	infoDirCmdFlag             = "info-dir"
 	forceUpdateAllCodesCmdFlag = "force"
+	strictCmdFlag              = "strict"
 )
 
 type globalFlags struct {
@@ -70,7 +71,7 @@ func getGlobalFlags(cmd *cobra.Command) (globalFlags, error) {
 	return flags, nil
 }
 
-func walkSummarizeExport(globalFlags globalFlags, update bool, updateAll bool) error {
+func walkSummarizeExport(globalFlags globalFlags, update bool, updateAll bool, strict bool) error {
 	config.Logging(globalFlags.verbose)
 	errorsInfo := mesherr.NewInfoAll()
 	err := walk(globalFlags, update, updateAll, errorsInfo)
@@ -98,14 +99,72 @@ func walkSummarizeExport(globalFlags globalFlags, update bool, updateAll bool) e
 	if err != nil {
 		return err
 	}
-	err = mesherr.SummarizeAnalysis(componentInfo, errorsInfo, globalFlags.outDir)
+	summary, err := mesherr.SummarizeAnalysis(componentInfo, errorsInfo, globalFlags.outDir)
 	if err != nil {
 		return err
 	}
 	if err := mesherr.Export(componentInfo, errorsInfo, globalFlags.outDir); err != nil {
 		return err
 	}
-	return invalidDefinitionsError(mesherr.InvalidDefinitions(errorsInfo))
+	invalidErr := invalidDefinitionsError(mesherr.InvalidDefinitions(errorsInfo))
+	if !strict {
+		return invalidErr
+	}
+	return errors.Join(invalidErr, strictAnalysisError(summary))
+}
+
+// strictAnalysisError returns a combined error for the strict analyze findings reported by SummarizeAnalysis.
+// Only integer keys in summary.DuplicateCodes fail so shared placeholders such as "replace_me" remain valid
+// before allocation. summary.DuplicateNames reports names passed more than once to errors.New/NewV2/NewV3,
+// matching SummarizeAnalysis. The counter check is guarded on len(summary.IntCodes) > 0 because MaxCode stays
+// at math.MinInt when no integer codes are present.
+func strictAnalysisError(summary *mesherr.AnalysisSummary) error {
+	var findings []string
+
+	var dupCodes []string
+	for code := range summary.DuplicateCodes {
+		if isInt(code) {
+			dupCodes = append(dupCodes, code)
+		}
+	}
+	sort.Slice(dupCodes, func(i, j int) bool {
+		a, _ := strconv.Atoi(dupCodes[i])
+		b, _ := strconv.Atoi(dupCodes[j])
+		if a != b {
+			return a < b
+		}
+		return dupCodes[i] < dupCodes[j]
+	})
+	if len(dupCodes) > 0 {
+		parts := make([]string, 0, len(dupCodes))
+		for _, code := range dupCodes {
+			names := append([]string(nil), summary.DuplicateCodes[code]...)
+			sort.Strings(names)
+			parts = append(parts, fmt.Sprintf("%s (%s)", code, strings.Join(names, ", ")))
+		}
+		findings = append(findings, fmt.Sprintf("duplicate integer error codes: %s", strings.Join(parts, "; ")))
+	}
+
+	if len(summary.DuplicateNames) > 0 {
+		names := append([]string(nil), summary.DuplicateNames...)
+		sort.Strings(names)
+		findings = append(findings, fmt.Sprintf("duplicate error code names: %s", strings.Join(names, ", ")))
+	}
+
+	if len(summary.IntCodes) > 0 && summary.NextCode <= summary.MaxCode {
+		findings = append(findings, fmt.Sprintf("next_error_code (%d) must be greater than highest allocated code (%d)", summary.NextCode, summary.MaxCode))
+	}
+
+	if len(summary.CallExprCodes) > 0 {
+		names := append([]string(nil), summary.CallExprCodes...)
+		sort.Strings(names)
+		findings = append(findings, fmt.Sprintf("error codes defined by call expressions: %s", strings.Join(names, ", ")))
+	}
+
+	if len(findings) == 0 {
+		return nil
+	}
+	return fmt.Errorf("strict analysis failed:\n  - %s", strings.Join(findings, "\n  - "))
 }
 
 // invalidDefinitionsError fails analyze and update while any errors.NewV3 definition is invalid, naming each
@@ -128,22 +187,33 @@ func invalidDefinitionsError(invalid map[string][]string) error {
 }
 
 func commandAnalyze() *cobra.Command {
-	return &cobra.Command{
+	var strict bool
+	cmd := &cobra.Command{
 		Use:   "analyze",
 		Short: "Analyze a directory tree",
-		Long:  `analyze analyzes a directory tree for error codes`,
-		Args:  cobra.MinimumNArgs(0),
-		// An invalid NewV3 definition fails the run; print only the error that
-		// names it, not the usage block.
+		Long: `analyze analyzes a directory tree for error codes and writes the usual analysis and export files.
+
+By default, only invalid errors.NewV3 definitions cause a non-zero exit status.
+With --strict, analyze still writes all reports and exports, then exits non-zero
+if any of the following are found (in addition to invalid errors.NewV3 definitions):
+  - duplicate integer error codes (duplicate_codes)
+  - duplicate error code names (duplicate_names)
+  - next_error_code at or below the highest allocated code (next_code <= max_code)
+  - error codes defined by call expressions (call_expr_codes)`,
+		Args: cobra.MinimumNArgs(0),
+		// An invalid NewV3 definition or strict finding fails the run; print only
+		// the error that names it, not the usage block.
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			gFlags, err := getGlobalFlags(cmd)
 			if err != nil {
 				return err
 			}
-			return walkSummarizeExport(gFlags, false, false)
+			return walkSummarizeExport(gFlags, false, false, strict)
 		},
 	}
+	cmd.Flags().BoolVar(&strict, strictCmdFlag, false, "Exit non-zero on duplicate integer codes, duplicate names, next_code <= max_code, or call expression codes after writing reports and exports")
+	return cmd
 }
 
 func commandUpdate() *cobra.Command {
@@ -165,7 +235,7 @@ func commandUpdate() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return walkSummarizeExport(gFlags, true, updateAll)
+			return walkSummarizeExport(gFlags, true, updateAll, false)
 		},
 	}
 	cmd.PersistentFlags().BoolVar(&updateAll, forceUpdateAllCodesCmdFlag, false, "Update and re-sequence all error codes.")
@@ -211,6 +281,7 @@ This tool produces four files:
 - errorutil_errors_index.json: the same errors as a meshery/schemas ErrorReferenceIndex (machine-readable error reference)
 
 Typically, the 'analyze' command of the tool is used by the developer to verify errors, i.e. that there are no duplicate names or details.
+Pass 'analyze --strict' in CI to exit non-zero after writing the reports and exports when duplicate integer codes, duplicate error code names, next_error_code <= max_code, or call expression error codes are found (invalid errors.NewV3 definitions fail in both modes).
 A CI workflow is used to replace the placeholder code strings with integer code, and export errors. Using this export, the workflow updates
 the error code reference documentation in the Meshery repository.
 
