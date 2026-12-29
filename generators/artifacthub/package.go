@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -163,16 +164,13 @@ func selectChartUrl(chartVersions []interface{}, version string) (string, error)
 		entry = first
 	} else {
 		want := strings.TrimPrefix(utils.NormalizeVersion(version), "v")
-		for _, cv := range chartVersions {
-			candidate, ok := cv.(map[interface{}]interface{})
-			if !ok {
-				continue
-			}
-			got, _ := candidate["version"].(string)
-			if got != "" && strings.TrimPrefix(got, "v") == want {
-				entry = candidate
-				break
-			}
+		entry = findChartVersion(chartVersions, func(got string) bool {
+			return got == want
+		})
+		if entry == nil {
+			entry = findChartVersion(chartVersions, func(got string) bool {
+				return versionSegmentsEqual(got, want)
+			})
 		}
 		if entry == nil {
 			return "", fmt.Errorf("Cannot find chart version %s in repository helm index", version)
@@ -187,6 +185,42 @@ func selectChartUrl(chartVersions []interface{}, version string) (string, error)
 		return "", fmt.Errorf("Cannot extract chartUrl from repository helm index")
 	}
 	return chartUrl, nil
+}
+
+func findChartVersion(chartVersions []interface{}, matches func(string) bool) map[interface{}]interface{} {
+	for _, cv := range chartVersions {
+		candidate, ok := cv.(map[interface{}]interface{})
+		if !ok {
+			continue
+		}
+		got, _ := candidate["version"].(string)
+		if got != "" && matches(strings.TrimPrefix(got, "v")) {
+			return candidate
+		}
+	}
+	return nil
+}
+
+func versionSegmentsEqual(a, b string) bool {
+	aParts := strings.Split(a, ".")
+	bParts := strings.Split(b, ".")
+	if len(aParts) != len(bParts) {
+		return false
+	}
+	for i := range aParts {
+		aNum, aErr := strconv.ParseUint(aParts[i], 10, 64)
+		bNum, bErr := strconv.ParseUint(bParts[i], 10, 64)
+		if aErr == nil && bErr == nil {
+			if aNum != bNum {
+				return false
+			}
+			continue
+		}
+		if aParts[i] != bParts[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (pkg *AhPackage) Validator() {
