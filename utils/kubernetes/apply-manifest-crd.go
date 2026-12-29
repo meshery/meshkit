@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/cli-runtime/pkg/resource"
+	"k8s.io/client-go/discovery"
 )
 
 func servedCRDVersions(crd *unstructured.Unstructured) map[string]struct{} {
@@ -57,6 +58,10 @@ func (c *manifestHelperCache) waitForCRDMapping(gvk schema.GroupVersionKind) (*m
 				return err == nil, err
 			}
 			refreshErr = c.discoveryFailures[gvk.GroupVersion()]
+		}
+		var partial *discovery.ErrGroupDiscoveryFailed
+		if errors.As(refreshErr, &partial) {
+			refreshErr = partial.Groups[gvk.GroupVersion()]
 		}
 		if refreshErr != nil {
 			if kubeerror.IsUnauthorized(refreshErr) || kubeerror.IsForbidden(refreshErr) || kubeerror.IsBadRequest(refreshErr) {

@@ -22,7 +22,7 @@ func TestApplyManifestSSARefreshesDiscoveryAfterCRD(t *testing.T) {
 	t.Run("delayed discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, false, false, "") })
 	t.Run("canceled discovery", func(t *testing.T) { testSSARefreshAfterCRD(t, true, false, "") })
 	t.Run("multiple versions", func(t *testing.T) { testSSARefreshAfterCRD(t, false, false, "versions") })
-	for _, mode := range []string{"deadline", "deadline with later document", "partial forbidden", "deadline partial", "partial transient", "unrelated"} {
+	for _, mode := range []string{"deadline", "deadline with later document", "partial forbidden", "deadline partial", "partial transient", "unrelated", "deadline interrupted partial", "canceled interrupted partial"} {
 		t.Run(mode, func(t *testing.T) { testSSARefreshAfterCRD(t, false, false, mode) })
 	}
 }
@@ -39,6 +39,8 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mo
 		apisCalls     atomic.Int64
 		crdPatches    atomic.Int64
 		widgetPatches atomic.Int64
+		partialFailed atomic.Bool
+		blockedRetry  atomic.Bool
 		crdCreated    atomic.Bool
 		widgetCreated atomic.Bool
 	)
@@ -62,8 +64,16 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mo
 				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/apis":
+			if strings.Contains(mode, "interrupted") && partialFailed.Load() {
+				blockedRetry.Store(true)
+				if strings.HasPrefix(mode, "canceled") {
+					cancel()
+				}
+				<-r.Context().Done()
+				return
+			}
 			apisCalls.Add(1)
-			if strings.HasPrefix(mode, "deadline") && mode != "deadline partial" && crdCreated.Load() {
+			if strings.HasPrefix(mode, "deadline") && mode != "deadline partial" && !strings.Contains(mode, "interrupted") && crdCreated.Load() {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"discovery temporarily unavailable","reason":"ServiceUnavailable","code":503}`))
@@ -108,11 +118,12 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mo
 		case r.Method == http.MethodGet && r.URL.Path == "/apis/broken.example.com/v1":
 			w.WriteHeader(http.StatusForbidden)
 		case r.Method == http.MethodGet && (r.URL.Path == "/apis/example.com/v1" || r.URL.Path == "/apis/example.com/v2") && crdCreated.Load():
-			if mode == "partial forbidden" || mode == "deadline partial" || (mode == "partial transient" && apisCalls.Load() == 4) {
+			if strings.Contains(mode, "interrupted") || mode == "partial forbidden" || mode == "deadline partial" || (mode == "partial transient" && apisCalls.Load() == 4) {
 				code, reason := http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable
 				if mode == "partial forbidden" {
 					code, reason = http.StatusForbidden, metav1.StatusReasonForbidden
 				}
+				partialFailed.Store(true)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(code)
 				discovery(w, &metav1.Status{Status: "Failure", Reason: reason, Code: int32(code), Message: "resource discovery failed"})
@@ -172,6 +183,16 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mo
 		manifest += "---\napiVersion: example.com/v2\nkind: Widget\nmetadata:\n  name: my-widget\n  namespace: demo\n"
 	}
 	err = client.ApplyManifestContext(ctx, []byte(manifest), ApplyOptions{ServerSideApply: true, IgnoreErrors: strings.HasPrefix(mode, "deadline")})
+	if strings.Contains(mode, "interrupted") {
+		var status apierrors.APIStatus
+		if !partialFailed.Load() || !blockedRetry.Load() || crdPatches.Load() != 1 || widgetPatches.Load() != 0 {
+			t.Fatal("fixture did not reach interrupted discovery after CRD write")
+		}
+		if !errors.Is(err, ctx.Err()) || ctx.Err() == nil || !errors.As(err, &status) || status.Status().Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected caller cancellation and original 503, got %v", err)
+		}
+		return
+	}
 	if strings.HasPrefix(mode, "deadline") {
 		var status apierrors.APIStatus
 		if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &status) || status.Status().Code != http.StatusServiceUnavailable {
