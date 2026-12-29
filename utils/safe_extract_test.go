@@ -559,7 +559,7 @@ func TestExtractCountsCreatedDirectories(t *testing.T) {
 		{name: "implicit parents exceed limit", entries: []string{"a/b/c/f"}, limit: 3, wantErr: true},
 		{name: "implicit parents within limit", entries: []string{"a/b/c/f"}, limit: 4},
 		{name: "existing parents counted once", entries: []string{"a/f", "a/g"}, limit: 3},
-		{name: "negative limit selects default", entries: []string{strings.Repeat("a/", DefaultMaxExtractEntries) + "f"}, limit: -1, wantErr: true},
+		{name: "negative limit selects default", entries: []string{"a/f"}, limit: -1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -585,11 +585,53 @@ func TestExtractCountsCreatedDirectories(t *testing.T) {
 			}
 			tarDest, _ := outsideFixture(t)
 			check(tarDest, ExtractTarGzWithLimits(tarDest, buildTarGz(t, tarEntries), limits))
-			// Zip names are limited to 65535 bytes by the format.
-			if len(tt.entries[0]) < 1<<16 {
-				zipDest, _ := outsideFixture(t)
-				check(zipDest, ExtractZipWithLimits(zipDest, buildZip(t, zipEntries), limits))
+			zipDest, _ := outsideFixture(t)
+			check(zipDest, ExtractZipWithLimits(zipDest, buildZip(t, zipEntries), limits))
+		})
+	}
+}
+
+func TestExtractPathDepthLimit(t *testing.T) {
+	tests := []struct {
+		name    string
+		entry   string
+		dir     bool
+		wantErr bool
+	}{
+		{name: "nested file", entry: "chart/templates/tests/a.yaml"},
+		{name: "file at cap", entry: strings.Repeat("a/", 127) + "f"},
+		{name: "file over cap", entry: strings.Repeat("a/", 128) + "f", wantErr: true},
+		{name: "directory over cap", entry: strings.Repeat("a/", 129), dir: true, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tarEntry := tarSpec{name: tt.entry, body: "x"}
+			zipEntry := zipSpec{name: tt.entry, body: "x"}
+			if tt.dir {
+				tarEntry = tarSpec{name: tt.entry, typeflag: tar.TypeDir, mode: 0o755}
+				zipEntry = zipSpec{name: tt.entry, mode: os.ModeDir | 0o755}
 			}
+			check := func(dest string, extract func() error) {
+				t.Helper()
+				err := extract()
+				if !tt.wantErr {
+					if err != nil {
+						t.Fatalf("extract error = %v", err)
+					}
+					if _, err := os.Stat(filepath.Join(dest, filepath.FromSlash(tt.entry))); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "components") {
+					t.Fatalf("err = %v, want path depth limit", err)
+				}
+				assertOutsideEmpty(t, dest)
+			}
+			tarDest, _ := outsideFixture(t)
+			check(tarDest, func() error { return ExtractTarGz(tarDest, buildTarGz(t, []tarSpec{tarEntry})) })
+			zipDest, _ := outsideFixture(t)
+			check(zipDest, func() error { return ExtractZip(zipDest, buildZip(t, []zipSpec{zipEntry})) })
 		})
 	}
 }

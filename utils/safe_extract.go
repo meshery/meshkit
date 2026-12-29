@@ -30,6 +30,8 @@ const (
 	DefaultMaxExtractEntries         = 100_000
 )
 
+const maxEntryDepth = 128
+
 // DefaultExtractLimits returns the limits used by ExtractZip, ExtractTarGz,
 // ExtractFile and the other extractors when the caller does not supply its own.
 func DefaultExtractLimits() ExtractLimits {
@@ -154,6 +156,9 @@ func (e *archiveExtractor) relPath(name string) (string, error) {
 	rel, err := filepath.Rel(e.dest, target)
 	if err != nil {
 		return "", ErrUnsafeArchivePath(name, err.Error())
+	}
+	if strings.Count(rel, string(filepath.Separator)) >= maxEntryDepth {
+		return "", ErrArchiveLimitExceeded(name, fmt.Sprintf("entry path has more than %d components", maxEntryDepth))
 	}
 	return rel, nil
 }

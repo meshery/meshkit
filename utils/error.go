@@ -298,7 +298,7 @@ func ErrUnsafeArchiveEntry(name, reason string) error {
 }
 
 // ErrArchiveLimitExceeded is returned when extraction exceeds a configured
-// per-file size, total size or entry-count limit.
+// per-file size, total size or entry-count limit, or the fixed path-depth limit.
 func ErrArchiveLimitExceeded(name, reason string) error {
-	return errors.New(ErrArchiveLimitExceededCode, errors.Alert, []string{fmt.Sprintf("Archive extraction limit exceeded at entry %q", name)}, []string{reason}, []string{"The archive expands beyond the configured extraction limits"}, []string{"Use a smaller archive or raise the limit with the WithLimits variant of the extractor"})
+	return errors.New(ErrArchiveLimitExceededCode, errors.Alert, []string{fmt.Sprintf("Archive extraction limit exceeded at entry %q", name)}, []string{reason}, []string{"The archive expands beyond the extraction limits"}, []string{"Use a smaller or less deeply nested archive, or raise a size or entry-count limit with the WithLimits variant of the extractor"})
 }
