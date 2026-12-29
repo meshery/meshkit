@@ -11,6 +11,14 @@ var UISVGPaths = make([]string, 1)
 
 func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string, baseDir, dirname, filename string, isModel bool) (svgColorPath, svgWhitePath, svgCompletePath string) {
 	filename = strings.ToLower(filename)
+	// dirname and filename come from model and component names, which an
+	// imported archive controls. Each must be a single path segment, and every
+	// directory and file written below must stay inside baseDir, so a name such
+	// as ../../elsewhere cannot place SVG files outside the SVG directory.
+	if !isSinglePathSegment(dirname) || !isSinglePathSegment(filename) {
+		fmt.Printf("skipping SVG write: %q and %q must each be a single path segment\n", dirname, filename)
+		return
+	}
 	successCreatingDirectory := false
 	defer func() {
 		if successCreatingDirectory {
@@ -19,6 +27,9 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 	}()
 	if svgColor != "" {
 		path := filepath.Join(baseDir, dirname, "color")
+		if !isWithinBaseDir(baseDir, path) {
+			return
+		}
 		err := os.MkdirAll(path, 0777)
 		if err != nil {
 			fmt.Println(err)
@@ -26,7 +37,11 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 		}
 		successCreatingDirectory = true
 
-		f, err := os.Create(filepath.Join(path, filename+"-color.svg"))
+		filePath := filepath.Join(path, filename+"-color.svg")
+		if !isWithinBaseDir(baseDir, filePath) {
+			return
+		}
+		f, err := os.Create(filePath)
 		if err != nil {
 			fmt.Println(err)
 			return
@@ -41,6 +56,9 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 	}
 	if svgWhite != "" {
 		path := filepath.Join(baseDir, dirname, "white")
+		if !isWithinBaseDir(baseDir, path) {
+			return
+		}
 		err := os.MkdirAll(path, 0777)
 		if err != nil {
 			fmt.Println(err)
@@ -48,7 +66,11 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 		}
 		successCreatingDirectory = true
 
-		f, err := os.Create(filepath.Join(path, filename+"-white.svg"))
+		filePath := filepath.Join(path, filename+"-white.svg")
+		if !isWithinBaseDir(baseDir, filePath) {
+			return
+		}
+		f, err := os.Create(filePath)
 		if err != nil {
 			fmt.Println(err)
 			return
@@ -63,6 +85,9 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 	}
 	if svgComplete != "" {
 		path := filepath.Join(baseDir, dirname, "complete")
+		if !isWithinBaseDir(baseDir, path) {
+			return
+		}
 		err := os.MkdirAll(path, 0777)
 		if err != nil {
 			fmt.Println(err)
@@ -70,7 +95,11 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 		}
 		successCreatingDirectory = true
 
-		f, err := os.Create(filepath.Join(path, filename+"-complete.svg"))
+		filePath := filepath.Join(path, filename+"-complete.svg")
+		if !isWithinBaseDir(baseDir, filePath) {
+			return
+		}
+		f, err := os.Create(filePath)
 		if err != nil {
 			fmt.Println(err)
 			return
@@ -89,4 +118,59 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 func getRelativePathForAPI(baseDir, path string) string {
 	ui := strings.TrimPrefix(baseDir, "../../")
 	return filepath.Join(ui, path)
+}
+
+// isSinglePathSegment reports whether name is one non-empty path element that
+// stays in the directory it is joined to. It rejects empty names, "." and
+// "..", path separators of either platform, volume names and NUL bytes.
+func isSinglePathSegment(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\\`) || strings.ContainsRune(name, 0) {
+		return false
+	}
+	if filepath.VolumeName(name) != "" || filepath.IsAbs(name) {
+		return false
+	}
+	return filepath.Base(name) == name
+}
+
+// isWithinBaseDir reports whether target resolves inside baseDir. Both paths
+// are cleaned and made absolute, and symbolic links are resolved on the deepest
+// existing ancestor, so a link inside baseDir that points elsewhere is caught.
+func isWithinBaseDir(baseDir, target string) bool {
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	realBase := resolveExistingPrefix(absBase)
+	realTarget := resolveExistingPrefix(absTarget)
+	rel, err := filepath.Rel(realBase, realTarget)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// resolveExistingPrefix resolves symbolic links in the deepest ancestor of
+// path that exists and appends the part that does not exist yet.
+func resolveExistingPrefix(path string) string {
+	rest := ""
+	cur := path
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return path
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+	}
 }
