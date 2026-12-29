@@ -170,6 +170,10 @@ Intentionally reusable across Meshery services and tools:
   anything already there (a stray `Chart.yaml`, other programs' symlinks) would be read
   as part of the package (meshery/meshery#10504). `generators/github/temp_dir_test.go`
   checks that generation leaves the temp root as it found it.
+- The http/https URL source of `generators/github` downloads with
+  `utils.DownloadFilePublicOnly`, so it reaches public addresses only and ignores proxy
+  environment variables. The Artifact Hub generator's fetches do not use it. The rules are
+  documented on the functions in [`safe_download.go`](../../utils/safe_download.go).
 - In an archive, `generators/github` converts the files at the top level, each Helm chart once
   as a directory, and the YAML and JSON files in folders. Of a file in a folder, and of a chart
   in a folder below the top level, only the CRDs and OpenAPI documents are kept. A top-level
