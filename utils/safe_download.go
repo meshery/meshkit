@@ -181,10 +181,15 @@ func DownloadFilePublicOnly(filepath string, rawURL string) error {
 
 	out, err := os.Create(filepath)
 	if err != nil {
-		return err
+		return ErrCreateFile(err, filepath)
 	}
-	defer func() { _ = out.Close() }()
-
-	_, err = io.Copy(out, resp.Body)
-	return err
+	_, copyErr := io.Copy(out, resp.Body)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return ErrDownloadFile(u.Host, copyErr)
+	}
+	if closeErr != nil {
+		return ErrWriteFile(closeErr, filepath)
+	}
+	return nil
 }
