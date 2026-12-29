@@ -89,7 +89,8 @@ func ExtractZipWithLimits(path, artifactPath string, limits ExtractLimits) error
 	return nil
 }
 
-// ExtractZipReader extracts an already opened zip archive into path.
+// ExtractZipReader extracts an already opened zip archive into path with the
+// same protections as ExtractZipWithLimits.
 func ExtractZipReader(path string, zipReader *zip.Reader, limits ExtractLimits) error {
 	ex, err := newArchiveExtractor(path, limits, false)
 	if err != nil {
@@ -163,8 +164,8 @@ func ExtractTarGzWithLimits(path, downloadfilePath string, limits ExtractLimits)
 }
 
 // ExtractTarStream extracts a tar stream from reader into path. When gzipped
-// is true the stream is decompressed first. Symbolic link and hard link
-// entries are rejected.
+// is true the stream is decompressed first. It applies the same protections as
+// ExtractZipWithLimits.
 func ExtractTarStream(path string, reader io.Reader, gzipped bool, limits ExtractLimits) error {
 	return extractTarStream(path, reader, gzipped, limits, false)
 }
