@@ -63,7 +63,7 @@ func (pkg AhPackage) GenerateComponents(group string) ([]_component.ComponentDef
 		// TODO: Implement OCI chart support
 		return components, nil
 	}
-	crds, err := manifests.GetCrdsFromHelm(pkg.ChartUrl)
+	crds, err := manifests.GetCrdsFromHelmPublicOnly(pkg.ChartUrl)
 	if err != nil {
 		return components, ErrComponentGenerate(err)
 	}
@@ -101,6 +101,13 @@ func (pkg AhPackage) applyModelMetadata(comp *_component.ComponentDefinition) {
 	comp.Model.DisplayName = manifests.FormatToReadableString(comp.Model.Name)
 }
 
+// readRepoIndex fetches a publisher-supplied repository index. It is
+// utils.ReadRemoteFilePublicOnly so the repository URL, or a redirect from it,
+// cannot reach loopback, private, link-local or metadata addresses unless
+// MESHKIT_ALLOWED_INTERNAL_HOSTS allows the destination. Tests that serve an
+// index from a local httptest server replace it.
+var readRepoIndex = utils.ReadRemoteFilePublicOnly
+
 // function that will take the AhPackage as input and give the helm chart url for that package
 func (pkg *AhPackage) UpdatePackageData() error {
 	if pkg.ChartUrl != "" {
@@ -110,7 +117,7 @@ func (pkg *AhPackage) UpdatePackageData() error {
 	if strings.HasSuffix(pkg.RepoUrl, "/") {
 		urlSuffix = "index.yaml"
 	}
-	charts, err := utils.ReadRemoteFile(pkg.RepoUrl + urlSuffix)
+	charts, err := readRepoIndex(pkg.RepoUrl + urlSuffix)
 	if err != nil {
 		return ErrGetChartUrl(err)
 	}

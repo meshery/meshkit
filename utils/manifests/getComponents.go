@@ -37,7 +37,18 @@ func GetFromHelm(ctx context.Context, url string, resource int, cfg Config) (*Co
 }
 
 func GetCrdsFromHelm(url string) ([]string, error) {
-	manifest, err := k8s.GetManifestsFromHelm(url)
+	return crdsFromHelm(url, k8s.GetManifestsFromHelm)
+}
+
+// GetCrdsFromHelmPublicOnly is GetCrdsFromHelm with the guarded downloader,
+// for chart URLs supplied by an outside publisher. See
+// utils.DownloadFilePublicOnly for the destination rules.
+func GetCrdsFromHelmPublicOnly(url string) ([]string, error) {
+	return crdsFromHelm(url, k8s.GetManifestsFromHelmPublicOnly)
+}
+
+func crdsFromHelm(url string, getManifests func(string) (string, error)) ([]string, error) {
+	manifest, err := getManifests(url)
 	if err != nil {
 		return nil, err
 	}

@@ -154,7 +154,7 @@ func computeBackoff(attempt int, retryAfter string) time.Duration {
 func FilterPackagesWithCrds(pkgs []AhPackage) []AhPackage {
 	out := make([]AhPackage, 0)
 	for _, ap := range pkgs {
-		crds, err := manifests.GetCrdsFromHelm(ap.ChartUrl)
+		crds, err := manifests.GetCrdsFromHelmPublicOnly(ap.ChartUrl)
 		if err == nil && len(crds) != 0 {
 			out = append(out, ap)
 		}

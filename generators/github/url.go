@@ -31,7 +31,8 @@ type URL struct {
 
 // downloadURLFile fetches the source URL. It is DownloadFilePublicOnly so a
 // user-supplied URL, or a redirect from it, cannot reach loopback, private,
-// link-local or metadata addresses. Tests that serve content from a local
+// link-local or metadata addresses unless MESHKIT_ALLOWED_INTERNAL_HOSTS
+// allows the destination. Tests that serve content from a local
 // httptest server replace it with utils.DownloadFile.
 var downloadURLFile = utils.DownloadFilePublicOnly
 
