@@ -38,7 +38,8 @@ requests, so the resource preview can fail if its namespace does not exist.
 Likewise previewing a CRD does not install it for later custom resources.
 Successful live CRD applies refresh discovery for following resources. Discovery
 waits only for versions declared served by the applied CRD. Requests for an
-unserved or undeclared version return a mapping error immediately. For served
+unserved or undeclared version skip polling and immediately return either their
+group/version's recorded discovery error or a mapping error. For served
 versions, transient refresh failures and missing mappings are retried until the
 API is available or the caller cancels or reaches its deadline. Set a context deadline
 to bound this wait. The legacy wrapper uses a background context with no deadline.
