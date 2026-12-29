@@ -26,30 +26,50 @@ type manifestContextTransport struct {
 }
 
 func (t *manifestContextTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	ctx, cancel := context.WithCancel(req.Context())
-	stop := context.AfterFunc(t.ctx, cancel)
-	if t.ctx.Err() != nil {
-		cancel()
+	var cleanup func()
+	if req.Context() != t.ctx {
+		ctx, cancel := context.WithCancel(req.Context())
+		stop := context.AfterFunc(t.ctx, cancel)
+		if t.ctx.Err() != nil {
+			cancel()
+		}
+		req = req.Clone(ctx)
+		cleanup = func() { stop(); cancel() }
 	}
-	resp, err := t.next.RoundTrip(req.Clone(ctx))
+	resp, err := t.next.RoundTrip(req)
 	if err != nil {
-		stop()
-		cancel()
+		if cleanup != nil {
+			cleanup()
+		}
 		if ctxErr := t.ctx.Err(); ctxErr != nil {
 			return nil, errors.Join(ctxErr, err)
 		}
 		return nil, err
 	}
-	resp.Body = &manifestContextBody{ReadCloser: resp.Body, cleanup: func() { stop(); cancel() }}
+	resp.Body = &manifestContextBody{ReadCloser: resp.Body, ctx: t.ctx, cleanup: cleanup}
 	return resp, nil
 }
 
 type manifestContextBody struct {
 	io.ReadCloser
+	ctx     context.Context
 	cleanup func()
 }
 
-func (b *manifestContextBody) Close() error { defer b.cleanup(); return b.ReadCloser.Close() }
+func (b *manifestContextBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && b.ctx.Err() != nil {
+		return n, errors.Join(b.ctx.Err(), err)
+	}
+	return n, err
+}
+
+func (b *manifestContextBody) Close() error {
+	if b.cleanup != nil {
+		defer b.cleanup()
+	}
+	return b.ReadCloser.Close()
+}
 
 func applyObjectContext(ctx context.Context, h *resource.Helper, namespace string, obj runtime.Object, opts ApplyOptions) (runtime.Object, error) {
 	desired := obj.(*unstructured.Unstructured).DeepCopy()

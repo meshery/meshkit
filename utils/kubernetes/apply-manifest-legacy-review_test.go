@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -337,4 +338,242 @@ func TestLegacyWriteCancellationInterruptsRetryAfter(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestJobExistsPropagatesContextErrors(t *testing.T) {
+	const jobDoc = "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: demo-job\n  namespace: demo\nspec:\n  template:\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: c\n        image: busybox\n"
+	for _, tc := range []struct {
+		name      string
+		wantErr   error
+		cancelNow bool
+	}{
+		{name: "canceled-during-get", wantErr: context.Canceled, cancelNow: true},
+		{name: "deadline-during-get", wantErr: context.DeadlineExceeded},
+		{name: "healthy-context-keeps-invalid", wantErr: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cancel context.CancelFunc
+			getStarted := make(chan struct{}, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api":
+					json.NewEncoder(w).Encode(&metav1.APIVersions{Versions: []string{"v1"}})
+				case "/api/v1":
+					json.NewEncoder(w).Encode(&metav1.APIResourceList{GroupVersion: "v1"})
+				case "/apis":
+					json.NewEncoder(w).Encode(&metav1.APIGroupList{Groups: []metav1.APIGroup{{
+						Name:             "batch",
+						Versions:         []metav1.GroupVersionForDiscovery{{GroupVersion: "batch/v1", Version: "v1"}},
+						PreferredVersion: metav1.GroupVersionForDiscovery{GroupVersion: "batch/v1", Version: "v1"},
+					}}})
+				case "/apis/batch/v1":
+					json.NewEncoder(w).Encode(&metav1.APIResourceList{
+						GroupVersion: "batch/v1",
+						APIResources: []metav1.APIResource{{Name: "jobs", Kind: "Job", Namespaced: true}},
+					})
+				case "/api/v1/namespaces":
+					w.WriteHeader(http.StatusCreated)
+					w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"demo"}}`))
+				case "/apis/batch/v1/namespaces/demo/jobs":
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					json.NewEncoder(w).Encode(&metav1.Status{
+						TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
+						Status:   metav1.StatusFailure,
+						Reason:   metav1.StatusReasonInvalid,
+						Code:     http.StatusUnprocessableEntity,
+						Message:  "selector is invalid",
+					})
+				case "/apis/batch/v1/namespaces/demo/jobs/demo-job":
+					if tc.wantErr == nil {
+						w.WriteHeader(http.StatusNotFound)
+						json.NewEncoder(w).Encode(&metav1.Status{
+							TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
+							Status:   metav1.StatusFailure,
+							Reason:   metav1.StatusReasonNotFound,
+							Code:     http.StatusNotFound,
+						})
+						return
+					}
+					select {
+					case getStarted <- struct{}{}:
+					default:
+					}
+					w.Header().Set("Retry-After", "60")
+					w.WriteHeader(http.StatusServiceUnavailable)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			ctx := context.Background()
+			if tc.cancelNow {
+				ctx, cancel = context.WithCancel(ctx)
+				defer cancel()
+			} else if tc.wantErr == context.DeadlineExceeded {
+				ctx, cancel = context.WithTimeout(ctx, 80*time.Millisecond)
+				defer cancel()
+			}
+
+			done := make(chan error, 1)
+			go func() {
+				done <- ssaTestClient(t, server.URL).ApplyManifestContext(ctx, []byte(jobDoc), ApplyOptions{Update: true})
+			}()
+			if tc.cancelNow {
+				select {
+				case <-getStarted:
+				case <-time.After(time.Second):
+					t.Fatal("jobExists GET not reached")
+				}
+				cancel()
+			}
+			select {
+			case err := <-done:
+				if tc.wantErr != nil {
+					if !errors.Is(err, tc.wantErr) {
+						t.Fatalf("got %v, want error wrapping %v", err, tc.wantErr)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "selector is invalid") {
+					t.Fatalf("got %v, want original invalid error", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("apply did not finish promptly")
+			}
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type errReadCloser struct {
+	err error
+}
+
+func (r errReadCloser) Read([]byte) (int, error) { return 0, r.err }
+func (r errReadCloser) Close() error             { return nil }
+
+func TestManifestContextTransportBodyReadDeadline(t *testing.T) {
+	t.Run("same-context-skips-cancel-wrapper", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		var gotCtx context.Context
+		tr := &manifestContextTransport{
+			ctx: ctx,
+			next: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				gotCtx = req.Context()
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       errReadCloser{err: context.Canceled},
+				}, nil
+			}),
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.invalid", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("unexpected RoundTrip error: %v", err)
+		}
+		defer resp.Body.Close()
+		if gotCtx != ctx {
+			t.Fatal("expected request context to pass through without wrapping when identical to caller context")
+		}
+		<-ctx.Done()
+		_, err = resp.Body.Read(make([]byte, 8))
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected joined DeadlineExceeded and read error, got %v", err)
+		}
+	})
+
+	t.Run("different-context-joins-deadline-on-read-error", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		var gotCtx context.Context
+		tr := &manifestContextTransport{
+			ctx: ctx,
+			next: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				gotCtx = req.Context()
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       errReadCloser{err: context.Canceled},
+				}, nil
+			}),
+		}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.invalid", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("unexpected RoundTrip error: %v", err)
+		}
+		defer resp.Body.Close()
+		if gotCtx == ctx || gotCtx == req.Context() {
+			t.Fatal("expected derived request context when request context differs from caller context")
+		}
+		<-ctx.Done()
+		_, err = resp.Body.Read(make([]byte, 8))
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected joined DeadlineExceeded and read error, got %v", err)
+		}
+	})
+
+	t.Run("preserves-eof-after-deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		tr := &manifestContextTransport{
+			ctx: ctx,
+			next: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       errReadCloser{err: io.EOF},
+				}, nil
+			}),
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.invalid", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("unexpected RoundTrip error: %v", err)
+		}
+		defer resp.Body.Close()
+		<-ctx.Done()
+		_, err = resp.Body.Read(make([]byte, 8))
+		if err != io.EOF {
+			t.Fatalf("expected io.EOF, got %v", err)
+		}
+	})
+
+	t.Run("healthy-context-leaves-read-error-unchanged", func(t *testing.T) {
+		readErr := errors.New("boom")
+		tr := &manifestContextTransport{
+			ctx: context.Background(),
+			next: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       errReadCloser{err: readErr},
+				}, nil
+			}),
+		}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.invalid", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("unexpected RoundTrip error: %v", err)
+		}
+		defer resp.Body.Close()
+		_, err = resp.Body.Read(make([]byte, 8))
+		if err != readErr {
+			t.Fatalf("expected %v, got %v", readErr, err)
+		}
+	})
 }

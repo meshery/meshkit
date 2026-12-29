@@ -533,7 +533,15 @@ func createObject(ctx context.Context, restHelper *resource.Helper, namespace st
 
 	object, err = createResourceContext(ctx, restHelper, namespace, update, obj)
 	if err != nil {
-		if update && (kubeerror.IsAlreadyExists(err) || (kubeerror.IsInvalid(err) && jobExists(ctx, restHelper, namespace, name, obj))) {
+		shouldReplace := update && kubeerror.IsAlreadyExists(err)
+		if update && !shouldReplace && kubeerror.IsInvalid(err) {
+			var existsErr error
+			shouldReplace, existsErr = jobExists(ctx, restHelper, namespace, name, obj)
+			if existsErr != nil {
+				return nil, existsErr
+			}
+		}
+		if shouldReplace {
 			if er = keepJobSelector(ctx, restHelper, namespace, name, obj); er != nil {
 				return nil, er
 			}
@@ -559,12 +567,18 @@ func createObject(ctx context.Context, restHelper *resource.Helper, namespace st
 // server validates a Job's selector before it looks at the name, so a manifest
 // that repeats the live selector without the generated pod labels is refused as
 // invalid on create, not as already existing.
-func jobExists(ctx context.Context, restHelper *resource.Helper, namespace, name string, obj runtime.Object) bool {
+func jobExists(ctx context.Context, restHelper *resource.Helper, namespace, name string, obj runtime.Object) (bool, error) {
 	if obj.GetObjectKind().GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
-		return false
+		return false, nil
 	}
 	_, err := getObjectContext(ctx, restHelper, namespace, name)
-	return err == nil
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, errors.Join(ctxErr, err)
+		}
+		return false, nil
+	}
+	return true, nil
 }
 
 // keepJobSelector copies the selector and pod labels the API server generated
