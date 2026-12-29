@@ -172,10 +172,11 @@ Intentionally reusable across Meshery services and tools:
   checks that generation leaves the temp root as it found it.
 - The http/https URL source of `generators/github`, and the Artifact Hub generator's
   repository index (`RepoUrl`) and chart (`ChartUrl`) fetches, download with
-  `utils.DownloadFilePublicOnly` or `utils.ReadRemoteFilePublicOnly`. `y default they reach
+  `utils.DownloadFilePublicOnly` or `utils.ReadRemoteFilePublicOnly`. By default they reach
   public addresses only, checked before each request, at connect time and on every redirect.
   `MESHKIT_ALLOWED_INTERNAL_HOSTS` (comma-separated hostnames, IPs or CIDRs) opts internal
-  hosts in, but cloud metadata addresses stay blocked unless listed explicitly.
+  hosts in, but cloud metadata addresses, and the NAT64 and 6to4 addresses that lead to
+  them, stay blocked unless listed explicitly.
   `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are honored; behind a proxy the destination is
   checked by resolving it before the request, and the proxy does the final resolution.
   `MESHKIT_DOWNLOAD_TIMEOUT` overrides the 5-minute cap. The rules are documented on the

@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -81,9 +82,10 @@ var reservedDownloadPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("3fff::/20"),        // documentation
 }
 
-// metadataDownloadAddrs are cloud metadata and platform endpoints. They stay
-// blocked even when an allowlist entry covers them, unless the entry names the
-// address itself or is a single-address prefix containing it.
+// metadataDownloadAddrs are cloud metadata and platform endpoints. They, and
+// the NAT64 and 6to4 addresses that lead to them, stay blocked even when an
+// allowlist entry covers them, unless the entry names the address itself or is
+// a single-address prefix containing it.
 var metadataDownloadAddrs = []netip.Addr{
 	netip.MustParseAddr("169.254.169.254"), // AWS, GCP, Azure, OpenStack, DigitalOcean
 	netip.MustParseAddr("fd00:ec2::254"),   // AWS IPv6
@@ -92,10 +94,30 @@ var metadataDownloadAddrs = []netip.Addr{
 	netip.MustParseAddr("100.100.100.200"), // Alibaba Cloud
 }
 
+// ipv4EmbeddingLayouts are the IPv6 ranges that deliver to an IPv4 address
+// carried inside them, with the byte positions of that address. The local-use
+// NAT64 range has one layout per prefix length of RFC 6052.
+var ipv4EmbeddingLayouts = []struct {
+	prefix netip.Prefix
+	at     [4]int
+}{
+	{netip.MustParsePrefix("64:ff9b::/96"), [4]int{12, 13, 14, 15}},
+	{netip.MustParsePrefix("64:ff9b:1::/48"), [4]int{6, 7, 9, 10}},
+	{netip.MustParsePrefix("64:ff9b:1::/48"), [4]int{7, 9, 10, 11}},
+	{netip.MustParsePrefix("64:ff9b:1::/48"), [4]int{9, 10, 11, 12}},
+	{netip.MustParsePrefix("64:ff9b:1::/48"), [4]int{12, 13, 14, 15}},
+	{netip.MustParsePrefix("2002::/16"), [4]int{2, 3, 4, 5}},
+}
+
 func isMetadataDownloadAddr(addr netip.Addr) bool {
 	addr = addr.Unmap().WithZone("")
-	for _, m := range metadataDownloadAddrs {
-		if addr == m {
+	if slices.Contains(metadataDownloadAddrs, addr) {
+		return true
+	}
+	b := addr.As16()
+	for _, l := range ipv4EmbeddingLayouts {
+		if l.prefix.Contains(addr) &&
+			slices.Contains(metadataDownloadAddrs, netip.AddrFrom4([4]byte{b[l.at[0]], b[l.at[1]], b[l.at[2]], b[l.at[3]]})) {
 			return true
 		}
 	}

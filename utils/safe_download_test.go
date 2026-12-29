@@ -195,9 +195,17 @@ func TestAllowlistBypassesPrivateBlock(t *testing.T) {
 }
 
 func TestMetadataStaysBlockedUnderBroadAllowlist(t *testing.T) {
-	broad := []string{"0.0.0.0/0", "::/0", "0.0.0.0/0,::/0,localhost,metadata"}
-	broadPrivate := map[string]string{"0.0.0.0/0": "10.0.0.1", "::/0": "fd12::1", "0.0.0.0/0,::/0,localhost,metadata": "10.0.0.1"}
-	metadata := []string{"169.254.169.254", "fd00:ec2::254", "192.0.0.192", "168.63.129.16", "100.100.100.200", "::ffff:169.254.169.254"}
+	broad := []string{"0.0.0.0/0", "::/0", "0.0.0.0/0,::/0,localhost,metadata", "64:ff9b::/96,64:ff9b:1::/48,2002::/16"}
+	broadPrivate := map[string]string{"0.0.0.0/0": "10.0.0.1", "::/0": "fd12::1", "0.0.0.0/0,::/0,localhost,metadata": "10.0.0.1", "64:ff9b::/96,64:ff9b:1::/48,2002::/16": "64:ff9b::a00:1"}
+	metadata := []string{"169.254.169.254", "fd00:ec2::254", "192.0.0.192", "168.63.129.16", "100.100.100.200", "::ffff:169.254.169.254",
+		"64:ff9b::a9fe:a9fe",         // NAT64 well-known
+		"64:ff9b::6464:64c8",         // NAT64 well-known, Alibaba
+		"64:ff9b:1:a9fe:a9:fe00::",   // NAT64 local-use, /48 layout
+		"64:ff9b:1:a9:fe:a9fe::",     // NAT64 local-use, /56 layout
+		"64:ff9b:1:0:a9:fea9:fe00:0", // NAT64 local-use, /64 layout
+		"64:ff9b:1::a9fe:a9fe",       // NAT64 local-use, /96 layout
+		"2002:a9fe:a9fe::1",          // 6to4
+	}
 	for _, list := range broad {
 		p := newDownloadPolicy(strings.Split(list, ","))
 		for _, m := range metadata {
@@ -240,7 +248,7 @@ func TestMetadataStaysBlockedUnderBroadAllowlist(t *testing.T) {
 
 	clearDownloadEnv(t)
 	t.Setenv(AllowedInternalHostsEnv, "0.0.0.0/0,::/0")
-	for _, target := range []string{"http://169.254.169.254/latest/meta-data/", "http://[fd00:ec2::254]/", "http://192.0.0.192/", "http://168.63.129.16/", "http://100.100.100.200/"} {
+	for _, target := range []string{"http://169.254.169.254/latest/meta-data/", "http://[fd00:ec2::254]/", "http://192.0.0.192/", "http://168.63.129.16/", "http://100.100.100.200/", "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/", "http://[2002:a9fe:a9fe::1]/"} {
 		err := DownloadFilePublicOnly(filepath.Join(t.TempDir(), "d"), target)
 		if code := errors.GetCode(err); code != ErrRefusedDownloadCode {
 			t.Errorf("%s: code = %q, want refusal (%v)", target, code, err)
