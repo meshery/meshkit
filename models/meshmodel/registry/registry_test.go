@@ -113,6 +113,70 @@ func TestUpdateEntityStatusUpdatesComponentsAndRelationships(t *testing.T) {
 	}
 }
 
+func TestUpdateEntityStatusReturnsErrorWhenNothingMatches(t *testing.T) {
+	db, err := database.New(database.Options{
+		Engine:   database.SQLITE,
+		Filename: ":memory:",
+	})
+	require.NoError(t, err)
+
+	rm, err := NewRegistryManager(&db)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		rm.Cleanup()
+		assert.NoError(t, db.DBClose())
+	})
+
+	for _, entityType := range []string{"models", "components", "relationships"} {
+		err := rm.UpdateEntityStatus(uuid.Must(uuid.NewV4()).String(), string(entity.Ignored), entityType)
+		assert.Equal(t, entity.ErrUpdateEntityStatusCode, meshkiterrors.GetCode(err), entityType)
+	}
+}
+
+func TestUpdateEntityStatusValidatesStatus(t *testing.T) {
+	db, err := database.New(database.Options{
+		Engine:   database.SQLITE,
+		Filename: ":memory:",
+	})
+	require.NoError(t, err)
+
+	rm, err := NewRegistryManager(&db)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		rm.Cleanup()
+		assert.NoError(t, db.DBClose())
+	})
+
+	id := uuid.Must(uuid.NewV4())
+	require.NoError(t, db.Omit(clause.Associations).Create(&model.ModelDefinition{ID: id, Status: model.Enabled}).Error)
+	require.NoError(t, db.Omit(clause.Associations).Create(&component.ComponentDefinition{ID: id}).Error)
+	require.NoError(t, db.Omit(clause.Associations).Create(&relationship.RelationshipDefinition{ID: id}).Error)
+
+	// Each type has its own set of statuses.
+	for _, tt := range []struct {
+		entityType, table string
+		valid, invalid    []string
+	}{
+		{"models", model.ModelDefinition{}.TableName(), []string{"duplicate", "ignored", "enabled"}, []string{"ingored", "", "open", "pending"}},
+		{"components", component.ComponentDefinition{}.TableName(), []string{"duplicate", "ignored", "open", "resolved", "enabled"}, []string{"ingored", "", "pending"}},
+		{"relationships", relationship.RelationshipDefinition{}.TableName(), []string{"approved", "deleted", "ignored", "pending", "enabled"}, []string{"ingored", "", "duplicate", "open"}},
+	} {
+		t.Run(tt.entityType, func(t *testing.T) {
+			for _, status := range tt.valid {
+				assert.NoError(t, rm.UpdateEntityStatus(id.String(), status, tt.entityType), "status %q", status)
+			}
+			for _, status := range tt.invalid {
+				err := rm.UpdateEntityStatus(id.String(), status, tt.entityType)
+				assert.Equal(t, entity.ErrUpdateEntityStatusCode, meshkiterrors.GetCode(err), "status %q", status)
+			}
+
+			var stored string
+			require.NoError(t, db.Table(tt.table).Select("status").Where("id = ?", id).Scan(&stored).Error)
+			assert.Equal(t, "enabled", stored, "a rejected status must not be stored")
+		})
+	}
+}
+
 func TestUpdateEntityStatusReturnsErrorForUnsupportedType(t *testing.T) {
 	rm := &RegistryManager{}
 
