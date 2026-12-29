@@ -14,6 +14,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/meshery/meshkit/errors"
+	"github.com/meshery/meshkit/utils"
 )
 
 func readTarFile(t *testing.T, r io.Reader, wantName string) string {
@@ -222,4 +223,30 @@ func TestUncompressFirstLayerClosesBlob(t *testing.T) {
 			t.Fatalf("expected blob.Close() called once on error, got %d", blob.closes)
 		}
 	})
+}
+
+func TestUncompressFirstLayerPreservesExtractorErrorChain(t *testing.T) {
+	blob := &countingReadCloser{Reader: bytes.NewReader(buildGzipTar(t, "../evil.txt", "evil"))}
+	err := uncompressFirstLayer([]gcrv1.Layer{stubLayer{rc: blob}}, t.TempDir())
+	if err == nil {
+		t.Fatal("expected error for traversal entry, got nil")
+	}
+	if gotCode := errors.GetCode(err); gotCode != ErrUnTaringLayerCode {
+		t.Fatalf("got error code %q, want %q (err: %v)", gotCode, ErrUnTaringLayerCode, err)
+	}
+	found := false
+	for e := err; e != nil; {
+		if errors.GetCode(e) == utils.ErrUnsafeArchivePathCode {
+			found = true
+			break
+		}
+		u, ok := e.(interface{ Unwrap() error })
+		if !ok {
+			break
+		}
+		e = u.Unwrap()
+	}
+	if !found {
+		t.Fatalf("extractor error code %q not preserved in chain: %v", utils.ErrUnsafeArchivePathCode, err)
+	}
 }
