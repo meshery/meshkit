@@ -156,7 +156,12 @@ func TestProcessContentReadsTheFoldersOfAnArchive(t *testing.T) {
 		{name: "CRD, then a broken document in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, brokenTemplate)}}, want: []string{"Widget"}, skipped: "repo/all.yaml"},
 		{name: "CRDs around a document with a duplicate key in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, duplicateKey, gadgetCRD)}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
 		{name: "CRDs around a document with an unquoted template value in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, templatedNamespace, gadgetCRD)}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
-		{name: "CRDs around a document with a syntax error in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, brokenTemplate, gadgetCRD)}}, want: []string{"Widget"}, skipped: "repo/all.yaml"},
+		{name: "CRDs around a document with a syntax error in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, brokenTemplate, gadgetCRD)}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
+		{name: "syntax error in the first document of a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(brokenTemplate, widgetCRD, gadgetCRD)}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
+		{name: "syntax error in the last document of a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, gadgetCRD, brokenTemplate)}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
+		{name: "syntax error in a file of a folder with CRLF line endings", files: []tarFile{{"repo/all.yaml", strings.ReplaceAll(bundle(widgetCRD, brokenTemplate, gadgetCRD), "\n", "\r\n")}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
+		{name: "syntax error in a file of a folder with comments on the separators", files: []tarFile{{"repo/all.yaml", strings.Join([]string{widgetCRD, brokenTemplate, gadgetCRD}, "--- # x\n")}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
+		{name: "top-level CRD and only a broken document after a separator in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle("", brokenTemplate)}, {"widget.yaml", widgetCRD}}, want: []string{"Widget"}, skipped: "repo/all.yaml"},
 		{name: "CRDs around an unreadable OpenAPI document in a file of a folder", files: []tarFile{{"repo/all.yaml", bundle(widgetCRD, externalRefOpenAPI, gadgetCRD)}}, want: []string{"Widget", "Gadget"}, skipped: "repo/all.yaml"},
 	}
 
@@ -199,6 +204,7 @@ func TestProcessContentFailsForAnArchive(t *testing.T) {
 		{name: "without entries", want: "holds no CRD or OpenAPI document"},
 		{name: "without manifests", files: []tarFile{{"repo/README.md", "# Widgets\n"}, {"repo/list.yaml", componentsList}}, want: "holds no CRD or OpenAPI document"},
 		{name: "with only a broken file in a folder", files: []tarFile{{"repo/broken.yaml", brokenTemplate}}, want: "yaml: "},
+		{name: "with only a broken document after a separator in a folder", files: []tarFile{{"repo/broken.yaml", bundle("", brokenTemplate)}}, want: "yaml: "},
 		{name: "with a broken file at the top level", files: []tarFile{{"broken.yaml", brokenTemplate}, {"widget.yaml", widgetCRD}}, want: "yaml: "},
 		{name: "with a broken chart at the top level", files: []tarFile{{"broken/Chart.yaml", brokenChart}, {"widget.yaml", widgetCRD}}, want: "Chart.yaml"},
 		{name: "with a broken file at the top level after a CRD in a folder", files: []tarFile{{"a/widget.yaml", widgetCRD}, {"z.yaml", brokenTemplate}}, want: "yaml: "},

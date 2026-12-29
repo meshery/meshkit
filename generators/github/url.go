@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	// "github.com/meshery/meshkit/files"
@@ -190,6 +191,10 @@ func convertArchive(w io.Writer, root string) error {
 	return nil
 }
 
+// documentSeparator matches the "---" that starts a YAML document. Content or a
+// comment can follow it on the same line.
+var documentSeparator = regexp.MustCompile(`(?m)^---(?:[ \t\r]|$)`)
+
 // readCRDsAndOpenAPI returns the CRDs and the OpenAPI documents of a manifest.
 // GenerateComponents reads whatever is not a CRD as OpenAPI and fails the whole
 // package if it cannot, so any other document is left out.
@@ -205,7 +210,20 @@ func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
 		if err := decoder.Decode(&node); err == io.EOF {
 			return documents.Bytes(), unreadable
 		} else if err != nil {
-			return documents.Bytes(), errors.Join(unreadable, utils.ErrDecodeYaml(err))
+			parts := documentSeparator.Split(string(manifest), -1)
+			if len(parts) == 1 {
+				return documents.Bytes(), errors.Join(unreadable, utils.ErrDecodeYaml(err))
+			}
+			// The decoder cannot continue after a syntax error, so start over
+			// and read each document on its own.
+			documents.Reset()
+			unreadable = nil
+			for _, part := range parts {
+				content, err := readCRDsAndOpenAPI([]byte(part))
+				documents.Write(content)
+				unreadable = errors.Join(unreadable, err)
+			}
+			return documents.Bytes(), unreadable
 		}
 		var value any
 		if err := node.Decode(&value); err != nil {
