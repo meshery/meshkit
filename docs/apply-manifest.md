@@ -83,6 +83,12 @@ The integration test creates and deletes a unique namespace with the prefix
 
 ## Legacy redeploys and cancellation
 
+With `Update: true`, you can reapply a Service manifest that specifies the
+same `spec.clusterIP` to change its ports or selector. Kubernetes can reject
+the create request because the IP is already allocated. MeshKit checks that
+the Service with the same name and namespace owns that IP before replacing
+it. If the lookup fails or the IP differs, MeshKit returns the create error.
+
 When a create-only CRD request returns AlreadyExists, MeshKit defers reading
 the live CRD until a subsequent resource in the same manifest encounters a
 missing discovery mapping for that kind, then uses the live CRD's served
