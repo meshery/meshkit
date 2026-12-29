@@ -187,7 +187,7 @@ func (e *archiveExtractor) checkNoSymlinkParents(name, rel string, includeLast b
 			return ErrUnsafeArchiveEntry(name, "path passes through a symbolic link in the destination")
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("cannot create %q: %q is not a directory", name, cur)
+			return ErrUnsafeArchiveEntry(name, fmt.Sprintf("%q in the destination is not a directory", cur))
 		}
 	}
 	return nil
@@ -217,7 +217,7 @@ func (e *archiveExtractor) writeDir(name string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	return e.mkdirAll(name, rel, clampMode(mode, 0o755))
+	return e.mkdirAll(name, rel, clampMode(mode, 0o755)|0o700)
 }
 
 // writeFile writes a regular file entry. src supplies the file contents.

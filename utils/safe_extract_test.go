@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -260,16 +261,26 @@ func TestExtractRejectsLinksAndSpecialFiles(t *testing.T) {
 	})
 	t.Run("tar fifo", func(t *testing.T) {
 		dest, _ := outsideFixture(t)
-		archive := buildTarGz(t, []tarSpec{{name: "fifo", typeflag: tar.TypeFifo}})
-		if err := ExtractTarGz(dest, archive); err == nil {
-			t.Fatal("fifo entry was accepted")
+		f, err := os.Open(buildTarGz(t, []tarSpec{{name: "fifo", typeflag: tar.TypeFifo}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		err = ExtractTarStream(dest, f, true, DefaultExtractLimits())
+		if code := mesherrors.GetCode(err); code != ErrUnsafeArchiveEntryCode {
+			t.Fatalf("fifo entry: code = %q, err = %v", code, err)
 		}
 	})
 	t.Run("tar char device", func(t *testing.T) {
 		dest, _ := outsideFixture(t)
-		archive := buildTarGz(t, []tarSpec{{name: "dev", typeflag: tar.TypeChar}})
-		if err := ExtractTarGz(dest, archive); err == nil {
-			t.Fatal("device entry was accepted")
+		f, err := os.Open(buildTarGz(t, []tarSpec{{name: "dev", typeflag: tar.TypeChar}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		err = ExtractTarStream(dest, f, true, DefaultExtractLimits())
+		if code := mesherrors.GetCode(err); code != ErrUnsafeArchiveEntryCode {
+			t.Fatalf("device entry: code = %q, err = %v", code, err)
 		}
 	})
 	t.Run("zip symlink escape", func(t *testing.T) {
@@ -436,5 +447,104 @@ func TestExtractTarStreamSkipLinks(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dest, "ok.txt")); err != nil {
 		t.Fatalf("regular file after skipped symlink missing: %v", err)
+	}
+}
+
+func TestExtractTarSkipsGlobalHeader(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "0123abc"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: "ok.txt", Typeflag: tar.TypeReg, Mode: 0o644, Size: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dest, _ := outsideFixture(t)
+	if err := ExtractTarStream(dest, &buf, false, DefaultExtractLimits()); err != nil {
+		t.Fatalf("ExtractTarStream() error = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "pax_global_header")); !os.IsNotExist(err) {
+		t.Fatalf("global header was written: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "ok.txt")); err != nil || string(got) != "ok" {
+		t.Fatalf("content = %q, err = %v", got, err)
+	}
+}
+
+// The GNU tar format cannot be produced by tar.Writer for sparse files, so the
+// header block is laid out by hand: a 2-byte hole followed by 2 bytes of data.
+func TestExtractTarGNUSparseFile(t *testing.T) {
+	block := make([]byte, 512)
+	copy(block[0:], "sparse.bin")
+	copy(block[100:], "0000644\x00")
+	copy(block[124:], "00000000002\x00")
+	copy(block[148:], "        ")
+	block[156] = tar.TypeGNUSparse
+	copy(block[257:], "ustar  \x00")
+	copy(block[386:], "00000000002\x0000000000002\x00")
+	copy(block[483:], "00000000004\x00")
+	sum := 0
+	for _, b := range block {
+		sum += int(b)
+	}
+	copy(block[148:], fmt.Sprintf("%06o\x00 ", sum))
+	data := make([]byte, 512)
+	copy(data, "ok")
+	archive := append(append(block, data...), make([]byte, 1024)...)
+
+	dest, _ := outsideFixture(t)
+	if err := ExtractTarStream(dest, bytes.NewReader(archive), false, DefaultExtractLimits()); err != nil {
+		t.Fatalf("ExtractTarStream() error = %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "sparse.bin")); err != nil || string(got) != "\x00\x00ok" {
+		t.Fatalf("content = %q, err = %v", got, err)
+	}
+}
+
+func TestExtractRestrictiveDirectoryModes(t *testing.T) {
+	for _, mode := range []os.FileMode{0o555, 0o600} {
+		t.Run(mode.String(), func(t *testing.T) {
+			tarDest, _ := outsideFixture(t)
+			tarArchive := buildTarGz(t, []tarSpec{{name: "dir/", typeflag: tar.TypeDir, mode: int64(mode)}, {name: "dir/a.txt", body: "a"}})
+			if err := ExtractTarGz(tarDest, tarArchive); err != nil {
+				t.Fatalf("ExtractTarGz() error = %v", err)
+			}
+			zipDest, _ := outsideFixture(t)
+			zipArchive := buildZip(t, []zipSpec{{name: "dir/", mode: os.ModeDir | mode}, {name: "dir/a.txt", body: "a"}})
+			if err := ExtractZip(zipDest, zipArchive); err != nil {
+				t.Fatalf("ExtractZip() error = %v", err)
+			}
+			for _, dest := range []string{tarDest, zipDest} {
+				info, err := os.Stat(filepath.Join(dest, "dir"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode().Perm()&0o700 != 0o700 {
+					t.Errorf("dir mode = %v, want owner rwx", info.Mode())
+				}
+			}
+		})
+	}
+}
+
+func TestExtractRejectsFileInDirectoryPosition(t *testing.T) {
+	dest, _ := outsideFixture(t)
+	if err := os.WriteFile(filepath.Join(dest, "dir"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := zip.OpenReader(buildZip(t, []zipSpec{{name: "dir/a.txt", body: "a"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close() }()
+	err = ExtractZipReader(dest, &reader.Reader, DefaultExtractLimits())
+	if code := mesherrors.GetCode(err); code != ErrUnsafeArchiveEntryCode {
+		t.Fatalf("code = %q, err = %v", code, err)
 	}
 }

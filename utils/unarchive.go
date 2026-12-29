@@ -218,7 +218,9 @@ func extractTarEntry(ex *archiveExtractor, header *tar.Header, tarReader *tar.Re
 	switch header.Typeflag {
 	case tar.TypeDir:
 		return ex.writeDir(header.Name, mode)
-	case tar.TypeReg:
+	case tar.TypeXGlobalHeader:
+		return nil
+	case tar.TypeReg, tar.TypeGNUSparse:
 		if ex.limits.MaxFileSize >= 0 && header.Size > ex.limits.MaxFileSize {
 			return ErrArchiveLimitExceeded(header.Name, fmt.Sprintf("file exceeds the per-file extraction limit of %d bytes", ex.limits.MaxFileSize))
 		}
@@ -233,7 +235,7 @@ func extractTarEntry(ex *archiveExtractor, header *tar.Header, tarReader *tar.Re
 	case tar.TypeLink:
 		return ErrUnsafeArchiveEntry(header.Name, "hard link entries are not extracted")
 	default:
-		return fmt.Errorf("unsupported tar entry type %d", header.Typeflag)
+		return ErrUnsafeArchiveEntry(header.Name, fmt.Sprintf("unsupported tar entry type %q", header.Typeflag))
 	}
 }
 

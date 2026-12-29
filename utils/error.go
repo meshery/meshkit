@@ -294,7 +294,7 @@ func ErrUnsafeArchivePath(name, reason string) error {
 // a hard link, a device, a FIFO or another special file, or when writing it
 // would pass through a symbolic link in the destination.
 func ErrUnsafeArchiveEntry(name, reason string) error {
-	return errors.New(ErrUnsafeArchiveEntryCode, errors.Alert, []string{fmt.Sprintf("Refusing to extract archive entry %q", name)}, []string{fmt.Sprintf("Archive entry %q was not extracted: %s", name, reason)}, []string{"The archive contains a link or special file, or the destination contains a symbolic link on the entry path"}, []string{"Remove links and special files from the archive, and extract into a directory that does not contain symbolic links"})
+	return errors.New(ErrUnsafeArchiveEntryCode, errors.Alert, []string{fmt.Sprintf("Refusing to extract archive entry %q", name)}, []string{fmt.Sprintf("Archive entry %q was not extracted: %s", name, reason)}, []string{"The archive contains a link or special file, or the destination contains a symbolic link or conflicting file on the entry path"}, []string{"Remove links and special files from the archive, and extract into a directory that does not contain symbolic links or conflicting files"})
 }
 
 // ErrArchiveLimitExceeded is returned when extraction exceeds a configured
