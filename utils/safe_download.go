@@ -103,12 +103,20 @@ var reservedDownloadPrefixes = []netip.Prefix{
 // the NAT64 and 6to4 addresses that lead to them, stay blocked regardless of
 // any allowlist entry.
 var metadataDownloadAddrs = []netip.Addr{
-	netip.MustParseAddr("169.254.169.254"), // AWS, GCP, Azure, OpenStack, DigitalOcean
-	netip.MustParseAddr("fd00:ec2::254"),   // AWS IPv6
-	netip.MustParseAddr("192.0.0.192"),     // Oracle Cloud
-	netip.MustParseAddr("168.63.129.16"),   // Azure platform
-	netip.MustParseAddr("100.100.100.200"), // Alibaba Cloud
-	netip.MustParseAddr("fe80::a9fe:a9fe"), // OpenStack IPv6
+	netip.MustParseAddr("169.254.169.254"),    // AWS, GCP, Azure, OpenStack, DigitalOcean
+	netip.MustParseAddr("fd00:ec2::254"),      // AWS IPv6
+	netip.MustParseAddr("169.254.170.2"),      // AWS ECS task credentials
+	netip.MustParseAddr("169.254.170.23"),     // AWS EKS Pod Identity
+	netip.MustParseAddr("fd00:ec2::23"),       // AWS EKS Pod Identity IPv6
+	netip.MustParseAddr("fd20:ce::254"),       // GCP IPv6
+	netip.MustParseAddr("192.0.0.192"),        // Oracle Cloud
+	netip.MustParseAddr("fd00:c1::a9fe:a9fe"), // Oracle Cloud IPv6
+	netip.MustParseAddr("168.63.129.16"),      // Azure platform
+	netip.MustParseAddr("100.100.100.200"),    // Alibaba Cloud
+	netip.MustParseAddr("169.254.0.23"),       // Tencent Cloud
+	netip.MustParseAddr("169.254.42.42"),      // Scaleway
+	netip.MustParseAddr("fd00:42::42"),        // Scaleway IPv6
+	netip.MustParseAddr("fe80::a9fe:a9fe"),    // OpenStack IPv6
 }
 
 // ipv4EmbeddingLayouts are the IPv6 ranges that deliver to an IPv4 address
