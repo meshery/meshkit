@@ -526,7 +526,7 @@ func DownloadFilePublicOnly(filepath string, rawURL string) error {
 }
 
 // DownloadFilePublicOnlyWithOptions is DownloadFilePublicOnly with a
-// programmatic allowlist and timeout.
+// programmatic allowlist, timeout and response size limit.
 func DownloadFilePublicOnlyWithOptions(filepath string, rawURL string, opts PublicDownloadOptions) error {
 	resp, host, err := guardedGet(rawURL, opts)
 	if err != nil {
@@ -564,7 +564,7 @@ func ReadRemoteFilePublicOnly(rawURL string) (string, error) {
 }
 
 // ReadRemoteFilePublicOnlyWithOptions is ReadRemoteFilePublicOnly with a
-// programmatic allowlist and timeout.
+// programmatic allowlist, timeout and response size limit.
 func ReadRemoteFilePublicOnlyWithOptions(rawURL string, opts PublicDownloadOptions) (string, error) {
 	resp, host, err := guardedGet(rawURL, opts)
 	if err != nil {
