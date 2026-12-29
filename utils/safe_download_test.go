@@ -208,6 +208,7 @@ func TestMetadataStaysBlockedUnderBroadAllowlist(t *testing.T) {
 		"2002:a9fe:a9fe::1",          // 6to4
 		"169.254.170.2", "169.254.170.23", "fd00:ec2::23", "fd20:ce::254",
 		"fd00:c1::a9fe:a9fe", "169.254.0.23", "169.254.42.42", "fd00:42::42",
+		"fd00:a9fe:a9fe::1",
 	}
 	for _, list := range broad {
 		p := newDownloadPolicy(strings.Split(list, ","))

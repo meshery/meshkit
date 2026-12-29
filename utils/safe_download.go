@@ -117,6 +117,7 @@ var metadataDownloadAddrs = []netip.Addr{
 	netip.MustParseAddr("169.254.42.42"),      // Scaleway
 	netip.MustParseAddr("fd00:42::42"),        // Scaleway IPv6
 	netip.MustParseAddr("fe80::a9fe:a9fe"),    // OpenStack IPv6
+	netip.MustParseAddr("fd00:a9fe:a9fe::1"),  // Akamai (Linode) IPv6
 }
 
 // ipv4EmbeddingLayouts are the IPv6 ranges that deliver to an IPv4 address
