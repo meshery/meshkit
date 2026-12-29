@@ -2,7 +2,6 @@ package kubernetes
 
 import (
 	"context"
-	"net"
 	"net/url"
 
 	"github.com/meshery/meshkit/utils"
@@ -19,6 +18,16 @@ type ServiceOptions struct {
 	APIServerURL string // Kubernetes api-server URL (Used in-case of minikube)
 	WorkerNodeIP string // Kubernetes worker node IP address (Any), in case of a kubeadm based cluster orchestration
 	Mock         *utils.MockOptions
+}
+
+// apiServerHost returns the host of an API server URL, which may or may not
+// name a port.
+func apiServerHost(apiServerURL string) (string, error) {
+	u, err := url.Parse(apiServerURL)
+	if err != nil || u.Hostname() == "" {
+		return "", ErrInvalidAPIServer
+	}
+	return u.Hostname(), nil
 }
 
 // GetServiceEndpoint returns the endpoint for the given service
@@ -60,11 +69,7 @@ func GetEndpoint(ctx context.Context, opts *ServiceOptions, obj *corev1.Service)
 			endpoint.External.Port = clusterPort
 		} else if obj.Status.LoadBalancer.Ingress[0].IP == obj.Spec.ClusterIP || obj.Status.LoadBalancer.Ingress[0].IP == "<pending>" {
 			if opts.APIServerURL != "" {
-				url, err := url.Parse(opts.APIServerURL)
-				if err != nil {
-					return nil, ErrInvalidAPIServer
-				}
-				host, _, err := net.SplitHostPort(url.Host)
+				host, err := apiServerHost(opts.APIServerURL)
 				if err != nil {
 					return nil, ErrInvalidAPIServer
 				}
@@ -87,11 +92,12 @@ func GetEndpoint(ctx context.Context, opts *ServiceOptions, obj *corev1.Service)
 	}
 	// If external endpoint not reachable
 	if !utils.TcpCheck(endpoint.External, opts.Mock) && endpoint.External.Address != "localhost" {
-		url, err := url.Parse(opts.APIServerURL)
-		if err != nil {
-			return &endpoint, ErrInvalidAPIServer
+		// There is no API server to fall back to. The endpoint is still
+		// returned so that the caller can try the addresses in it.
+		if opts.APIServerURL == "" {
+			return &endpoint, ErrEndpointNotFound
 		}
-		host, _, err := net.SplitHostPort(url.Host)
+		host, err := apiServerHost(opts.APIServerURL)
 		if err != nil {
 			return &endpoint, ErrInvalidAPIServer
 		}

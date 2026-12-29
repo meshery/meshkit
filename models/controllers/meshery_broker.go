@@ -222,11 +222,13 @@ func (mb *mesheryBroker) GetEndpointForPort(portName string) (string, error) {
 			Namespace:    "meshery",
 			PortSelector: portName,
 		})
-		if err == nil {
+		// An endpoint comes back with an error when the Service exists but its
+		// external address does not answer. The candidates below cover that.
+		if endpoint != nil {
 			break
 		}
 	}
-	if err != nil {
+	if endpoint == nil {
 		return "", ErrGetControllerEndpointForPort(err)
 	}
 
