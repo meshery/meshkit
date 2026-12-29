@@ -210,18 +210,22 @@ func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
 		if err := decoder.Decode(&node); err == io.EOF {
 			return documents.Bytes(), unreadable
 		} else if err != nil {
-			parts := documentSeparator.Split(string(manifest), -1)
-			if len(parts) == 1 {
+			separators := documentSeparator.FindAllIndex(manifest, -1)
+			if len(separators) == 0 || len(separators) == 1 && separators[0][0] == 0 {
 				return documents.Bytes(), errors.Join(unreadable, utils.ErrDecodeYaml(err))
 			}
 			// The decoder cannot continue after a syntax error, so start over
-			// and read each document on its own.
+			// and read each document on its own. A document keeps its separator:
+			// without it, content that is not valid on that line could be read.
 			documents.Reset()
 			unreadable = nil
-			for _, part := range parts {
-				content, err := readCRDsAndOpenAPI([]byte(part))
+			start := 0
+			for _, separator := range append(separators, []int{len(manifest)}) {
+				next := separator[0]
+				content, err := readCRDsAndOpenAPI(manifest[start:next])
 				documents.Write(content)
 				unreadable = errors.Join(unreadable, err)
+				start = next
 			}
 			return documents.Bytes(), unreadable
 		}
