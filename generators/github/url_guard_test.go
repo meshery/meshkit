@@ -6,8 +6,6 @@ import (
 	"net/url"
 	"sync/atomic"
 	"testing"
-
-	"github.com/meshery/meshkit/utils"
 )
 
 func TestURLGetContentRefusesLoopbackSource(t *testing.T) {
@@ -19,7 +17,7 @@ func TestURLGetContentRefusesLoopbackSource(t *testing.T) {
 	defer srv.Close()
 
 	previous := downloadURLFile
-	downloadURLFile = utils.DownloadFilePublicOnly
+	downloadURLFile = productionDownloadURLFile
 	defer func() { downloadURLFile = previous }()
 
 	parsed, err := url.Parse(srv.URL + "/widget.yaml")

@@ -7,8 +7,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/meshery/meshkit/errors"
 )
 
 func TestIsRestrictedDownloadAddr(t *testing.T) {
@@ -19,6 +22,11 @@ func TestIsRestrictedDownloadAddr(t *testing.T) {
 		"0.0.0.0", "::", "224.0.0.1", "ff02::1",
 		"100.64.0.1", "198.18.0.1", "240.0.0.1",
 		"::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254",
+		"64:ff9b::a9fe:a9fe%eth0", "fd00:ec2::254%eth0", "2002:a00:1::1%eth0",
+		"0.1.2.3", "168.63.129.16", "192.0.0.192", "192.0.2.1", "192.88.99.1",
+		"198.51.100.1", "203.0.113.1",
+		"64:ff9b:1::a00:1", "2002:a00:1::1", "fec0::1", "::10.0.0.1", "100::1",
+		"2001::1", "2001:db8::1", "3fff::1",
 	}
 	for _, s := range restricted {
 		if !IsRestrictedDownloadAddr(netip.MustParseAddr(s)) {
@@ -108,6 +116,29 @@ func TestSafeDownloadControl(t *testing.T) {
 	for _, addr := range []string{"8.8.8.8:443", "[2606:4700:4700::1111]:443"} {
 		if err := safeDownloadControl("tcp", addr, nil); err != nil {
 			t.Errorf("connect to %s should be allowed: %v", addr, err)
+		}
+	}
+}
+
+type wrappedTransport struct{ http.RoundTripper }
+
+func TestDownloadFilePublicOnlyReportsCodedRefusals(t *testing.T) {
+	previous := http.DefaultTransport
+	http.DefaultTransport = wrappedTransport{previous}
+	defer func() { http.DefaultTransport = previous }()
+
+	for _, target := range []string{
+		"http://127.0.0.1/file.yaml?token=s3cret",
+		"http://localhost:1/file.yaml?token=s3cret",
+		"ftp://user:s3cret@example.com/file.yaml",
+	} {
+		err := DownloadFilePublicOnly(filepath.Join(t.TempDir(), "download"), target)
+		if code := errors.GetCode(err); code != ErrRefusedDownloadCode {
+			t.Errorf("%s: code = %q, want %q (%v)", target, code, ErrRefusedDownloadCode, err)
+			continue
+		}
+		if text := err.Error() + errors.GetLDescription(err); strings.Contains(text, "s3cret") {
+			t.Errorf("%s: error leaks a secret: %s", target, text)
 		}
 	}
 }
