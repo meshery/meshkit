@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	meshkiterrors "github.com/meshery/meshkit/errors"
 	"github.com/meshery/schemas/models/v1beta3/component"
 )
 
@@ -706,5 +707,18 @@ components:
 	}
 	if !reflect.DeepEqual(unquoted, quoted) {
 		t.Errorf("component with unquoted status codes = %+v, want %+v", unquoted, quoted)
+	}
+}
+
+// An OpenAPI spec without schemas is a different failure from an unreadable CRD schema.
+func TestErrNoSchemasFoundHasItsOwnCode(t *testing.T) {
+	if got := meshkiterrors.GetCode(ErrNoSchemasFound); got != ErrNoSchemasFoundCode {
+		t.Errorf("ErrNoSchemasFound code = %q, want %q", got, ErrNoSchemasFoundCode)
+	}
+	if got := meshkiterrors.GetCode(ErrGetSchema(fmt.Errorf("bad schema"))); got != ErrGetSchemaCode {
+		t.Errorf("ErrGetSchema code = %q, want %q", got, ErrGetSchemaCode)
+	}
+	if ErrNoSchemasFoundCode == ErrGetSchemaCode {
+		t.Errorf("ErrNoSchemasFound and ErrGetSchema share code %q", ErrGetSchemaCode)
 	}
 }
