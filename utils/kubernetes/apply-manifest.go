@@ -403,10 +403,6 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 	return resource.NewHelper(restClient, mapping), nil
 }
 
-func newRestClient(restConfig rest.Config, gv schema.GroupVersion) (rest.Interface, error) {
-	return newRestClientContext(context.Background(), restConfig, gv)
-}
-
 func newRestClientContext(ctx context.Context, restConfig rest.Config, gv schema.GroupVersion) (rest.Interface, error) {
 	if ctx.Done() != nil {
 		limiter := restConfig.RateLimiter

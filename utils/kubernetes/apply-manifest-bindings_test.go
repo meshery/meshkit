@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -144,7 +145,7 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 					}
 				}))
 				defer server.Close()
-				client, err := newRestClient(rest.Config{Host: server.URL}, gv)
+				client, err := newRestClientContext(context.Background(), rest.Config{Host: server.URL}, gv)
 				if err != nil {
 					t.Fatal(err)
 				}
