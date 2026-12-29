@@ -232,12 +232,6 @@ func (p *downloadPolicy) allowsAddr(host string, addr netip.Addr) bool {
 	return p.hosts[normalizeHost(host)] || p.covers(addr)
 }
 
-// hostAllowedByName reports whether the URL host itself is allowlisted, in
-// which case its resolved addresses only need the metadata check.
-func (p *downloadPolicy) hostAllowedByName(host string) bool {
-	return p.hosts[normalizeHost(host)]
-}
-
 // lookupDownloadHost resolves host names for the pre-request check. Tests
 // replace it.
 var lookupDownloadHost = func(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -282,13 +276,6 @@ func (p *downloadPolicy) checkResolvedHost(ctx context.Context, u *url.URL) erro
 		return ErrDownloadFile(host, stderrors.New("the host resolved to no addresses"))
 	}
 	for _, addr := range addrs {
-		if p.hostAllowedByName(host) {
-			a := addr.Unmap().WithZone("")
-			if isMetadataDownloadAddr(a) && !p.explicitMetadata[a] {
-				return ErrRefusedDownload(host, restrictedDestinationReason)
-			}
-			continue
-		}
 		if !p.allowsAddr(host, addr) {
 			return ErrRefusedDownload(host, restrictedDestinationReason)
 		}
@@ -296,17 +283,13 @@ func (p *downloadPolicy) checkResolvedHost(ctx context.Context, u *url.URL) erro
 	return nil
 }
 
-// safeDownloadControl runs after DNS resolution, right before the socket
-// connects, on the address actually being dialed. On a direct connection that
-// is the destination, so this also covers DNS answers that change between
-// lookups. When a proxy is used, the dialed address is the proxy, which the
-// operator configured, and the destination was checked before the request.
 type downloadHostKey struct{}
 
-func (p *downloadPolicy) control(_, address string, c syscall.RawConn) error {
-	return p.checkDialed(address, "")
-}
-
+// checkDialed runs after DNS resolution, right before the socket connects, on
+// the address actually being dialed. On a direct connection that is the
+// destination, so this also covers DNS answers that change between lookups.
+// When a proxy is used, the dialed address is the proxy, which the operator
+// configured, and the destination was checked before the request.
 func (p *downloadPolicy) checkDialed(address, host string) error {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil {
@@ -377,11 +360,6 @@ func newSafeDownloadClient(p *downloadPolicy, timeout time.Duration) *http.Clien
 
 func newSafeDownloadClientWithProxy(p *downloadPolicy, timeout time.Duration, proxy func(*http.Request) (*url.URL, error)) *http.Client {
 	direct := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	dialer := &net.Dialer{
-		Timeout:   30 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Control:   p.control,
-	}
 	// Built from scratch so that nothing an application does to
 	// http.DefaultTransport can bypass the dialer. Keep-alives are off
 	// because the client serves a single download.
@@ -392,9 +370,12 @@ func newSafeDownloadClientWithProxy(p *downloadPolicy, timeout time.Duration, pr
 				return direct.DialContext(ctx, network, address)
 			}
 			host, _ := ctx.Value(downloadHostKey{}).(string)
-			d := *dialer
-			d.Control = func(_, address string, _ syscall.RawConn) error {
-				return p.checkDialed(address, host)
+			d := net.Dialer{
+				Timeout:   30 * time.Second,
+				KeepAlive: 30 * time.Second,
+				Control: func(_, address string, _ syscall.RawConn) error {
+					return p.checkDialed(address, host)
+				},
 			}
 			return d.DialContext(ctx, network, address)
 		},
@@ -461,6 +442,8 @@ func guardedGet(rawURL string, opts PublicDownloadOptions) (*http.Response, stri
 // every redirect, unless the destination is allowed by
 // MESHKIT_ALLOWED_INTERNAL_HOSTS. Cloud metadata addresses stay blocked unless
 // explicitly listed there. HTTP_PROXY, HTTPS_PROXY and NO_PROXY are honored.
+// Behind a proxy the destination host must still resolve locally, or the
+// download is refused.
 // Use it for URLs supplied by users.
 func DownloadFilePublicOnly(filepath string, rawURL string) error {
 	return DownloadFilePublicOnlyWithOptions(filepath, rawURL, PublicDownloadOptions{})

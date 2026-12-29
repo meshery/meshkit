@@ -179,6 +179,8 @@ Intentionally reusable across Meshery services and tools:
   them, stay blocked unless listed explicitly.
   `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are honored; behind a proxy the destination is
   checked by resolving it before the request, and the proxy does the final resolution.
+  The destination host must therefore also resolve locally: without that the download fails,
+  even for an allowlisted host.
   `MESHKIT_DOWNLOAD_TIMEOUT` overrides the 5-minute cap. The rules are documented on the
   functions in [`safe_download.go`](../../utils/safe_download.go).
 - In an archive, `generators/github` converts the files at the top level, each Helm chart once
