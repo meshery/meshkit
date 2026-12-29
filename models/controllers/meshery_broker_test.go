@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/meshery/meshkit/utils"
 	mesherykube "github.com/meshery/meshkit/utils/kubernetes"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -98,6 +99,10 @@ func TestGetEndpointForPortTriesBothServiceNames(t *testing.T) {
 	defer api.Close()
 	// Released only now, so that the API server cannot be given this port.
 	_ = closed.Close()
+	// The host may run something on this port, outside the test's control.
+	if utils.TcpCheck(&utils.HostPort{Address: "host.docker.internal", Port: closedPort}, nil) {
+		t.Skip("host.docker.internal answers on the port that should be closed")
+	}
 
 	config := rest.Config{Host: api.URL}
 	clientset, err := kubernetes.NewForConfig(&config)
@@ -111,5 +116,47 @@ func TestGetEndpointForPortTriesBothServiceNames(t *testing.T) {
 	}
 	if want := listener.Addr().String(); got != want {
 		t.Fatalf("GetEndpointForPort() = %q, want %q", got, want)
+	}
+}
+
+func TestGetEndpointForPortReportsLookupErrors(t *testing.T) {
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedPort := int32(closed.Addr().(*net.TCPAddr).Port)
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/services/meshery-broker") {
+			http.Error(w, "access denied by test", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: "meshery-broker", Namespace: "meshery"},
+			Spec:       corev1.ServiceSpec{ClusterIP: "127.0.0.1", Ports: []corev1.ServicePort{{Name: "monitor", Port: closedPort}}},
+		})
+	}))
+	defer api.Close()
+	_ = closed.Close()
+	if utils.TcpCheck(&utils.HostPort{Address: "host.docker.internal", Port: closedPort}, nil) {
+		t.Skip("host.docker.internal answers on the port that should be closed")
+	}
+
+	config := rest.Config{Host: api.URL}
+	clientset, err := kubernetes.NewForConfig(&config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := NewMesheryBrokerHandler(&mesherykube.Client{RestConfig: config, KubeClient: clientset})
+
+	_, err = broker.(*mesheryBroker).GetEndpointForPort("monitor")
+	if err == nil {
+		t.Fatal("GetEndpointForPort() error = nil")
+	}
+	for _, want := range []string{"meshery-nats", "no reachable endpoint"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("GetEndpointForPort() error = %v, want it to mention %q", err, want)
+		}
 	}
 }
