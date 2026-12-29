@@ -77,7 +77,6 @@ func TestGetEndpointForPortTriesBothServiceNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	closedPort := int32(closed.Addr().(*net.TCPAddr).Port)
-	_ = closed.Close()
 
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/api/v1/namespaces/meshery/services/")
@@ -85,20 +84,20 @@ func TestGetEndpointForPortTriesBothServiceNames(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		address := "127.0.0.2"
 		servicePort := closedPort
 		if name == "meshery-nats" {
-			address = "127.0.0.1"
 			servicePort = port
 		}
 		service := &corev1.Service{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "meshery"},
-			Spec:       corev1.ServiceSpec{ClusterIP: address, Ports: []corev1.ServicePort{{Name: "monitor", Port: servicePort}}},
+			Spec:       corev1.ServiceSpec{ClusterIP: "127.0.0.1", Ports: []corev1.ServicePort{{Name: "monitor", Port: servicePort}}},
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(service)
 	}))
 	defer api.Close()
+	// Released only now, so that the API server cannot be given this port.
+	_ = closed.Close()
 
 	config := rest.Config{Host: api.URL}
 	clientset, err := kubernetes.NewForConfig(&config)
