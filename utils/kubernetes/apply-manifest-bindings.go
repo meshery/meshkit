@@ -1,23 +1,26 @@
 package kubernetes
 
 import (
+	"context"
+	"errors"
+
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/cli-runtime/pkg/resource"
 )
 
 // replaceObject carries forward what the cluster filled in before replacing an existing resource.
-func replaceObject(helper *resource.Helper, namespace, name string, obj runtime.Object) (runtime.Object, error) {
-	if err := keepResourceBinding(helper, namespace, name, obj); err != nil {
+func replaceObject(ctx context.Context, helper *resource.Helper, namespace, name string, obj runtime.Object) (runtime.Object, error) {
+	if err := keepResourceBinding(ctx, helper, namespace, name, obj); err != nil {
 		return nil, err
 	}
-	return helper.Replace(namespace, name, true, obj)
+	return replaceResourceContext(ctx, helper, namespace, name, true, obj)
 }
 
 // keepResourceBinding carries a Kubernetes-assigned binding, and the fields
 // the API server filled in on create, into a replacement when the manifest leaves them
 // out. Explicit values still go to Kubernetes as supplied.
-func keepResourceBinding(helper *resource.Helper, namespace, name string, obj runtime.Object) error {
+func keepResourceBinding(ctx context.Context, helper *resource.Helper, namespace, name string, obj runtime.Object) error {
 	desired, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		return nil
@@ -40,8 +43,11 @@ func keepResourceBinding(helper *resource.Helper, namespace, name string, obj ru
 		return err
 	}
 
-	current, err := helper.Get(namespace, name)
+	current, err := getObjectContext(ctx, helper, namespace, name)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return errors.Join(ctxErr, err)
+		}
 		// Leave a failed lookup to the usual replace path, including when the object was deleted.
 		return nil
 	}
