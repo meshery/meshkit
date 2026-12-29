@@ -1,6 +1,7 @@
 package registration
 
 import (
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -123,6 +124,54 @@ func TestWriteAndReplaceSVGDoesNotFollowDanglingLinksOutOfBaseDir(t *testing.T) 
 			}
 			if files := svgFilesUnder(t, outside); len(files) != 0 {
 				t.Errorf("SVG written through a link outside the base dir: %v", files)
+			}
+		})
+	}
+}
+
+func TestWriteAndReplaceSVGReportsSkippedWrites(t *testing.T) {
+	blockers := map[string]func(root, modelDir string) error{
+		"file in place of a directory": func(_, modelDir string) error {
+			return os.WriteFile(modelDir, nil, 0o644)
+		},
+		"link out of the base dir": func(root, modelDir string) error {
+			return os.Symlink(root, modelDir)
+		},
+		"dangling link": func(root, modelDir string) error {
+			return os.Symlink(filepath.Join(root, "missing"), modelDir)
+		},
+	}
+	for name, block := range blockers {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			baseDir := filepath.Join(root, "svg")
+			if err := os.MkdirAll(baseDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := block(root, filepath.Join(baseDir, "model")); err != nil {
+				t.Skipf("cannot set up: %v", err)
+			}
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stdout := os.Stdout
+			os.Stdout = w
+			t.Cleanup(func() { os.Stdout = stdout })
+			color, _, _ := WriteAndReplaceSVGWithFileSystemPath("<svg/>", "", "", baseDir, "model", "pod", false)
+			os.Stdout = stdout
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			output, err := io.ReadAll(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if color != "" {
+				t.Errorf("expected no SVG path, got %q", color)
+			}
+			if !strings.Contains(string(output), "skipping SVG write") || !strings.Contains(string(output), filepath.Join("svg", "model")) {
+				t.Errorf("expected the skip and its path to be reported, got %q", output)
 			}
 		})
 	}

@@ -29,7 +29,9 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 	}()
 	if svgColor != "" {
 		path := filepath.Join(baseDir, dirname, "color")
-		if !isWithinBaseDir(baseDir, path) {
+		filePath := filepath.Join(path, filename+"-color.svg")
+		if err := checkWithinBaseDir(baseDir, filePath); err != nil {
+			fmt.Printf("skipping SVG write to %q: %v\n", filePath, err)
 			return
 		}
 		err := os.MkdirAll(path, 0777)
@@ -39,10 +41,6 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 		}
 		successCreatingDirectory = true
 
-		filePath := filepath.Join(path, filename+"-color.svg")
-		if !isWithinBaseDir(baseDir, filePath) {
-			return
-		}
 		f, err := os.Create(filePath)
 		if err != nil {
 			fmt.Println(err)
@@ -58,7 +56,9 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 	}
 	if svgWhite != "" {
 		path := filepath.Join(baseDir, dirname, "white")
-		if !isWithinBaseDir(baseDir, path) {
+		filePath := filepath.Join(path, filename+"-white.svg")
+		if err := checkWithinBaseDir(baseDir, filePath); err != nil {
+			fmt.Printf("skipping SVG write to %q: %v\n", filePath, err)
 			return
 		}
 		err := os.MkdirAll(path, 0777)
@@ -68,10 +68,6 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 		}
 		successCreatingDirectory = true
 
-		filePath := filepath.Join(path, filename+"-white.svg")
-		if !isWithinBaseDir(baseDir, filePath) {
-			return
-		}
 		f, err := os.Create(filePath)
 		if err != nil {
 			fmt.Println(err)
@@ -87,7 +83,9 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 	}
 	if svgComplete != "" {
 		path := filepath.Join(baseDir, dirname, "complete")
-		if !isWithinBaseDir(baseDir, path) {
+		filePath := filepath.Join(path, filename+"-complete.svg")
+		if err := checkWithinBaseDir(baseDir, filePath); err != nil {
+			fmt.Printf("skipping SVG write to %q: %v\n", filePath, err)
 			return
 		}
 		err := os.MkdirAll(path, 0777)
@@ -97,10 +95,6 @@ func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string
 		}
 		successCreatingDirectory = true
 
-		filePath := filepath.Join(path, filename+"-complete.svg")
-		if !isWithinBaseDir(baseDir, filePath) {
-			return
-		}
 		f, err := os.Create(filePath)
 		if err != nil {
 			fmt.Println(err)
@@ -138,31 +132,35 @@ func isSinglePathSegment(name string) bool {
 	return filepath.Base(name) == name
 }
 
-// isWithinBaseDir reports whether target resolves inside baseDir. Both paths
-// are cleaned and made absolute, and symbolic links are resolved on the deepest
-// existing ancestor, so a link inside baseDir that points elsewhere is caught.
-func isWithinBaseDir(baseDir, target string) bool {
+// checkWithinBaseDir returns an error unless target resolves inside baseDir.
+// Both paths are cleaned and made absolute, and symbolic links are resolved on
+// the deepest existing ancestor, so a link inside baseDir that points elsewhere
+// is caught.
+func checkWithinBaseDir(baseDir, target string) error {
 	absBase, err := filepath.Abs(baseDir)
 	if err != nil {
-		return false
+		return err
 	}
 	absTarget, err := filepath.Abs(target)
 	if err != nil {
-		return false
+		return err
 	}
 	realBase, err := resolveExistingPrefix(absBase)
 	if err != nil {
-		return false
+		return err
 	}
 	realTarget, err := resolveExistingPrefix(absTarget)
 	if err != nil {
-		return false
+		return err
 	}
 	rel, err := filepath.Rel(realBase, realTarget)
 	if err != nil {
-		return false
+		return err
 	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("path resolves outside the SVG directory %q", baseDir)
+	}
+	return nil
 }
 
 // resolveExistingPrefix resolves symbolic links in the deepest ancestor of
