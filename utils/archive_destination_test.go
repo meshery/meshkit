@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	mesherrors "github.com/meshery/meshkit/errors"
@@ -81,6 +82,51 @@ func TestExtractRejectsSymlinkDestination(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(parent, "dest", "f")); err != nil {
 				t.Errorf("extracted file: %v", err)
+			}
+		})
+	}
+}
+
+func TestExtractDestinationParentTraversalAfterSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows path cleaning resolves parent components differently")
+	}
+	tarPath := buildTarGz(t, []tarSpec{{name: "f", body: "tar"}})
+	zipPath := buildZip(t, []zipSpec{{name: "f", body: "zip"}})
+	for _, format := range []string{"tar", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			base := t.TempDir()
+			real := filepath.Join(base, "real")
+			if err := os.MkdirAll(filepath.Join(real, "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(base, "parent")
+			if err := os.Symlink(filepath.Join(real, "sub"), link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			extract := func(dest string) error {
+				if format == "tar" {
+					return ExtractTarGz(dest, tarPath)
+				}
+				return ExtractZip(dest, zipPath)
+			}
+			sep := string(os.PathSeparator)
+			dest := link + sep + ".." + sep + "dest"
+			if err := extract(dest); err != nil {
+				t.Fatalf("extract into %q: %v", dest, err)
+			}
+			if _, err := os.Stat(filepath.Join(real, "dest", "f")); err != nil {
+				t.Fatal(err)
+			}
+			finalLink := filepath.Join(real, "final")
+			if err := os.Symlink(filepath.Join(real, "dest"), finalLink); err != nil {
+				t.Fatal(err)
+			}
+			for _, suffix := range []string{"", sep, sep + ".", sep + "." + sep} {
+				err := extract(link + sep + ".." + sep + "final" + suffix)
+				if got := mesherrors.GetCode(err); err == nil || got != ErrUnsafeArchiveEntryCode {
+					t.Errorf("symlink destination with suffix %q: code = %q, err = %v", suffix, got, err)
+				}
 			}
 		})
 	}

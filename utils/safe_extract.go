@@ -119,14 +119,33 @@ type archiveExtractor struct {
 	total     int64
 }
 
-func newArchiveExtractor(dest string, limits ExtractLimits, skipLinks bool) (*archiveExtractor, error) {
-	// Clean removes trailing separators, which would make Lstat follow a
-	// final-component symbolic link. Symbolic links in parent directories are
-	// allowed, since only the destination itself belongs to this extraction.
-	check := filepath.Clean(dest)
-	if dest == "" {
-		check = dest
+// destinationCheckPath removes trailing separators and "." components, which
+// would make Lstat follow a final-component symbolic link. It leaves the rest
+// of the path as given so that ".." components are resolved by the filesystem,
+// as MkdirAll and OpenRoot resolve them. Symbolic links in parent directories
+// are allowed.
+func destinationCheckPath(dest string) string {
+	volume := len(filepath.VolumeName(dest))
+	for len(dest) > volume {
+		last := len(dest) - 1
+		if os.IsPathSeparator(dest[last]) {
+			if last == volume {
+				break // Keep the filesystem or volume root.
+			}
+			dest = dest[:last]
+			continue
+		}
+		if dest[last] == '.' && last > volume && os.IsPathSeparator(dest[last-1]) {
+			dest = dest[:last]
+			continue
+		}
+		break
 	}
+	return dest
+}
+
+func newArchiveExtractor(dest string, limits ExtractLimits, skipLinks bool) (*archiveExtractor, error) {
+	check := destinationCheckPath(dest)
 	if info, err := os.Lstat(check); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return nil, ErrUnsafeArchiveEntry(dest, "destination directory is a symbolic link")
