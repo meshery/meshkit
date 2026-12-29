@@ -1,10 +1,12 @@
 package registry
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/gofrs/uuid"
 	"github.com/meshery/meshkit/database"
+	meshkiterrors "github.com/meshery/meshkit/errors"
 	models "github.com/meshery/meshkit/models/meshmodel/core/v1beta1"
 	"github.com/meshery/meshkit/models/meshmodel/entity"
 	"github.com/meshery/schemas/models/v1beta1"
@@ -123,4 +125,12 @@ func TestGetRegistrants_PaginationFilterAndPolicies(t *testing.T) {
 	var nilRM *RegistryManager
 	_, _, err = nilRM.GetRegistrants(&models.HostFilter{})
 	require.Error(t, err)
+}
+
+// A failed lookup by ID is not an unsupported host, so the two must not share a code.
+func TestErrGetByIdHasItsOwnCode(t *testing.T) {
+	cause := errors.New("record not found")
+	assert.Equal(t, ErrGetByIdCode, meshkiterrors.GetCode(ErrGetById(cause, "some-id")))
+	assert.Equal(t, ErrUnknownHostCode, meshkiterrors.GetCode(ErrUnknownHost(cause)))
+	assert.NotEqual(t, ErrUnknownHostCode, ErrGetByIdCode)
 }

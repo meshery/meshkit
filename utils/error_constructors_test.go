@@ -62,7 +62,7 @@ func TestErrorConstructorsExposeExpectedCodes(t *testing.T) {
 		{"google sheet service", ErrGoogleSheetSRV(testErr), ErrGoogleSheetSRVCode},
 		{"writing into file", ErrWritingIntoFile(testErr, "artifact"), ErrWritingIntoFileCode},
 		{"invalid protocol", ErrInvalidProtocol, ErrInvalidProtocolCode},
-		{"extract type", ErrExtractType, ErrUnmarshalTypeCode},
+		{"extract type", ErrExtractType, ErrExtractTypeCode},
 		{"invalid schema version", ErrInvalidSchemaVersion, ErrInvalidSchemaVersionCode},
 	}
 

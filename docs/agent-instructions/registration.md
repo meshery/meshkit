@@ -46,7 +46,9 @@ holds that invariant; it fails against any schemas release without #1455.
 
 Registration code is intentionally permissive on input shape:
 
-- Directory import recursively unwraps nested zip/tar/OCI content.
+- Directory import recursively unwraps nested zip/tar/OCI content. Permissiveness does not
+  extend to unsafe or oversized archive entries; see `ExtractZipWithLimits` in
+  `utils/unarchive.go` (OCI layers skip symbolic links instead of rejecting them).
 - YAML is normalized to JSON before entity detection and unmarshal.
 - Registration accepts both legacy and canonical schema-version strings for models,
   components, and relationships where compatibility is required. Regression coverage

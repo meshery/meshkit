@@ -170,8 +170,8 @@ func TestGenerateCompFromGitHub(t *testing.T) {
 }
 
 // TestGenerateCompFromGitHub_GitSource reads the repository's releases page on
-// github.com and clones the repository to generate components from an archive of
-// CRDs in it.
+// github.com and clones the repository to generate components from an archive in
+// it, which has a chart with two CRDs at its root.
 func TestGenerateCompFromGitHub_GitSource(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
@@ -180,7 +180,7 @@ func TestGenerateCompFromGitHub_GitSource(t *testing.T) {
 	testGenerateComponents(t, GitHubPackageManager{
 		PackageName: "acm-controller",
 		SourceURL:   "git://github.com/MUzairS15/WASM-filters/main/chart.tar.gz",
-	}, 14)
+	}, 2)
 }
 
 func testGenerateComponents(t *testing.T, ghPackageManager GitHubPackageManager, want int) {

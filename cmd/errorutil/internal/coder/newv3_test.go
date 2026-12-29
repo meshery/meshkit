@@ -135,7 +135,7 @@ func TestMixedPackageUpdateAndAnalyze(t *testing.T) {
 
 	// update allocates the four placeholder codes. The only findings are the placeholders seen as duplicates
 	// before allocation, which every update of a fresh package reports.
-	if err := walkSummarizeExport(flags, true, false); err != nil {
+	if err := walkSummarizeExport(flags, true, false, false); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 	for _, f := range findings(hook) {
@@ -164,7 +164,7 @@ func TestMixedPackageUpdateAndAnalyze(t *testing.T) {
 
 	// analyze of the updated package: no findings at all.
 	hook.Reset()
-	if err := walkSummarizeExport(flags, false, false); err != nil {
+	if err := walkSummarizeExport(flags, false, false, false); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
 	if f := findings(hook); len(f) != 0 {
@@ -356,7 +356,7 @@ func TestInvalidNewV3DefinitionsAreFindings(t *testing.T) {
 			hook := logtest.NewGlobal()
 			defer hook.Reset()
 			invalidNames := []string{"ErrBadPolicyCode", "ErrCausesVarCode", "ErrConflictCode", "ErrDescVarCode", "ErrNilCausesCode", "ErrNoActionCode", "ErrNonLiteralCode", "ErrRuntimeDescCode", "ErrUnkeyedCode", "ErrUnknownVarCode"}
-			err := walkSummarizeExport(flags, update, false)
+			err := walkSummarizeExport(flags, update, false, false)
 			if err == nil {
 				t.Fatal("walkSummarizeExport succeeded with invalid NewV3 definitions, want an error")
 			}

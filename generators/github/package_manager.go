@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 
+	meshkiterrors "github.com/meshery/meshkit/errors"
 	"github.com/meshery/meshkit/generators/models"
 	"github.com/meshery/meshkit/utils/walker"
 )
@@ -31,6 +32,10 @@ func (ghpm GitHubPackageManager) GetPackage() (models.Package, error) {
 	}
 	ghPackage, err := downloader.GetContent()
 	if err != nil {
+		// ErrGenerateGitHubPackage keeps only the text of an error, not its code.
+		if meshkiterrors.GetCode(err) == ErrNoComponentsInArchiveCode {
+			return nil, err
+		}
 		return nil, ErrGenerateGitHubPackage(err, ghpm.PackageName)
 	}
 	return ghPackage, nil
