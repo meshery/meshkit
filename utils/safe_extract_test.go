@@ -665,3 +665,69 @@ func TestExtractPathDepthLimit(t *testing.T) {
 		})
 	}
 }
+
+// ExtractFile skips links, and nothing is written through a skipped one.
+func TestExtractFileSkipsLinks(t *testing.T) {
+	const body = "ok"
+	for name, build := range map[string]func(outside string) string{
+		"tar.gz": func(outside string) string {
+			return buildTarGz(t, []tarSpec{
+				{name: "link", typeflag: tar.TypeSymlink, linkname: outside},
+				{name: "link/file.txt", body: body},
+				{name: "ok.txt", body: body},
+			})
+		},
+		"zip": func(outside string) string {
+			return buildZip(t, []zipSpec{
+				{name: "link", body: outside, mode: os.ModeSymlink | 0o777},
+				{name: "link/file.txt", body: body},
+				{name: "ok.txt", body: body},
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dest, outside := outsideFixture(t)
+			if err := ExtractFile(build(outside), dest); err != nil {
+				t.Fatalf("ExtractFile() error = %v", err)
+			}
+			if info, err := os.Lstat(filepath.Join(dest, "link")); err != nil || !info.IsDir() {
+				t.Errorf("link: info = %v, err = %v, want a plain folder", info, err)
+			}
+			for _, file := range []string{"ok.txt", filepath.Join("link", "file.txt")} {
+				if got, err := os.ReadFile(filepath.Join(dest, file)); err != nil || string(got) != body {
+					t.Errorf("%s = %q, %v, want %q", file, got, err, body)
+				}
+			}
+			assertOutsideEmpty(t, outside)
+		})
+	}
+}
+
+func TestExtractFileReadsCompressOutputWithSymlinks(t *testing.T) {
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "model.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("model.json", filepath.Join(src, "link.json")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	var buf bytes.Buffer
+	if err := Compress(src, &buf); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "model.tar.gz")
+	if err := os.WriteFile(archive, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := t.TempDir()
+	if err := ExtractFile(archive, dest); err != nil {
+		t.Fatalf("ExtractFile() error = %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "model.json")); err != nil || string(got) != "{}" {
+		t.Errorf("model.json = %q, %v", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "link.json")); !os.IsNotExist(err) {
+		t.Errorf("link.json: err = %v, want it skipped", err)
+	}
+}

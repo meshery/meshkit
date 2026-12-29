@@ -74,10 +74,8 @@ func (u URL) GetContent() (models.Package, error) {
 }
 
 func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error {
-	extract := utils.ExtractTarGz
-	if utils.IsZip(downloadfilePath) || isEmptyZip(downloadfilePath) {
-		extract = utils.ExtractZip
-	} else if !utils.IsTarGz(downloadfilePath) {
+	emptyZip := isEmptyZip(downloadfilePath)
+	if !emptyZip && !utils.IsZip(downloadfilePath) && !utils.IsTarGz(downloadfilePath) {
 		// If it is not an archive/zip, then the file itself is to be processed.
 		return utils.ProcessContent(downloadfilePath, func(path string) error {
 			return helm.ConvertToK8sManifest(path, "", w)
@@ -91,8 +89,11 @@ func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error
 	if err != nil {
 		return utils.ErrCreateDir(err, downloadDirPath)
 	}
-	if err := extract(unpackDirPath, downloadfilePath); err != nil {
-		return err
+	// An empty zip has nothing to extract, and ExtractFile does not recognize it.
+	if !emptyZip {
+		if err := utils.ExtractFile(downloadfilePath, unpackDirPath); err != nil {
+			return err
+		}
 	}
 	return convertArchive(w, unpackDirPath)
 }

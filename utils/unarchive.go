@@ -82,6 +82,10 @@ func ExtractZip(path, artifactPath string) error {
 // destination context and keeps the specific code (ErrUnsafeArchivePathCode,
 // ErrUnsafeArchiveEntryCode or ErrArchiveLimitExceededCode).
 func ExtractZipWithLimits(path, artifactPath string, limits ExtractLimits) error {
+	return extractZipFile(path, artifactPath, limits, false)
+}
+
+func extractZipFile(path, artifactPath string, limits ExtractLimits, skipLinks bool) error {
 	zipReader, err := zip.OpenReader(artifactPath)
 	if err != nil {
 		return ErrExtractZip(err, path)
@@ -89,7 +93,7 @@ func ExtractZipWithLimits(path, artifactPath string, limits ExtractLimits) error
 	defer func() {
 		_ = zipReader.Close()
 	}()
-	if err := ExtractZipReader(path, &zipReader.Reader, limits); err != nil {
+	if err := extractZipReader(path, &zipReader.Reader, limits, skipLinks); err != nil {
 		return ErrExtractZip(err, path)
 	}
 	return nil
@@ -98,7 +102,11 @@ func ExtractZipWithLimits(path, artifactPath string, limits ExtractLimits) error
 // ExtractZipReader extracts an already opened zip archive into path with the
 // same protections as ExtractZipWithLimits.
 func ExtractZipReader(path string, zipReader *zip.Reader, limits ExtractLimits) error {
-	ex, err := newArchiveExtractor(path, limits, false)
+	return extractZipReader(path, zipReader, limits, false)
+}
+
+func extractZipReader(path string, zipReader *zip.Reader, limits ExtractLimits, skipLinks bool) error {
+	ex, err := newArchiveExtractor(path, limits, skipLinks)
 	if err != nil {
 		return err
 	}
@@ -125,6 +133,9 @@ func extractZipEntry(ex *archiveExtractor, file *zip.File, buffer []byte) error 
 	case mode.IsDir():
 		return ex.writeDir(file.Name, mode)
 	case mode&os.ModeSymlink != 0:
+		if ex.skipLinks {
+			return nil
+		}
 		return ErrUnsafeArchiveEntry(file.Name, "symbolic link entries are not extracted")
 	case !mode.IsRegular():
 		return ErrUnsafeArchiveEntry(file.Name, fmt.Sprintf("unsupported zip entry type %s", mode.Type()))
@@ -156,6 +167,10 @@ func ExtractTarGz(path, downloadfilePath string) error {
 // downloadfilePath into path with the same protections and error codes as
 // ExtractZipWithLimits.
 func ExtractTarGzWithLimits(path, downloadfilePath string, limits ExtractLimits) error {
+	return extractTarGzFile(path, downloadfilePath, limits, false)
+}
+
+func extractTarGzFile(path, downloadfilePath string, limits ExtractLimits, skipLinks bool) error {
 	gzipStream, err := os.Open(downloadfilePath)
 	if err != nil {
 		return ErrReadFile(err, downloadfilePath)
@@ -163,7 +178,7 @@ func ExtractTarGzWithLimits(path, downloadfilePath string, limits ExtractLimits)
 	defer func() {
 		_ = gzipStream.Close()
 	}()
-	if err := ExtractTarStream(path, gzipStream, true, limits); err != nil {
+	if err := extractTarStream(path, gzipStream, true, limits, skipLinks); err != nil {
 		return ErrExtractTarXZ(err, path)
 	}
 	return nil

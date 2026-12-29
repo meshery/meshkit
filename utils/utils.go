@@ -612,11 +612,16 @@ func YAMLToJSON(content []byte) ([]byte, error) {
 	}
 	return content, nil
 }
+
+// ExtractFile extracts the zip or gzip-compressed tar archive at filePath into
+// destDir with the default limits. Symbolic links are skipped, so an archive
+// made by Compress from a folder with links can be extracted. ExtractZip and
+// ExtractTarGz refuse such an archive.
 func ExtractFile(filePath string, destDir string) error {
 	if IsTarGz(filePath) {
-		return ExtractTarGz(destDir, filePath)
+		return extractTarGzFile(destDir, filePath, DefaultExtractLimits(), true)
 	} else if IsZip(filePath) {
-		return ExtractZip(destDir, filePath)
+		return extractZipFile(destDir, filePath, DefaultExtractLimits(), true)
 	}
 	return ErrExtractType
 }

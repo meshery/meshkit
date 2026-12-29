@@ -1,8 +1,11 @@
 package github
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
+	"errors"
 	"io/fs"
 	"math/rand"
 	"net/http"
@@ -361,5 +364,60 @@ func TestConvertArchiveReportsAFileItCannotOpen(t *testing.T) {
 	}
 	if manifest.Len() != 0 {
 		t.Errorf("convertArchive wrote %q, want nothing", manifest.String())
+	}
+}
+
+// Repositories commit symlinks, and GitHub keeps them in its archives. One link
+// must not fail the archive.
+func TestProcessContentSkipsLinksInArchives(t *testing.T) {
+	var tarball bytes.Buffer
+	gw := gzip.NewWriter(&tarball)
+	tw := tar.NewWriter(gw)
+	for _, h := range []*tar.Header{
+		{Name: "repo/link.yaml", Typeflag: tar.TypeSymlink, Linkname: "widget.yaml"},
+		{Name: "repo/widget.yaml", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(widgetCRD))},
+	} {
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tw.Write([]byte(widgetCRD)); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(tw.Close(), gw.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	var zipped bytes.Buffer
+	zw := zip.NewWriter(&zipped)
+	link := &zip.FileHeader{Name: "repo/link.yaml"}
+	link.SetMode(os.ModeSymlink | 0o777)
+	w, err := zw.CreateHeader(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("widget.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if w, err = zw.Create("repo/widget.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(widgetCRD)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, download := range map[string][]byte{"tar.gz": tarball.Bytes(), "zip": zipped.Bytes()} {
+		t.Run(name, func(t *testing.T) {
+			manifest, _, err := processDownload(t, download)
+			if err != nil {
+				t.Fatalf("ProcessContent() error = %v", err)
+			}
+			if got := strings.Count(string(manifest), "kind: CustomResourceDefinition"); got != 1 {
+				t.Errorf("manifest has %d CRDs, want 1:\n%s", got, manifest)
+			}
+		})
 	}
 }
