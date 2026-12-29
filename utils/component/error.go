@@ -3,13 +3,14 @@ package component
 import "github.com/meshery/meshkit/errors"
 
 const (
-	ErrCrdGenerateCode  = "meshkit-11155"
-	ErrDefinitionCode   = "meshkit-11156"
-	ErrGetSchemaCode    = "meshkit-11157"
-	ErrUpdateSchemaCode = "meshkit-11158"
+	ErrCrdGenerateCode    = "meshkit-11155"
+	ErrDefinitionCode     = "meshkit-11156"
+	ErrGetSchemaCode      = "meshkit-11157"
+	ErrUpdateSchemaCode   = "meshkit-11158"
+	ErrNoSchemasFoundCode = "meshkit-11395"
 )
 
-var ErrNoSchemasFound = errors.New(ErrGetSchemaCode, errors.Alert, []string{"Could not get schema for the given openapi spec"}, []string{"The OpenAPI spec doesn't include \"components.schemas\" path"}, []string{"The spec doesn't have include any schema"}, []string{"Verify the spec has valid schema."})
+var ErrNoSchemasFound = errors.New(ErrNoSchemasFoundCode, errors.Alert, []string{"Could not get schema for the given openapi spec"}, []string{"The OpenAPI spec doesn't include \"components.schemas\" path"}, []string{"The spec doesn't have include any schema"}, []string{"Verify the spec has valid schema."})
 
 // No reference usage found. Also check in adapters before deleting
 func ErrCrdGenerate(err error) error {
