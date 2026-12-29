@@ -227,6 +227,15 @@ func (mb *mesheryBroker) GetEndpointForPort(portName string) (string, error) {
 			continue
 		}
 		found = true
+		// Probe each discovered Service the same way the data connection does
+		// (see GetBrokerEndpoint), so a status check reflects the data path.
+		// Candidates follow common deployment locations, in order:
+		//   1. internal             — Meshery running in-cluster
+		//   2. external             — Meshery out-of-cluster, broker exposed (NodePort/LB)
+		//   3. host.docker.internal — Meshery in Docker Desktop reaching the host
+		//   4. API server host      — reuse the kube API host with the broker port
+		// This order prefers the in-cluster endpoint and tries Docker/API-host
+		// fallbacks before reporting that the broker is not connected.
 		candidates := []*utils.HostPort{endpoint.Internal, endpoint.External}
 		var port int32
 		if endpoint.External != nil && endpoint.External.Port != 0 {
