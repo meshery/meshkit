@@ -12,14 +12,14 @@ import (
 // ExtractLimits bounds the work an archive extraction may do, so that a small
 // archive cannot expand into an unbounded amount of data or files.
 //
-// A zero field selects the corresponding default. A negative field disables
-// that particular limit.
+// A field that is zero or negative selects the corresponding default.
 type ExtractLimits struct {
 	// MaxFileSize is the largest number of bytes a single extracted file may contain.
 	MaxFileSize int64
 	// MaxTotalSize is the largest total number of bytes all extracted files may contain.
 	MaxTotalSize int64
-	// MaxEntries is the largest number of archive entries that may be processed.
+	// MaxEntries bounds the archive entries processed plus the directories
+	// created for them, including implicit parent directories.
 	MaxEntries int
 }
 
@@ -41,13 +41,13 @@ func DefaultExtractLimits() ExtractLimits {
 }
 
 func (l ExtractLimits) withDefaults() ExtractLimits {
-	if l.MaxFileSize == 0 {
+	if l.MaxFileSize <= 0 {
 		l.MaxFileSize = DefaultMaxExtractFileSize
 	}
-	if l.MaxTotalSize == 0 {
+	if l.MaxTotalSize <= 0 {
 		l.MaxTotalSize = DefaultMaxExtractTotalSize
 	}
-	if l.MaxEntries == 0 {
+	if l.MaxEntries <= 0 {
 		l.MaxEntries = DefaultMaxExtractEntries
 	}
 	return l
@@ -137,10 +137,10 @@ func (e *archiveExtractor) close() {
 	_ = e.root.Close()
 }
 
-func (e *archiveExtractor) countEntry(name string) error {
-	e.entries++
-	if e.limits.MaxEntries >= 0 && e.entries > e.limits.MaxEntries {
-		return ErrArchiveLimitExceeded(name, fmt.Sprintf("archive has more than %d entries", e.limits.MaxEntries))
+func (e *archiveExtractor) countEntries(name string, n int) error {
+	e.entries += n
+	if e.entries > e.limits.MaxEntries {
+		return ErrArchiveLimitExceeded(name, fmt.Sprintf("archive has more than %d entries and created directories", e.limits.MaxEntries))
 	}
 	return nil
 }
@@ -158,30 +158,25 @@ func (e *archiveExtractor) relPath(name string) (string, error) {
 	return rel, nil
 }
 
-// checkNoSymlinkParents walks each existing component of rel below dest and
-// fails if any of them is a symbolic link or is not a directory. The final
-// component is included when includeLast is true.
-func (e *archiveExtractor) checkNoSymlinkParents(name, rel string, includeLast bool) error {
+// mkdirAll creates rel and its parents, refusing to descend through symlinks.
+// Every directory it has to create counts against the entry limit.
+func (e *archiveExtractor) mkdirAll(name, rel string, perm os.FileMode) error {
 	if rel == "." {
 		return nil
 	}
 	parts := strings.Split(rel, string(filepath.Separator))
-	if !includeLast {
-		parts = parts[:len(parts)-1]
-	}
 	cur := ""
-	for _, part := range parts {
-		if cur == "" {
-			cur = part
-		} else {
-			cur = filepath.Join(cur, part)
-		}
+	for i, part := range parts {
+		cur = filepath.Join(cur, part)
 		info, err := e.root.Lstat(cur)
 		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
+			if !os.IsNotExist(err) {
+				return err
 			}
-			return err
+			if err := e.countEntries(name, len(parts)-i); err != nil {
+				return err
+			}
+			break
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return ErrUnsafeArchiveEntry(name, "path passes through a symbolic link in the destination")
@@ -189,17 +184,6 @@ func (e *archiveExtractor) checkNoSymlinkParents(name, rel string, includeLast b
 		if !info.IsDir() {
 			return ErrUnsafeArchiveEntry(name, fmt.Sprintf("%q in the destination is not a directory", cur))
 		}
-	}
-	return nil
-}
-
-// mkdirAll creates rel and its parents, refusing to descend through symlinks.
-func (e *archiveExtractor) mkdirAll(name, rel string, perm os.FileMode) error {
-	if err := e.checkNoSymlinkParents(name, rel, true); err != nil {
-		return err
-	}
-	if rel == "." {
-		return nil
 	}
 	return e.root.MkdirAll(rel, perm)
 }
@@ -276,26 +260,16 @@ type limitReader struct {
 func (l *limitReader) Read(p []byte) (int, error) {
 	// Offer at most one byte past the tightest remaining limit, so the byte
 	// that crosses a limit is detected without writing a whole buffer past it.
-	maxLen := int64(len(p))
-	if l.limit >= 0 {
-		maxLen = min(maxLen, l.limit-l.read+1)
-	}
-	if l.totalLimit >= 0 {
-		maxLen = min(maxLen, l.totalLimit-*l.total+1)
-	}
-	if maxLen <= 0 {
-		maxLen = 1
-	}
-	if maxLen < int64(len(p)) {
-		p = p[:maxLen]
+	if remaining := min(l.limit-l.read, l.totalLimit-*l.total); remaining >= 0 && remaining < int64(len(p)) {
+		p = p[:remaining+1]
 	}
 	n, err := l.r.Read(p)
 	l.read += int64(n)
 	*l.total += int64(n)
-	if l.limit >= 0 && l.read > l.limit {
+	if l.read > l.limit {
 		return n, ErrArchiveLimitExceeded(l.name, fmt.Sprintf("file exceeds the per-file extraction limit of %d bytes", l.limit))
 	}
-	if l.totalLimit >= 0 && *l.total > l.totalLimit {
+	if *l.total > l.totalLimit {
 		return n, ErrArchiveLimitExceeded(l.name, fmt.Sprintf("archive exceeds the total extraction limit of %d bytes", l.totalLimit))
 	}
 	return n, err

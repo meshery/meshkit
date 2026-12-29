@@ -74,7 +74,7 @@ func ExtractZip(path, artifactPath string) error {
 // hard links and special files. Entries are never written through a symbolic
 // link that already exists in path. File modes lose their setuid, setgid and
 // sticky bits. Extraction stops with an error when an entry, the total output
-// or the entry count exceeds limits.
+// or the count of entries and created directories exceeds limits.
 func ExtractZipWithLimits(path, artifactPath string, limits ExtractLimits) error {
 	zipReader, err := zip.OpenReader(artifactPath)
 	if err != nil {
@@ -99,7 +99,7 @@ func ExtractZipReader(path string, zipReader *zip.Reader, limits ExtractLimits) 
 
 	buffer := make([]byte, 1<<4)
 	for _, file := range zipReader.File {
-		if err := ex.countEntry(file.Name); err != nil {
+		if err := ex.countEntries(file.Name, 1); err != nil {
 			return err
 		}
 		if err := extractZipEntry(ex, file, buffer); err != nil {
@@ -122,7 +122,7 @@ func extractZipEntry(ex *archiveExtractor, file *zip.File, buffer []byte) error 
 	case !mode.IsRegular():
 		return ErrUnsafeArchiveEntry(file.Name, fmt.Sprintf("unsupported zip entry type %s", mode.Type()))
 	}
-	if ex.limits.MaxFileSize >= 0 && file.UncompressedSize64 > uint64(ex.limits.MaxFileSize) {
+	if file.UncompressedSize64 > uint64(ex.limits.MaxFileSize) {
 		return ErrArchiveLimitExceeded(file.Name, fmt.Sprintf("file exceeds the per-file extraction limit of %d bytes", ex.limits.MaxFileSize))
 	}
 
@@ -203,7 +203,7 @@ func extractTarStream(path string, reader io.Reader, gzipped bool, limits Extrac
 		if err != nil {
 			return err
 		}
-		if err := ex.countEntry(header.Name); err != nil {
+		if err := ex.countEntries(header.Name, 1); err != nil {
 			return err
 		}
 		if err := extractTarEntry(ex, header, tarReader); err != nil {
@@ -218,10 +218,10 @@ func extractTarEntry(ex *archiveExtractor, header *tar.Header, tarReader *tar.Re
 	switch header.Typeflag {
 	case tar.TypeDir:
 		return ex.writeDir(header.Name, mode)
-	case tar.TypeXGlobalHeader:
+	case tar.TypeXGlobalHeader, tar.TypeXHeader:
 		return nil
 	case tar.TypeReg, tar.TypeGNUSparse:
-		if ex.limits.MaxFileSize >= 0 && header.Size > ex.limits.MaxFileSize {
+		if header.Size > ex.limits.MaxFileSize {
 			return ErrArchiveLimitExceeded(header.Name, fmt.Sprintf("file exceeds the per-file extraction limit of %d bytes", ex.limits.MaxFileSize))
 		}
 		return ex.writeFile(header.Name, mode, tarReader, func(dst io.Writer, src io.Reader, _ []byte) (int64, error) {

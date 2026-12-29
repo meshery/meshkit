@@ -548,3 +548,48 @@ func TestExtractRejectsFileInDirectoryPosition(t *testing.T) {
 		t.Fatalf("code = %q, err = %v", code, err)
 	}
 }
+
+func TestExtractCountsCreatedDirectories(t *testing.T) {
+	tests := []struct {
+		name    string
+		entries []string
+		limit   int
+		wantErr bool
+	}{
+		{name: "implicit parents exceed limit", entries: []string{"a/b/c/f"}, limit: 3, wantErr: true},
+		{name: "implicit parents within limit", entries: []string{"a/b/c/f"}, limit: 4},
+		{name: "existing parents counted once", entries: []string{"a/f", "a/g"}, limit: 3},
+		{name: "negative limit selects default", entries: []string{strings.Repeat("a/", DefaultMaxExtractEntries) + "f"}, limit: -1, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var tarEntries []tarSpec
+			var zipEntries []zipSpec
+			for _, name := range tt.entries {
+				tarEntries = append(tarEntries, tarSpec{name: name, body: "x"})
+				zipEntries = append(zipEntries, zipSpec{name: name, body: "x"})
+			}
+			limits := ExtractLimits{MaxEntries: tt.limit}
+			check := func(dest string, err error) {
+				t.Helper()
+				if !tt.wantErr {
+					if err != nil {
+						t.Fatalf("extract error = %v", err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "entries") {
+					t.Fatalf("err = %v, want entry limit", err)
+				}
+				assertOutsideEmpty(t, dest)
+			}
+			tarDest, _ := outsideFixture(t)
+			check(tarDest, ExtractTarGzWithLimits(tarDest, buildTarGz(t, tarEntries), limits))
+			// Zip names are limited to 65535 bytes by the format.
+			if len(tt.entries[0]) < 1<<16 {
+				zipDest, _ := outsideFixture(t)
+				check(zipDest, ExtractZipWithLimits(zipDest, buildZip(t, zipEntries), limits))
+			}
+		})
+	}
+}
