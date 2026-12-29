@@ -94,11 +94,14 @@ func (pkg AhPackage) applyModelMetadata(comp *_component.ComponentDefinition) {
 	}
 	comp.Model.Metadata.AdditionalProperties["source_uri"] = pkg.ChartUrl
 	comp.Model.Version = pkg.GetVersion()
-	comp.Model.Name = pkg.Name
+	group, _, found := strings.Cut(comp.Component.Version, "/")
+	if !found {
+		group = ""
+	}
+	comp.Model.Name, comp.Model.DisplayName = component.GroupToModel(group, pkg.Name)
 	comp.Model.Category = category.CategoryDefinition{
 		Name: "",
 	}
-	comp.Model.DisplayName = manifests.FormatToReadableString(comp.Model.Name)
 }
 
 // function that will take the AhPackage as input and give the helm chart url for that package

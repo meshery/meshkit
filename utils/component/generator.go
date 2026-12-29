@@ -63,6 +63,27 @@ var OpenAPISpecPathConfig = CuePathConfig{
 
 var Configs = []CuePathConfig{DefaultPathConfig, DefaultPathConfig2}
 
+// GroupToModel returns the model name/display name for a CRD group, falling back to fallbackName when group is empty.
+func GroupToModel(group, fallbackName string) (modelName, displayName string) {
+	group = strings.TrimSpace(group)
+	if group != "" {
+		parts := strings.Split(group, ".")
+		labels := make([]string, 0, len(parts))
+		for _, part := range parts {
+			if part == "" {
+				continue
+			}
+			labels = append(labels, strings.ToUpper(part[:1])+strings.ToLower(part[1:]))
+		}
+		return group, strings.Join(labels, " ")
+	}
+	display := manifests.FormatToReadableString(fallbackName)
+	if display != "" {
+		display = strings.ToUpper(display[:1]) + display[1:]
+	}
+	return fallbackName, display
+}
+
 // firstVersionPath is the entry of spec.versions the default paths point at.
 const firstVersionPath = "spec.versions[0]"
 

@@ -160,3 +160,53 @@ func TestGenerate(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupToModel(t *testing.T) {
+	tests := []struct {
+		name          string
+		group         string
+		fallback      string
+		expectName    string
+		expectDisplay string
+	}{
+		{
+			name:          "Azure Service Operator monitoring CRD",
+			group:         "monitor.azure.com",
+			fallback:      "azure-service-operator",
+			expectName:    "monitor.azure.com",
+			expectDisplay: "Monitor Azure Com",
+		},
+		{
+			name:          "Kubernetes networking CRD",
+			group:         "networking.k8s.io",
+			fallback:      "kubernetes",
+			expectName:    "networking.k8s.io",
+			expectDisplay: "Networking K8s Io",
+		},
+		{
+			name:          "core Kubernetes resource has no CRD group",
+			group:         "",
+			fallback:      "kubernetes",
+			expectName:    "kubernetes",
+			expectDisplay: "Kubernetes",
+		},
+		{
+			name:          "whitespace-only group falls back to package name",
+			group:         "  ",
+			fallback:      "azure-service-operator",
+			expectName:    "azure-service-operator",
+			expectDisplay: "Azure-service-operator",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			name, display := GroupToModel(tc.group, tc.fallback)
+			if name != tc.expectName {
+				t.Errorf("expected model name '%s', got '%s'", tc.expectName, name)
+			}
+			if display != tc.expectDisplay {
+				t.Errorf("expected display name '%s', got '%s'", tc.expectDisplay, display)
+			}
+		})
+	}
+}

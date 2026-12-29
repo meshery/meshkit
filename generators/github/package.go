@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
 	"github.com/meshery/meshkit/utils/component"
 	"github.com/meshery/meshkit/utils/kubernetes"
-	"github.com/meshery/meshkit/utils/manifests"
 	"github.com/meshery/schemas/models/v1beta1/category"
 	"github.com/meshery/schemas/models/v1beta2/model"
 	_component "github.com/meshery/schemas/models/v1beta3/component"
@@ -106,11 +106,14 @@ func (gp GitHubPackage) GenerateComponents(group string) ([]_component.Component
 
 			comp.Model.Metadata.AdditionalProperties["source_uri"] = gp.SourceURL
 			comp.Model.Version = gp.GetVersion()
-			comp.Model.Name = gp.Name
+			group, _, found := strings.Cut(comp.Component.Version, "/")
+			if !found {
+				group = ""
+			}
+			comp.Model.Name, comp.Model.DisplayName = component.GroupToModel(group, gp.Name)
 			comp.Model.Category = category.CategoryDefinition{
 				Name: "",
 			}
-			comp.Model.DisplayName = manifests.FormatToReadableString(comp.Model.Name)
 			components = append(components, comp)
 		}
 
