@@ -93,7 +93,7 @@ and resources whose mappings are already discoverable do not issue a live CRD
 read or require get permission on the CRD. Successfully written CRDs record the
 server-returned object's served versions and retain publication retries.
 
-Caller cancellation and deadlines apply directly to legacy create, replace,
-delete, and get requests—including rate-limiter waits and `Retry-After` retry
-delays—as well as discovery, preserving caller deadline errors. Existing
-limiter token accounting and configured QPS/burst values are preserved.
+Caller cancellation and deadlines apply directly to discovery and legacy
+create, replace, delete, and get requests—including rate-limiter waits and
+`Retry-After` retry delays—preserving caller deadline errors. Existing limiter
+token accounting and configured QPS/burst values are preserved.

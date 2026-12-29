@@ -7,10 +7,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
+	apidiscoveryv2 "k8s.io/api/apidiscovery/v2"
+	apidiscoveryv2beta1 "k8s.io/api/apidiscovery/v2beta1"
+	kubeerror "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/cli-runtime/pkg/resource"
 	"k8s.io/client-go/discovery"
@@ -18,6 +23,17 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/flowcontrol"
 )
+
+// testRetryBackoff allows package tests to observe client-go Retry-After waits
+// deterministically; it is nil in production.
+var testRetryBackoff func() rest.BackoffManagerWithContext
+
+func withTestBackoff(req *rest.Request) *rest.Request {
+	if testRetryBackoff != nil {
+		return req.BackOffWithContext(testRetryBackoff())
+	}
+	return req
+}
 
 // Bind helper and discovery requests to this call without modifying shared clients.
 type manifestContextTransport struct {
@@ -158,7 +174,10 @@ func manifestClientWithContext(ctx context.Context, client *kubernetes.Clientset
 		scoped.UseLegacyDiscovery = settings.UseLegacyDiscovery
 		scoped.NoPeerDiscovery = settings.NoPeerDiscovery
 	}
-	return &manifestScopedClient{Interface: client, discovery: scoped}, nil
+	return &manifestScopedClient{
+		Interface: client,
+		discovery: &manifestContextDiscovery{DiscoveryClient: scoped, ctx: ctx},
+	}, nil
 }
 
 type manifestScopedClient struct {
@@ -167,6 +186,179 @@ type manifestScopedClient struct {
 }
 
 func (c *manifestScopedClient) Discovery() discovery.DiscoveryInterface { return c.discovery }
+
+// manifestContextDiscovery overrides client-go discovery methods so HTTP requests
+// pass the caller context into Do(ctx), ensuring Retry-After waits honor cancellation.
+type manifestContextDiscovery struct {
+	*discovery.DiscoveryClient
+	ctx context.Context
+}
+
+var (
+	discoveryV2GVK      = schema.GroupVersionKind{Group: "apidiscovery.k8s.io", Version: "v2", Kind: "APIGroupDiscoveryList"}
+	discoveryV2Beta1GVK = schema.GroupVersionKind{Group: "apidiscovery.k8s.io", Version: "v2beta1", Kind: "APIGroupDiscoveryList"}
+)
+
+func (d *manifestContextDiscovery) discoveryAcceptHeader() string {
+	if d.UseLegacyDiscovery {
+		return discovery.AcceptV1
+	}
+	formats := discovery.AcceptV2 + "," + discovery.AcceptV2Beta1 + "," + discovery.AcceptV1
+	if d.NoPeerDiscovery {
+		return discovery.AcceptV2NoPeer + "," + formats
+	}
+	return formats
+}
+
+func (d *manifestContextDiscovery) downloadAggregatedDiscovery(path string) ([]byte, string, error) {
+	var contentType string
+	req := d.RESTClient().Get().AbsPath(path).SetHeader("Accept", d.discoveryAcceptHeader())
+	body, err := withTestBackoff(req).Do(d.ctx).ContentType(&contentType).Raw()
+	return body, contentType, err
+}
+
+func (d *manifestContextDiscovery) decodeDiscovery(body []byte, contentType string) (*metav1.APIGroupList, map[schema.GroupVersion]*metav1.APIResourceList, map[schema.GroupVersion]error, bool, error) {
+	if ok, _ := discovery.ContentTypeIsGVK(contentType, discoveryV2GVK); ok {
+		var aggregated apidiscoveryv2.APIGroupDiscoveryList
+		if err := json.Unmarshal(body, &aggregated); err != nil {
+			return nil, nil, nil, true, err
+		}
+		groups, resources, failed := discovery.SplitGroupsAndResources(aggregated)
+		return groups, resources, failed, true, nil
+	}
+	if ok, _ := discovery.ContentTypeIsGVK(contentType, discoveryV2Beta1GVK); ok {
+		var aggregated apidiscoveryv2beta1.APIGroupDiscoveryList
+		if err := json.Unmarshal(body, &aggregated); err != nil {
+			return nil, nil, nil, true, err
+		}
+		groups, resources, failed := discovery.SplitGroupsAndResourcesV2Beta1(aggregated)
+		return groups, resources, failed, true, nil
+	}
+	return nil, nil, map[schema.GroupVersion]error{}, false, nil
+}
+
+func (d *manifestContextDiscovery) downloadLegacy() (*metav1.APIGroupList, map[schema.GroupVersion]*metav1.APIResourceList, map[schema.GroupVersion]error, error) {
+	body, contentType, err := d.downloadAggregatedDiscovery("/api")
+	if err != nil {
+		if kubeerror.IsNotFound(err) {
+			return &metav1.APIGroupList{}, map[schema.GroupVersion]*metav1.APIResourceList{}, map[schema.GroupVersion]error{}, nil
+		}
+		return nil, nil, nil, err
+	}
+	if groups, resources, failed, aggregated, decErr := d.decodeDiscovery(body, contentType); aggregated || decErr != nil {
+		return groups, resources, failed, decErr
+	}
+	var versions metav1.APIVersions
+	if err := json.Unmarshal(body, &versions); err != nil {
+		return nil, nil, nil, err
+	}
+	group := metav1.APIGroup{}
+	if len(versions.Versions) != 0 {
+		gvs := make([]metav1.GroupVersionForDiscovery, len(versions.Versions))
+		for i, v := range versions.Versions {
+			gvs[i] = metav1.GroupVersionForDiscovery{GroupVersion: v, Version: v}
+		}
+		group.Versions = gvs
+		group.PreferredVersion = gvs[0]
+	}
+	return &metav1.APIGroupList{Groups: []metav1.APIGroup{group}}, nil, map[schema.GroupVersion]error{}, nil
+}
+
+func (d *manifestContextDiscovery) downloadAPIs() (*metav1.APIGroupList, map[schema.GroupVersion]*metav1.APIResourceList, map[schema.GroupVersion]error, error) {
+	body, contentType, err := d.downloadAggregatedDiscovery("/apis")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if groups, resources, failed, aggregated, decErr := d.decodeDiscovery(body, contentType); aggregated || decErr != nil {
+		return groups, resources, failed, decErr
+	}
+	var groupList metav1.APIGroupList
+	if err := json.Unmarshal(body, &groupList); err != nil {
+		return nil, nil, nil, err
+	}
+	return &groupList, nil, map[schema.GroupVersion]error{}, nil
+}
+
+func (d *manifestContextDiscovery) GroupsAndMaybeResources() (*metav1.APIGroupList, map[schema.GroupVersion]*metav1.APIResourceList, map[schema.GroupVersion]error, error) {
+	groups, resources, failedGVs, err := d.downloadLegacy()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	apiGroups, apiResources, failedAPIs, err := d.downloadAPIs()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	groups.Groups = append(groups.Groups, apiGroups.Groups...)
+	if resources != nil && apiResources != nil {
+		for gv, list := range apiResources {
+			resources[gv] = list
+		}
+	} else {
+		resources = nil
+	}
+	for gv, gvErr := range failedAPIs {
+		failedGVs[gv] = gvErr
+	}
+	return groups, resources, failedGVs, nil
+}
+
+func (d *manifestContextDiscovery) ServerGroups() (*metav1.APIGroupList, error) {
+	groups, _, _, err := d.GroupsAndMaybeResources()
+	if err != nil {
+		return nil, err
+	}
+	return groups, nil
+}
+
+func (d *manifestContextDiscovery) ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error) {
+	if len(groupVersion) == 0 {
+		return nil, fmt.Errorf("groupVersion shouldn't be empty")
+	}
+	u := url.URL{}
+	if len(d.LegacyPrefix) > 0 && groupVersion == "v1" {
+		u.Path = d.LegacyPrefix + "/" + groupVersion
+	} else {
+		u.Path = "/apis/" + groupVersion
+	}
+	resources := &metav1.APIResourceList{GroupVersion: groupVersion}
+	req := d.RESTClient().Get().AbsPath(u.String())
+	err := withTestBackoff(req).Do(d.ctx).Into(resources)
+	if err != nil {
+		if groupVersion == "v1" && kubeerror.IsNotFound(err) {
+			return resources, nil
+		}
+		return nil, err
+	}
+	return resources, nil
+}
+
+func (d *manifestContextDiscovery) ServerGroupsAndResources() ([]*metav1.APIGroup, []*metav1.APIResourceList, error) {
+	var (
+		groups    []*metav1.APIGroup
+		resources []*metav1.APIResourceList
+		err       error
+	)
+	for range 2 {
+		if ctxErr := d.ctx.Err(); ctxErr != nil {
+			if err != nil {
+				return groups, resources, errors.Join(ctxErr, err)
+			}
+			return nil, nil, ctxErr
+		}
+		groups, resources, err = discovery.ServerGroupsAndResources(d)
+		if err == nil {
+			return groups, resources, nil
+		}
+		if ctxErr := d.ctx.Err(); ctxErr != nil {
+			return groups, resources, errors.Join(ctxErr, err)
+		}
+		var partial *discovery.ErrGroupDiscoveryFailed
+		if !errors.As(err, &partial) {
+			return nil, nil, err
+		}
+	}
+	return groups, resources, err
+}
 
 // Share token accounting while allowing an apply to stop before HTTP dispatch.
 type manifestContextRateLimiter struct {

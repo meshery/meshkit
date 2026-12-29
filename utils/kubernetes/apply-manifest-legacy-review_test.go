@@ -8,13 +8,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/flowcontrol"
 )
 
@@ -241,9 +244,50 @@ func TestLegacyDeferredCRDReadRetriesAfterTransientFailure(t *testing.T) {
 	}
 }
 
+type observingRetryBackoff struct {
+	entered chan time.Duration
+	once    sync.Once
+}
+
+func (b *observingRetryBackoff) UpdateBackoff(actualURL *url.URL, err error, responseCode int) {}
+func (b *observingRetryBackoff) UpdateBackoffWithContext(ctx context.Context, actualURL *url.URL, err error, responseCode int) {
+}
+func (b *observingRetryBackoff) CalculateBackoff(actualURL *url.URL) time.Duration { return 0 }
+func (b *observingRetryBackoff) CalculateBackoffWithContext(ctx context.Context, actualURL *url.URL) time.Duration {
+	return 0
+}
+func (b *observingRetryBackoff) Sleep(d time.Duration) {
+	b.SleepWithContext(context.Background(), d)
+}
+func (b *observingRetryBackoff) SleepWithContext(ctx context.Context, d time.Duration) {
+	if d >= 60*time.Second {
+		b.once.Do(func() { b.entered <- d })
+	}
+	if d <= 0 {
+		return
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+func installObservingRetryBackoff(t *testing.T) chan time.Duration {
+	t.Helper()
+	entered := make(chan time.Duration, 1)
+	b := &observingRetryBackoff{entered: entered}
+	prev := testRetryBackoff
+	testRetryBackoff = func() rest.BackoffManagerWithContext { return b }
+	t.Cleanup(func() { testRetryBackoff = prev })
+	return entered
+}
+
 func TestLegacyWriteDeadlinePreservesDeadlineExceeded(t *testing.T) {
 	for _, opts := range []ApplyOptions{{}, {Update: true}, {Delete: true}} {
 		t.Run(fmt.Sprint(opts), func(t *testing.T) {
+			var writeCalls atomic.Int32
 			release := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -255,6 +299,7 @@ func TestLegacyWriteDeadlinePreservesDeadlineExceeded(t *testing.T) {
 				case "/api/v1":
 					json.NewEncoder(w).Encode(&metav1.APIResourceList{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "namespaces", Kind: "Namespace"}}})
 				default:
+					writeCalls.Add(1)
 					select {
 					case <-r.Context().Done():
 					case <-release:
@@ -266,9 +311,12 @@ func TestLegacyWriteDeadlinePreservesDeadlineExceeded(t *testing.T) {
 				server.CloseClientConnections()
 				server.Close()
 			}()
-			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
 			err := ssaTestClient(t, server.URL).ApplyManifestContext(ctx, []byte(namespaceDoc), opts)
+			if got := writeCalls.Load(); got != 1 {
+				t.Fatalf("write requests reaching server = %d, want 1 (err=%v)", got, err)
+			}
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("caller deadline lost on legacy write: %v", err)
 			}
@@ -286,7 +334,8 @@ func TestLegacyWriteCancellationInterruptsRetryAfter(t *testing.T) {
 		{name: "delete", opts: ApplyOptions{Delete: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			retrying := make(chan struct{}, 1)
+			enteredWait := installObservingRetryBackoff(t)
+			var retryHits atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
@@ -302,19 +351,13 @@ func TestLegacyWriteCancellationInterruptsRetryAfter(t *testing.T) {
 						json.NewEncoder(w).Encode(&metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Reason: metav1.StatusReasonAlreadyExists, Code: 409, Status: metav1.StatusFailure})
 						return
 					}
+					retryHits.Add(1)
 					w.Header().Set("Retry-After", "60")
 					w.WriteHeader(http.StatusServiceUnavailable)
-					select {
-					case retrying <- struct{}{}:
-					default:
-					}
 				default:
+					retryHits.Add(1)
 					w.Header().Set("Retry-After", "60")
 					w.WriteHeader(http.StatusServiceUnavailable)
-					select {
-					case retrying <- struct{}{}:
-					default:
-					}
 				}
 			}))
 			defer server.Close()
@@ -323,9 +366,12 @@ func TestLegacyWriteCancellationInterruptsRetryAfter(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- ssaTestClient(t, server.URL).ApplyManifestContext(ctx, []byte(namespaceDoc), tc.opts) }()
 			select {
-			case <-retrying:
+			case delay := <-enteredWait:
+				if delay < 60*time.Second {
+					t.Fatalf("unexpected retry delay %v, want >= 60s", delay)
+				}
 			case <-time.After(time.Second):
-				t.Fatal("legacy request never hit Retry-After response")
+				t.Fatal("legacy request never entered Retry-After wait")
 			}
 			cancel()
 			select {
@@ -335,6 +381,65 @@ func TestLegacyWriteCancellationInterruptsRetryAfter(t *testing.T) {
 				}
 			case <-time.After(250 * time.Millisecond):
 				t.Fatal("legacy request ignored caller cancellation during Retry-After sleep")
+			}
+			if got := retryHits.Load(); got != 1 {
+				t.Fatalf("expected single request before cancellation, got %d", got)
+			}
+		})
+	}
+}
+
+func TestManifestDiscoveryCancellationInterruptsRetryAfter(t *testing.T) {
+	for _, retryPath := range []string{"/api", "/apis", "/api/v1"} {
+		t.Run(retryPath, func(t *testing.T) {
+			enteredWait := installObservingRetryBackoff(t)
+			var retryHits atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == retryPath {
+					retryHits.Add(1)
+					w.Header().Set("Retry-After", "60")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api":
+					json.NewEncoder(w).Encode(&metav1.APIVersions{Versions: []string{"v1"}})
+				case "/apis":
+					json.NewEncoder(w).Encode(&metav1.APIGroupList{})
+				case "/api/v1":
+					json.NewEncoder(w).Encode(&metav1.APIResourceList{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "namespaces", Kind: "Namespace"}}})
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- ssaTestClient(t, server.URL).ApplyManifestContext(ctx, []byte(namespaceDoc), ApplyOptions{})
+			}()
+			select {
+			case delay := <-enteredWait:
+				if delay < 60*time.Second {
+					t.Fatalf("unexpected discovery retry delay %v, want >= 60s", delay)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("discovery request never entered Retry-After wait")
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("expected context.Canceled during discovery Retry-After wait, got %v", err)
+				}
+			case <-time.After(250 * time.Millisecond):
+				t.Fatal("discovery ignored caller cancellation during Retry-After wait")
+			}
+			if got := retryHits.Load(); got != 1 {
+				t.Fatalf("expected single discovery request before cancellation, got %d", got)
 			}
 		})
 	}

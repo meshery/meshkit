@@ -431,13 +431,12 @@ func newRestClientContext(ctx context.Context, restConfig rest.Config, gv schema
 }
 
 func getObjectContext(ctx context.Context, h *resource.Helper, namespace, name string) (runtime.Object, error) {
-	return h.RESTClient.Get().
+	req := h.RESTClient.Get().
 		NamespaceIfScoped(namespace, h.NamespaceScoped).
 		Resource(h.Resource).
 		Name(name).
-		SubResource(h.Subresource).
-		Do(ctx).
-		Get()
+		SubResource(h.Subresource)
+	return withTestBackoff(req).Do(ctx).Get()
 }
 
 func createResourceContext(ctx context.Context, h *resource.Helper, namespace string, modify bool, obj runtime.Object) (runtime.Object, error) {
@@ -459,13 +458,12 @@ func createResourceContext(ctx context.Context, h *resource.Helper, namespace st
 			}
 		}
 	}
-	return h.RESTClient.Post().
+	req := h.RESTClient.Post().
 		NamespaceIfScoped(namespace, h.NamespaceScoped).
 		Resource(h.Resource).
 		VersionedParams(options, metav1.ParameterCodec).
-		Body(obj).
-		Do(ctx).
-		Get()
+		Body(obj)
+	return withTestBackoff(req).Do(ctx).Get()
 }
 
 func replaceResourceContext(ctx context.Context, h *resource.Helper, namespace, name string, overwrite bool, obj runtime.Object) (runtime.Object, error) {
@@ -495,15 +493,14 @@ func replaceResourceContext(ctx context.Context, h *resource.Helper, namespace, 
 			return nil, errors.Join(ctxErr, getErr)
 		}
 	}
-	return h.RESTClient.Put().
+	req := h.RESTClient.Put().
 		NamespaceIfScoped(namespace, h.NamespaceScoped).
 		Resource(h.Resource).
 		Name(name).
 		SubResource(h.Subresource).
 		VersionedParams(options, metav1.ParameterCodec).
-		Body(obj).
-		Do(ctx).
-		Get()
+		Body(obj)
+	return withTestBackoff(req).Do(ctx).Get()
 }
 
 func deleteObjectContext(ctx context.Context, h *resource.Helper, namespace, name string, options *metav1.DeleteOptions) (runtime.Object, error) {
@@ -513,13 +510,12 @@ func deleteObjectContext(ctx context.Context, h *resource.Helper, namespace, nam
 	if h.ServerDryRun {
 		options.DryRun = []string{metav1.DryRunAll}
 	}
-	return h.RESTClient.Delete().
+	req := h.RESTClient.Delete().
 		NamespaceIfScoped(namespace, h.NamespaceScoped).
 		Resource(h.Resource).
 		Name(name).
-		Body(options).
-		Do(ctx).
-		Get()
+		Body(options)
+	return withTestBackoff(req).Do(ctx).Get()
 }
 
 func createObject(ctx context.Context, restHelper *resource.Helper, namespace string, obj runtime.Object, update bool) (runtime.Object, error) {
