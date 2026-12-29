@@ -5,7 +5,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -190,6 +189,7 @@ func TestExtractRejectsEscapingEntries(t *testing.T) {
 			if err == nil {
 				t.Fatalf("ExtractTarGz accepted entry %q", name)
 			}
+			assertArchiveErrorCode(t, err, dest, ErrUnsafeArchivePathCode)
 			if _, statErr := os.Stat(filepath.Join(outside, "evil.txt")); statErr == nil {
 				t.Fatalf("entry %q was written outside destination", name)
 			}
@@ -202,6 +202,7 @@ func TestExtractRejectsEscapingEntries(t *testing.T) {
 			if err == nil {
 				t.Fatalf("ExtractZip accepted entry %q", name)
 			}
+			assertArchiveErrorCode(t, err, dest, ErrUnsafeArchivePathCode)
 			if _, statErr := os.Stat(filepath.Join(outside, "evil.txt")); statErr == nil {
 				t.Fatalf("entry %q was written outside destination", name)
 			}
@@ -354,7 +355,7 @@ func TestExtractLimits(t *testing.T) {
 	t.Run("per-file tar", func(t *testing.T) {
 		dest, _ := outsideFixture(t)
 		err := ExtractTarGzWithLimits(dest, buildTarGz(t, []tarSpec{{name: "big", body: big}}), ExtractLimits{MaxFileSize: 1024})
-		if err == nil || mesherrors.GetCode(errors.Unwrap(err)) != ErrArchiveLimitExceededCode && !strings.Contains(err.Error(), "per-file") {
+		if err == nil || mesherrors.GetCode(err) != ErrArchiveLimitExceededCode || !strings.Contains(err.Error(), "per-file") {
 			t.Fatalf("oversized tar entry: err = %v", err)
 		}
 	})

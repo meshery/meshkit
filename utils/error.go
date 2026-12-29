@@ -1,6 +1,7 @@
 package utils
 
 import (
+	stderrors "errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -208,12 +209,36 @@ func ErrCompressToTarGZ(err error, path string) error {
 
 // ErrExtractTarXVZ is the error for unzipping the targz file
 func ErrExtractTarXZ(err error, path string) error {
+	if wrapped, ok := archiveExtractionContext(err, path); ok {
+		return wrapped
+	}
 	return errors.New(ErrExtractTarXZCode, errors.Alert, []string{fmt.Sprintf("Error while extracting file at %s", path)}, []string{err.Error()}, []string{"The gzip might be corrupt"}, []string{})
 }
 
 // ErrExtractZip is the error for unzipping the zip file
 func ErrExtractZip(err error, path string) error {
+	if wrapped, ok := archiveExtractionContext(err, path); ok {
+		return wrapped
+	}
 	return errors.New(ErrExtractZipCode, errors.Alert, []string{fmt.Sprintf("Error while extracting file at %s", path)}, []string{err.Error()}, []string{"The zip might be corrupt"}, []string{})
+}
+
+// archiveExtractionContext adds the destination context to an archive safety or
+// limit error while keeping that error's specific code, cause and remediation.
+// The returned error unwraps to the original error.
+func archiveExtractionContext(err error, path string) (error, bool) {
+	var inner *errors.Error
+	if !stderrors.As(err, &inner) || inner == nil {
+		return nil, false
+	}
+	switch inner.Code {
+	case ErrUnsafeArchivePathCode, ErrUnsafeArchiveEntryCode, ErrArchiveLimitExceededCode:
+	default:
+		return nil, false
+	}
+	outer := *inner
+	outer.ShortDescription = append([]string{fmt.Sprintf("Error while extracting file at %s", path)}, inner.ShortDescription...)
+	return outer.WithCause(err), true
 }
 
 func ErrReadDir(err error, dirPath string) error {

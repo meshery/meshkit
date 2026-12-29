@@ -44,7 +44,9 @@ func SaveOCIArtifact(img gcrv1.Image, artifactPath, name string) error {
 	return nil
 }
 
-// uncompress the OCI Artifact tarball at the given destination path
+// UnCompressOCIArtifact uncompresses the OCI Artifact tarball at the given
+// destination path. The extracted layer is intentionally limited to 512 MiB
+// per file and 2 GiB in total, the default archive extraction limits.
 func UnCompressOCIArtifact(source, destination string) error {
 	img, err := tarball.ImageFromPath(source, nil)
 	if err != nil {
@@ -77,7 +79,11 @@ func uncompressFirstLayer(layers []gcrv1.Layer, destination string) error {
 	defer func() { _ = blob.Close() }()
 
 	// Symbolic links are skipped, as before; every other entry is confined to
-	// destination and bounded by the default extraction limits.
+	// destination. OCI layers intentionally use the same default extraction
+	// limits as other archives: 512 MiB per file and 2 GiB in total. These
+	// limits deliberately replace the previously unlimited extraction so that
+	// an oversized or highly compressed layer cannot exhaust disk space.
+	// A layer that exceeds either limit fails during extraction.
 	if err = utils.ExtractTarStreamSkipLinks(destination, blob, true, utils.DefaultExtractLimits()); err != nil {
 		return ErrUnTaringLayer(err)
 	}

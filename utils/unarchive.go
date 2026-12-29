@@ -76,6 +76,10 @@ func ExtractZip(path, artifactPath string) error {
 // sticky bits. Extraction stops with an error when an entry, the total output
 // or the count of entries and created directories exceeds limits, or when an
 // entry path has more than 128 components.
+//
+// If an entry is rejected or exceeds a limit, the returned error adds the
+// destination context and keeps the specific code (ErrUnsafeArchivePathCode,
+// ErrUnsafeArchiveEntryCode or ErrArchiveLimitExceededCode).
 func ExtractZipWithLimits(path, artifactPath string, limits ExtractLimits) error {
 	zipReader, err := zip.OpenReader(artifactPath)
 	if err != nil {
@@ -148,7 +152,7 @@ func ExtractTarGz(path, downloadfilePath string) error {
 }
 
 // ExtractTarGzWithLimits extracts the gzip-compressed tar archive at
-// downloadfilePath into path with the same protections as
+// downloadfilePath into path with the same protections and error codes as
 // ExtractZipWithLimits.
 func ExtractTarGzWithLimits(path, downloadfilePath string, limits ExtractLimits) error {
 	gzipStream, err := os.Open(downloadfilePath)
