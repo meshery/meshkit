@@ -214,56 +214,40 @@ func (mb *mesheryBroker) GetEndpointForPort(portName string) (string, error) {
 	// operators named it "meshery-broker"; operator >= 1.0.2 names it
 	// "meshery-nats". Looking up only "meshery-broker" made the monitoring-port
 	// (and thus the connectivity) lookup fail against newer deployments.
-	var endpoint *utils.Endpoint
 	var err error
+	found := false
 	for _, name := range natsResourceNames {
+		var endpoint *utils.Endpoint
 		endpoint, err = mesherykube.GetServiceEndpoint(context.TODO(), mb.kclient.KubeClient, &mesherykube.ServiceOptions{
 			Name:         name,
 			Namespace:    "meshery",
 			PortSelector: portName,
 		})
-		// An endpoint comes back with an error when the Service exists but its
-		// external address does not answer. The candidates below cover that.
-		if endpoint != nil {
-			break
+		if endpoint == nil {
+			continue
 		}
-	}
-	if endpoint == nil {
-		return "", ErrGetControllerEndpointForPort(err)
-	}
-
-	// Probe the broker the same way the data connection does (see
-	// GetBrokerEndpoint), so a status check can't report "not connected" while
-	// the data path is actually up. Candidates, in order of how Meshery is
-	// commonly deployed relative to the cluster:
-	//   1. internal            — Meshery running in-cluster
-	//   2. external            — Meshery out-of-cluster, broker exposed (NodePort/LB)
-	//   3. host.docker.internal— Meshery in Docker Desktop reaching the host
-	//   4. API server host     — reuse the kube API host with the broker port
-	// The former "external first, internal only" ordering both preferred the
-	// wrong endpoint in-cluster and gave up before trying the Docker/API-host
-	// fallbacks, which is the main source of false "not connected" reports.
-	candidates := []*utils.HostPort{endpoint.Internal, endpoint.External}
-
-	var port int32
-	if endpoint.External != nil && endpoint.External.Port != 0 {
-		port = endpoint.External.Port
-	} else if endpoint.Internal != nil {
-		port = endpoint.Internal.Port
-	}
-	if port != 0 {
-		candidates = append(candidates, &utils.HostPort{Address: "host.docker.internal", Port: port})
-		if u, perr := url.Parse(mb.kclient.RestConfig.Host); perr == nil && u.Hostname() != "" {
-			candidates = append(candidates, &utils.HostPort{Address: u.Hostname(), Port: port})
+		found = true
+		candidates := []*utils.HostPort{endpoint.Internal, endpoint.External}
+		var port int32
+		if endpoint.External != nil && endpoint.External.Port != 0 {
+			port = endpoint.External.Port
+		} else if endpoint.Internal != nil {
+			port = endpoint.Internal.Port
 		}
-	}
-
-	for _, ep := range candidates {
-		if ep != nil && ep.Address != "" {
-			if utils.TcpCheck(ep, nil) {
+		if port != 0 {
+			candidates = append(candidates, &utils.HostPort{Address: "host.docker.internal", Port: port})
+			if u, perr := url.Parse(mb.kclient.RestConfig.Host); perr == nil && u.Hostname() != "" {
+				candidates = append(candidates, &utils.HostPort{Address: u.Hostname(), Port: port})
+			}
+		}
+		for _, ep := range candidates {
+			if ep != nil && ep.Address != "" && utils.TcpCheck(ep, nil) {
 				return ep.String(), nil
 			}
 		}
+	}
+	if !found {
+		return "", ErrGetControllerEndpointForPort(err)
 	}
 
 	return "", ErrGetControllerEndpointForPort(
