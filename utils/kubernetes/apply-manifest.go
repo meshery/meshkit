@@ -372,12 +372,9 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 				}
 			}
 		}
-		if _, ok := c.pendingCRDs[gk]; ok {
+		if _, served := c.pendingCRDs[gk][gvk.Version]; served {
 			// CRD writes return before establishment and discovery publication.
 			// Only retry kinds introduced by this manifest, and honor cancellation.
-			if _, served := c.pendingCRDs[gk][gvk.Version]; !served {
-				return nil, err
-			}
 			mapping, err = c.waitForCRDMapping(gvk)
 		}
 	}
