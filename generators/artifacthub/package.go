@@ -63,7 +63,7 @@ func (pkg AhPackage) GenerateComponents(group string) ([]_component.ComponentDef
 		// TODO: Implement OCI chart support
 		return components, nil
 	}
-	crds, err := manifests.GetCrdsFromHelm(pkg.ChartUrl)
+	crds, err := manifests.GetCrdsFromHelmPublicOnly(pkg.ChartUrl)
 	if err != nil {
 		return components, ErrComponentGenerate(err)
 	}
@@ -110,7 +110,7 @@ func (pkg *AhPackage) UpdatePackageData() error {
 	if strings.HasSuffix(pkg.RepoUrl, "/") {
 		urlSuffix = "index.yaml"
 	}
-	charts, err := utils.ReadRemoteFile(pkg.RepoUrl + urlSuffix)
+	charts, err := utils.ReadRemoteFilePublicOnly(pkg.RepoUrl + urlSuffix)
 	if err != nil {
 		return ErrGetChartUrl(err)
 	}

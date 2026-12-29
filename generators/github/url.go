@@ -29,6 +29,13 @@ type URL struct {
 // < http/https://url/version>
 //close the descriptors
 
+// downloadURLFile fetches the source URL. It is DownloadFilePublicOnly so a
+// user-supplied URL, or a redirect from it, cannot reach loopback, private or
+// link-local addresses unless MESHKIT_ALLOWED_INTERNAL_HOSTS allows the
+// destination. Cloud metadata addresses stay blocked even then. Tests that serve content from a local
+// httptest server replace it with utils.DownloadFile.
+var downloadURLFile = utils.DownloadFilePublicOnly
+
 func (u URL) GetContent() (models.Package, error) {
 	// Download and unpack into a directory of this package's own, never
 	// straight into the shared system temp directory: anything already there
@@ -45,7 +52,7 @@ func (u URL) GetContent() (models.Package, error) {
 	// url, _ = strings.CutSuffix(url, "/"+version)
 
 	downloadfilePath := filepath.Join(workDir, utils.GetRandomAlphabetsOfDigit(6))
-	err = utils.DownloadFile(downloadfilePath, url)
+	err = downloadURLFile(downloadfilePath, url)
 	if err != nil {
 		return nil, err
 	}

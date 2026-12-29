@@ -56,6 +56,9 @@ var (
 	ErrGoogleSheetSRVCode   = "meshkit-11280"
 
 	ErrWritingIntoFileCode = "meshkit-11281"
+
+	ErrRefusedDownloadCode = "meshkit-11392"
+	ErrDownloadFileCode    = "meshkit-11393"
 )
 
 func ErrInvalidConstructSchemaVersion(contruct string, version string, supportedVersion string) error {
@@ -275,4 +278,20 @@ func ErrGoogleSheetSRV(err error) error {
 
 func ErrWritingIntoFile(err error, obj string) error {
 	return errors.New(ErrWritingIntoFileCode, errors.Alert, []string{fmt.Sprintf("failed to write into file %s", obj)}, []string{err.Error()}, []string{"Insufficient permissions to write into file", "file might be corrupted"}, []string{"check if sufficient permissions are givent to the file", "check if the file is corrupted"})
+}
+
+func ErrRefusedDownload(host string, reason string) error {
+	return errors.New(ErrRefusedDownloadCode, errors.Alert,
+		[]string{"download refused"},
+		[]string{fmt.Sprintf("Refusing to download from %q: %s", host, reason)},
+		[]string{"The URL, or a redirect from it, does not point to a public http or https destination"},
+		[]string{"Use an http or https URL that is served from a public address"})
+}
+
+func ErrDownloadFile(host string, err error) error {
+	return errors.New(ErrDownloadFileCode, errors.Alert,
+		[]string{"unable to download the file"},
+		[]string{fmt.Sprintf("Downloading from %q failed: %s", host, err.Error())},
+		[]string{"The URL is malformed, the server is unreachable or it did not return the file"},
+		[]string{"Verify the URL and that the server is reachable and returns the file"})
 }
