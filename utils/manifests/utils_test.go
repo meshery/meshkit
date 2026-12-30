@@ -235,7 +235,14 @@ func TestResolveReferencesDoesNotPoisonCacheAcrossJSONSchemaProps(t *testing.T) 
 
 	// The top-level cache entry for Bar must contain the expanded schema, not {"$ref": "string"}.
 	require.Contains(t, cache, "Bar")
-	assert.NotContains(t, string(cache["Bar"]), `"$ref":"string"`)
+	var cachedBar map[string]any
+	require.NoError(t, json.Unmarshal(cache["Bar"], &cachedBar))
+	cachedProps, ok := cachedBar["properties"].(map[string]any)
+	require.True(t, ok)
+	cachedSchema, ok := cachedProps["schema"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "object", cachedSchema["type"])
+	assert.NotContains(t, cachedSchema, "$ref")
 }
 
 func TestResolveReferencesNestedJSONSchemaPropsRestoresFlag(t *testing.T) {
