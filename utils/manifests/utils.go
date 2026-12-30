@@ -360,8 +360,8 @@ func (ro *ResolveOpenApiRefs) resolveReferencesWithDepth(
 					targetCache = state.nestedCache
 				}
 				var childTruncated bool
-				def, ok := targetCache[path]
-				if !ok {
+				def := targetCache[path]
+				if def == nil {
 					activeKey := refKey{path: path, isInsideJsonSchemaProps: isInsideJsonSchemaProps}
 					if state.active[activeKey] || state.expansions >= defaultMaxRefExpansions {
 						return manifest, true, nil

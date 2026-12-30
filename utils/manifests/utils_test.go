@@ -398,3 +398,26 @@ func TestResolveReferencesBoundsCyclicBranching(t *testing.T) {
 	// Incomplete cyclic results must not be written to the caller's cache.
 	assert.Empty(t, cache)
 }
+
+func TestResolveReferencesTreatsNilCacheEntryAsMiss(t *testing.T) {
+	ctx := cuecontext.New()
+	defs := ctx.CompileString(`{
+		"Item": {
+			type: "string"
+		}
+	}`)
+	require.NoError(t, defs.Err())
+
+	ro := &ResolveOpenApiRefs{}
+	cache := map[string][]byte{
+		"Item": nil,
+	}
+
+	resolved, err := ro.ResolveReferences([]byte(`{"$ref": "#/components/schemas/Item"}`), defs, cache)
+	require.NoError(t, err)
+
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(resolved, &out))
+	assert.Equal(t, "string", out["type"])
+	require.NotNil(t, cache["Item"])
+}
