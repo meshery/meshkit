@@ -264,9 +264,10 @@ type ResolveOpenApiRefs struct {
 
 // TODO: Refactor to use interface{} as an argument while doing type conversion recursively instead of assuming the input to always be a marshaled map[string]interface{}
 // ResolveReferences resolves $ref references in an OpenAPI schema up to MaxDepth levels.
-// References beyond the depth limit, along active ancestor cycles, or past the per-call
-// expansion cap (defaultMaxRefExpansions) are left as-is to prevent exponential blowup,
-// and incomplete results containing them are not memoized.
+// References beyond the depth limit or along active ancestor cycles are left as-is
+// to prevent exponential blowup, and incomplete results containing them are not memoized.
+// Exceeding the per-call expansion cap (defaultMaxRefExpansions) returns an error so
+// later acyclic references are not silently left unresolved.
 //
 // cache is optional per-manifest memoization keyed by the last path segment of each $ref.
 // Do not reuse a cache across different definitions or share it concurrently without
@@ -363,8 +364,11 @@ func (ro *ResolveOpenApiRefs) resolveReferencesWithDepth(
 				def := targetCache[path]
 				if def == nil {
 					activeKey := refKey{path: path, isInsideJsonSchemaProps: isInsideJsonSchemaProps}
-					if state.active[activeKey] || state.expansions >= defaultMaxRefExpansions {
+					if state.active[activeKey] {
 						return manifest, true, nil
+					}
+					if state.expansions >= defaultMaxRefExpansions {
+						return nil, false, fmt.Errorf("openapi $ref expansion limit (%d) exceeded while resolving %q", defaultMaxRefExpansions, path)
 					}
 					refVal := definitions.LookupPath(cue.ParsePath(fmt.Sprintf(`"%v"`, path)))
 					if refVal.Err() != nil {
