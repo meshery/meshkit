@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	v1 "k8s.io/api/core/v1"
@@ -532,7 +533,7 @@ func createObject(ctx context.Context, restHelper *resource.Helper, namespace st
 		shouldReplace := update && kubeerror.IsAlreadyExists(err)
 		if update && !shouldReplace && kubeerror.IsInvalid(err) {
 			var existsErr error
-			shouldReplace, existsErr = jobExists(ctx, restHelper, namespace, name, obj)
+			shouldReplace, existsErr = canReplaceAfterInvalidCreate(ctx, restHelper, namespace, name, obj, err)
 			if existsErr != nil {
 				return nil, existsErr
 			}
@@ -559,22 +560,72 @@ func createObject(ctx context.Context, restHelper *resource.Helper, namespace st
 	return object, nil
 }
 
-// jobExists reports whether obj is a Job that is already in the cluster. The API
-// server validates a Job's selector before it looks at the name, so a manifest
-// that repeats the live selector without the generated pod labels is refused as
-// invalid on create, not as already existing.
-func jobExists(ctx context.Context, restHelper *resource.Helper, namespace, name string, obj runtime.Object) (bool, error) {
-	if obj.GetObjectKind().GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
-		return false, nil
+// Kubernetes can reject a Job selector or a static Service IP before checking
+// whether the name is taken. Only replace an object we can confirm exists.
+func canReplaceAfterInvalidCreate(ctx context.Context, helper *resource.Helper, namespace, name string, obj runtime.Object, createErr error) (bool, error) {
+	kind := obj.GetObjectKind().GroupVersionKind().GroupKind()
+	isJob := kind == (schema.GroupKind{Group: "batch", Kind: "Job"})
+	if !isJob {
+		if kind != (schema.GroupKind{Kind: "Service"}) || name == "" {
+			return false, nil
+		}
+		if !isServiceIPAllocated(createErr) {
+			return false, nil
+		}
 	}
-	_, err := getObjectContext(ctx, restHelper, namespace, name)
+
+	current, err := getObjectContext(ctx, helper, namespace, name)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return false, errors.Join(ctxErr, err)
 		}
 		return false, nil
 	}
+	if isJob {
+		return true, nil
+	}
+
+	desired, ok := obj.(*unstructured.Unstructured)
+	live, liveOK := current.(*unstructured.Unstructured)
+	if !ok || !liveOK || live.GetResourceVersion() == "" {
+		return false, nil
+	}
+	ip, _, _ := unstructured.NestedString(desired.Object, "spec", "clusterIP")
+	liveIP, _, _ := unstructured.NestedString(live.Object, "spec", "clusterIP")
+	if ip == "" || ip == v1.ClusterIPNone || ip != liveIP {
+		return false, nil
+	}
+	ips, specified, err := unstructured.NestedStringSlice(desired.Object, "spec", "clusterIPs")
+	if err != nil {
+		return false, nil
+	}
+	if specified {
+		liveIPs, found, err := unstructured.NestedStringSlice(live.Object, "spec", "clusterIPs")
+		if err != nil || !found || !slices.Equal(ips, liveIPs) {
+			return false, nil
+		}
+	}
+	// Update mode clears the manifest version before POST. Pin the PUT to
+	// the Service we just checked so a concurrent change causes a conflict.
+	desired.SetResourceVersion(live.GetResourceVersion())
 	return true, nil
+}
+
+// Kubernetes also uses FieldValueInvalid on spec.clusterIPs for malformed
+// IP lists. Only retry a single allocation conflict, never a mixed error.
+func isServiceIPAllocated(err error) bool {
+	var status kubeerror.APIStatus
+	if !errors.As(err, &status) {
+		return false
+	}
+	details := status.Status().Details
+	if details == nil || len(details.Causes) != 1 {
+		return false
+	}
+	cause := details.Causes[0]
+	return cause.Type == metav1.CauseTypeFieldValueInvalid &&
+		(cause.Field == "spec.clusterIPs" || cause.Field == "spec.clusterIP") &&
+		strings.Contains(cause.Message, "provided IP is already allocated")
 }
 
 // keepJobSelector copies the selector and pod labels the API server generated
