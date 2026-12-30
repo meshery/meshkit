@@ -1,6 +1,7 @@
 package component
 
 import (
+	"reflect"
 	"testing"
 
 	"cuelang.org/go/cue"
@@ -115,5 +116,68 @@ func TestUpdatePropertiesPreserveUnknownFieldsEmptyProperties(t *testing.T) {
 	cfg, ok := props["config"].(map[string]interface{})
 	if !ok || cfg["type"] != "string" || cfg["format"] != "textarea" {
 		t.Errorf("spec.config should be rewritten to a textarea string, got %#v", props["config"])
+	}
+}
+
+// A typed map or a list is not free-form either: the CRD describes its values,
+// so it keeps its type and that description. The first case is
+// spec.encryptedData of the SealedSecret CRD.
+func TestUpdatePropertiesPreserveUnknownFieldsWithTypedMapOrList(t *testing.T) {
+	stringSchema := map[string]interface{}{"type": "string"}
+	textarea := map[string]interface{}{"type": "string", "format": "textarea"}
+
+	tests := []struct {
+		name string
+		node string
+		want map[string]interface{}
+	}{
+		{
+			name: "map of strings",
+			node: `{"type": "object", "x-kubernetes-preserve-unknown-fields": true, "additionalProperties": {"type": "string"}}`,
+			want: map[string]interface{}{"type": "object", "x-kubernetes-preserve-unknown-fields": true, "additionalProperties": stringSchema},
+		},
+		{
+			name: "list of strings",
+			node: `{"type": "array", "x-kubernetes-preserve-unknown-fields": true, "items": {"type": "string"}}`,
+			want: map[string]interface{}{"type": "array", "x-kubernetes-preserve-unknown-fields": true, "items": stringSchema},
+		},
+		{
+			name: "map of free-form values",
+			node: `{"type": "object", "x-kubernetes-preserve-unknown-fields": true, "additionalProperties": {"type": "object", "x-kubernetes-preserve-unknown-fields": true}}`,
+			want: map[string]interface{}{"type": "object", "x-kubernetes-preserve-unknown-fields": true, "additionalProperties": textarea},
+		},
+		{
+			name: "list of free-form items",
+			node: `{"type": "array", "x-kubernetes-preserve-unknown-fields": true, "items": {"type": "object", "x-kubernetes-preserve-unknown-fields": true}}`,
+			want: map[string]interface{}{"type": "array", "x-kubernetes-preserve-unknown-fields": true, "items": textarea},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			props := specProperties(t, `{"properties": {"spec": {"type": "object", "properties": {"config": `+tt.node+`}}}}`)
+			if !reflect.DeepEqual(props["config"], tt.want) {
+				t.Errorf("got %#v, want %#v", props["config"], tt.want)
+			}
+		})
+	}
+}
+
+// additionalProperties that is true or empty says nothing about the values, and
+// empty items say nothing about the list, so the node is still free-form, like a
+// node that declares nothing at all.
+func TestUpdatePropertiesPreserveUnknownFieldsUntyped(t *testing.T) {
+	for name, node := range map[string]string{
+		"additionalProperties true":  `{"type": "object", "x-kubernetes-preserve-unknown-fields": true, "additionalProperties": true}`,
+		"additionalProperties empty": `{"type": "object", "x-kubernetes-preserve-unknown-fields": true, "additionalProperties": {}}`,
+		"items empty":                `{"type": "array", "x-kubernetes-preserve-unknown-fields": true, "items": {}}`,
+		"nothing declared":           `{"type": "object", "x-kubernetes-preserve-unknown-fields": true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			props := specProperties(t, `{"properties": {"spec": {"type": "object", "properties": {"config": `+node+`}}}}`)
+			cfg, ok := props["config"].(map[string]interface{})
+			if !ok || cfg["type"] != "string" || cfg["format"] != "textarea" {
+				t.Errorf("spec.config should be rewritten to a textarea string, got %#v", props["config"])
+			}
+		})
 	}
 }

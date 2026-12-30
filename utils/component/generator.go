@@ -336,7 +336,7 @@ func Generate(resource string) (component.ComponentDefinition, error) {
 Find and modify specific schema properties.
 1. Identify interesting properties by walking entire schema.
 2. Store path to interesting properties. Finish walk.
-3. Iterate all paths and rewrite free-form nodes (no declared properties).
+3. Iterate all paths and rewrite free-form nodes (no declared properties, typed map values or list items).
 5. If error occurs, return nil and skip modifications.
 */
 func UpdateProperties(fieldVal cue.Value, cuePath cue.Path, group string) (map[string]interface{}, error) {
@@ -408,11 +408,22 @@ func UpdateProperties(fieldVal cue.Value, cuePath cue.Path, group string) (map[s
 		if !ok {
 			return nil, ErrUpdateSchema(errors.New("error converting to map[string]interface{}"), group)
 		}
-		// A node that preserves unknown fields but also declares properties
-		// stays an object, so its declared fields, and the CEL rules
-		// (x-kubernetes-validations) under them, survive generation. Only a
-		// free-form node, with no declared properties, becomes a textarea.
+		// A node that preserves unknown fields but also describes its content
+		// keeps its type, so that description, and the CEL rules
+		// (x-kubernetes-validations) under it, survive generation. The content is
+		// described by declared properties, by a schema for the values of a map
+		// (additionalProperties) or by a schema for the items of a list. Only a
+		// free-form node, with none of these, becomes a textarea;
+		// additionalProperties that is true or empty, or items that is empty,
+		// describes nothing.
+		// Nodes inside a kept node have their own path and are handled separately.
 		if props, ok := t["properties"].(map[string]interface{}); ok && len(props) > 0 {
+			continue
+		}
+		if values, ok := t["additionalProperties"].(map[string]interface{}); ok && len(values) > 0 {
+			continue
+		}
+		if items, ok := t["items"].(map[string]interface{}); ok && len(items) > 0 {
 			continue
 		}
 		delete(t, "x-kubernetes-preserve-unknown-fields")
