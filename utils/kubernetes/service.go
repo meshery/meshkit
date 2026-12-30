@@ -39,7 +39,9 @@ func GetServiceEndpoint(ctx context.Context, client kubernetes.Interface, opts *
 	return GetEndpoint(ctx, opts, obj)
 }
 
-// GetEndpoint returns those endpoints in the given service which match the selector. Eg: service name = "client"
+// GetEndpoint returns endpoints for the selected service port. APIServerURL may
+// omit a port. If the external address is unreachable and no API server URL is
+// set, it returns the discovered endpoints with ErrEndpointNotFound.
 func GetEndpoint(ctx context.Context, opts *ServiceOptions, obj *corev1.Service) (*utils.Endpoint, error) {
 	var nodePort, clusterPort int32
 	endpoint := utils.Endpoint{}
