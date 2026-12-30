@@ -24,13 +24,21 @@ version: 1.0.0
 // directory holds widgetCRD.
 func chartArchive(t *testing.T) []byte {
 	t.Helper()
+	return tarGz(t, []tarFile{
+		{"widgets/Chart.yaml", widgetChart},
+		{"widgets/crds/widget.yaml", widgetCRD},
+	})
+}
+
+type tarFile struct{ name, body string }
+
+// tarGz returns a gzipped tarball of files.
+func tarGz(t *testing.T, files []tarFile) []byte {
+	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	for _, f := range []struct{ name, body string }{
-		{"widgets/Chart.yaml", widgetChart},
-		{"widgets/crds/widget.yaml", widgetCRD},
-	} {
+	for _, f := range files {
 		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.body)), Typeflag: tar.TypeReg}); err != nil {
 			t.Fatal(err)
 		}

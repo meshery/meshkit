@@ -52,6 +52,7 @@ var (
 	tarHeaderForFile  = tar.FileInfoHeader
 	relativePath      = filepath.Rel
 	copyToTarWriter   = io.Copy
+	currentUser       = user.Current
 )
 
 // transforms the keys of a Map recursively with the given transform function
@@ -154,7 +155,14 @@ func DownloadFile(filepath string, url string) error {
 
 // GetHome returns the home path
 func GetHome() string {
-	usr, _ := user.Current()
+	usr, err := currentUser()
+	if err != nil || usr == nil {
+		// The user ID has no passwd entry, for example in a container started
+		// with an arbitrary one, so the home directory from the environment is
+		// all that is left to go by.
+		home, _ := os.UserHomeDir()
+		return home
+	}
 	return usr.HomeDir
 }
 
@@ -366,6 +374,9 @@ func WriteToFile(path string, content string) error {
 
 	_, err = file.WriteString(content)
 	if err != nil {
+		if closeErr := file.Close(); closeErr != nil {
+			return ErrWriteFile(errors.Join(err, closeErr), path)
+		}
 		return ErrWriteFile(err, path)
 	}
 	// Close the file to save the changes.
@@ -422,11 +433,15 @@ func MergeMaps(mergeInto, toMerge map[string]interface{}) map[string]interface{}
 }
 
 func WriteYamlToFile[K any](outputPath string, data K) (err error) {
-	file, err := os.Create(outputPath)
+	file, err := createWritableFile(outputPath)
 	if err != nil {
 		return ErrCreateFile(err, outputPath)
 	}
-	defer func() { _ = file.Close() }()
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil {
+			err = ErrWriteFile(errors.Join(err, closeErr), outputPath)
+		}
+	}()
 
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -615,18 +630,32 @@ func ReadSVGData(baseDir, path string) (string, error) {
 	}
 	return string(svgData), nil
 }
-func Compress(src string, buf io.Writer) error {
+func Compress(src string, buf io.Writer) (err error) {
 	zr := gzip.NewWriter(buf)
-	defer func() { _ = zr.Close() }()
 	tw := tar.NewWriter(zr)
-	defer func() { _ = tw.Close() }()
+	defer func() {
+		if cerr := tw.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+		if cerr := zr.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
 
-	return filepath.Walk(src, func(file string, fi os.FileInfo, err error) error {
+	err = filepath.Walk(src, func(file string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 
-		header, err := tarHeaderForFile(fi, file)
+		link := ""
+		if fi.Mode()&os.ModeSymlink != 0 {
+			link, err = os.Readlink(file)
+			if err != nil {
+				return err
+			}
+		}
+
+		header, err := tarHeaderForFile(fi, link)
 		if err != nil {
 			return err
 		}
@@ -641,7 +670,7 @@ func Compress(src string, buf io.Writer) error {
 			return err
 		}
 
-		if !fi.IsDir() {
+		if fi.Mode().IsRegular() {
 			data, err := os.Open(file)
 			if err != nil {
 				return err
@@ -655,6 +684,7 @@ func Compress(src string, buf io.Writer) error {
 		}
 		return nil
 	})
+	return err
 }
 
 // Check if a string is purely numeric

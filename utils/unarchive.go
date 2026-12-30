@@ -61,7 +61,27 @@ func readData(name string) (buffer []byte, err error) {
 	return
 }
 
+// ExtractZip extracts the zip archive at artifactPath into path using the
+// default extraction limits. See ExtractZipWithLimits.
 func ExtractZip(path, artifactPath string) error {
+	return ExtractZipWithLimits(path, artifactPath, DefaultExtractLimits())
+}
+
+// ExtractZipWithLimits extracts the zip archive at artifactPath into path.
+//
+// Every entry is confined to path: entries with absolute names, drive-letter
+// or UNC names, or ".." components are rejected, as are symbolic links,
+// hard links and special files. Entries are never written through a symbolic
+// link that already exists in path. If path itself is a symbolic link,
+// extraction is refused. File modes lose their setuid, setgid and
+// sticky bits. Extraction stops with an error when an entry, the total output
+// or the count of entries and created directories exceeds limits, or when an
+// entry path has more than 128 components.
+//
+// If an entry is rejected or exceeds a limit, the returned error adds the
+// destination context and keeps the specific code (ErrUnsafeArchivePathCode,
+// ErrUnsafeArchiveEntryCode or ErrArchiveLimitExceededCode).
+func ExtractZipWithLimits(path, artifactPath string, limits ExtractLimits) error {
 	zipReader, err := zip.OpenReader(artifactPath)
 	if err != nil {
 		return ErrExtractZip(err, path)
@@ -69,19 +89,50 @@ func ExtractZip(path, artifactPath string) error {
 	defer func() {
 		_ = zipReader.Close()
 	}()
+	if err := ExtractZipReader(path, &zipReader.Reader, limits); err != nil {
+		return ErrExtractZip(err, path)
+	}
+	return nil
+}
+
+// ExtractZipReader extracts an already opened zip archive into path with the
+// same protections as ExtractZipWithLimits.
+func ExtractZipReader(path string, zipReader *zip.Reader, limits ExtractLimits) error {
+	ex, err := newArchiveExtractor(path, limits, false)
+	if err != nil {
+		return err
+	}
+	defer ex.close()
+
 	buffer := make([]byte, 1<<4)
 	for _, file := range zipReader.File {
-		if err := extractZipEntry(path, file, buffer); err != nil {
-			return ErrExtractZip(err, path)
+		if err := ex.countEntries(file.Name, 1); err != nil {
+			return err
+		}
+		if err := extractZipEntry(ex, file, buffer); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// extractZipEntry writes one zip entry under path. It closes the entry and the
-// output file before returning, so ExtractZip holds at most one of each open
-// no matter how many entries the archive has.
-func extractZipEntry(path string, file *zip.File, buffer []byte) error {
+// extractZipEntry writes one zip entry under the extractor's destination. It
+// closes the entry and the output file before returning, so extraction holds
+// at most one of each open no matter how many entries the archive has.
+func extractZipEntry(ex *archiveExtractor, file *zip.File, buffer []byte) error {
+	mode := file.Mode()
+	switch {
+	case mode.IsDir():
+		return ex.writeDir(file.Name, mode)
+	case mode&os.ModeSymlink != 0:
+		return ErrUnsafeArchiveEntry(file.Name, "symbolic link entries are not extracted")
+	case !mode.IsRegular():
+		return ErrUnsafeArchiveEntry(file.Name, fmt.Sprintf("unsupported zip entry type %s", mode.Type()))
+	}
+	if file.UncompressedSize64 > uint64(ex.limits.MaxFileSize) {
+		return ErrArchiveLimitExceeded(file.Name, fmt.Sprintf("file exceeds the per-file extraction limit of %d bytes", ex.limits.MaxFileSize))
+	}
+
 	fd, err := openZipEntry(file)
 	if err != nil {
 		return err
@@ -90,75 +141,109 @@ func extractZipEntry(path string, file *zip.File, buffer []byte) error {
 		_ = fd.Close()
 	}()
 
-	filePath := filepath.Join(path, file.Name)
-
-	if file.FileInfo().IsDir() {
-		return os.MkdirAll(filePath, file.Mode())
-	}
-	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
-		return err
-	}
-	openedFile, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode())
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = openedFile.Close()
-	}()
-	_, err = copyZipBuffer(openedFile, fd, buffer)
-	return err
+	return ex.writeFile(file.Name, mode, fd, func(dst io.Writer, src io.Reader, _ []byte) (int64, error) {
+		return copyZipBuffer(dst, src, buffer)
+	})
 }
 
+// ExtractTarGz extracts the gzip-compressed tar archive at downloadfilePath
+// into path using the default extraction limits. See ExtractTarGzWithLimits.
 func ExtractTarGz(path, downloadfilePath string) error {
+	return ExtractTarGzWithLimits(path, downloadfilePath, DefaultExtractLimits())
+}
+
+// ExtractTarGzWithLimits extracts the gzip-compressed tar archive at
+// downloadfilePath into path with the same protections and error codes as
+// ExtractZipWithLimits.
+func ExtractTarGzWithLimits(path, downloadfilePath string, limits ExtractLimits) error {
 	gzipStream, err := os.Open(downloadfilePath)
 	if err != nil {
 		return ErrReadFile(err, downloadfilePath)
 	}
-	uncompressedStream, err := gzip.NewReader(gzipStream)
-	if err != nil {
-		return ErrExtractTarXZ(err, path)
-	}
 	defer func() {
-		_ = uncompressedStream.Close()
 		_ = gzipStream.Close()
 	}()
+	if err := ExtractTarStream(path, gzipStream, true, limits); err != nil {
+		return ErrExtractTarXZ(err, path)
+	}
+	return nil
+}
 
-	tarReader := tar.NewReader(uncompressedStream)
+// ExtractTarStream extracts a tar stream from reader into path. When gzipped
+// is true the stream is decompressed first. It applies the same protections as
+// ExtractZipWithLimits.
+func ExtractTarStream(path string, reader io.Reader, gzipped bool, limits ExtractLimits) error {
+	return extractTarStream(path, reader, gzipped, limits, false)
+}
 
+// ExtractTarStreamSkipLinks is ExtractTarStream, except that symbolic link
+// entries are skipped instead of rejected. Hard links are still rejected.
+// It exists for callers that previously skipped symbolic links.
+func ExtractTarStreamSkipLinks(path string, reader io.Reader, gzipped bool, limits ExtractLimits) error {
+	return extractTarStream(path, reader, gzipped, limits, true)
+}
+
+func extractTarStream(path string, reader io.Reader, gzipped bool, limits ExtractLimits, skipLinks bool) error {
+	if gzipped {
+		uncompressedStream, err := gzip.NewReader(reader)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			_ = uncompressedStream.Close()
+		}()
+		reader = uncompressedStream
+	}
+
+	ex, err := newArchiveExtractor(path, limits, skipLinks)
+	if err != nil {
+		return err
+	}
+	defer ex.close()
+
+	tarReader := tar.NewReader(reader)
 	for {
 		header, err := nextTarHeader(tarReader)
-
 		if err == io.EOF {
 			break
 		}
-
 		if err != nil {
-			return ErrExtractTarXZ(err, path)
+			return err
 		}
-		switch header.Typeflag {
-		case tar.TypeDir:
-			if err = os.MkdirAll(filepath.Join(path, header.Name), 0755); err != nil {
-				return ErrExtractTarXZ(err, path)
-			}
-		case tar.TypeReg:
-			_ = os.MkdirAll(filepath.Join(path, filepath.Dir(header.Name)), 0755)
-			var outFile *os.File
-			outFile, err = os.Create(filepath.Join(path, header.Name))
-			if err != nil {
-				return ErrExtractTarXZ(err, path)
-			}
-			if _, err = copyTarContent(outFile, tarReader); err != nil {
-				_ = outFile.Close()
-				return ErrExtractTarXZ(err, path)
-			}
-			_ = outFile.Close()
-
-		default:
-			return ErrExtractTarXZ(fmt.Errorf("unsupported tar entry type %d", header.Typeflag), path)
+		if err := ex.countEntries(header.Name, 1); err != nil {
+			return err
 		}
-
+		if err := extractTarEntry(ex, header, tarReader); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func extractTarEntry(ex *archiveExtractor, header *tar.Header, tarReader *tar.Reader) error {
+	mode := header.FileInfo().Mode()
+	switch header.Typeflag {
+	case tar.TypeDir:
+		return ex.writeDir(header.Name, mode)
+	case tar.TypeXGlobalHeader, tar.TypeXHeader:
+		return nil
+	case tar.TypeReg, tar.TypeGNUSparse:
+		if header.Size > ex.limits.MaxFileSize {
+			return ErrArchiveLimitExceeded(header.Name, fmt.Sprintf("file exceeds the per-file extraction limit of %d bytes", ex.limits.MaxFileSize))
+		}
+		return ex.writeFile(header.Name, mode, tarReader, func(dst io.Writer, src io.Reader, _ []byte) (int64, error) {
+			return copyTarContent(dst, src)
+		})
+	case tar.TypeSymlink:
+		if ex.skipLinks {
+			return nil
+		}
+		return ErrUnsafeArchiveEntry(header.Name, "symbolic link entries are not extracted")
+	case tar.TypeLink:
+		return ErrUnsafeArchiveEntry(header.Name, "hard link entries are not extracted")
+	default:
+		return ErrUnsafeArchiveEntry(header.Name, fmt.Sprintf("unsupported tar entry type %q", header.Typeflag))
+	}
 }
 
 func ProcessContent(filePath string, f func(path string) error) error {

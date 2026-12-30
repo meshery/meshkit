@@ -8,6 +8,8 @@ type (
 		LongDescription      []string
 		ProbableCause        []string
 		SuggestedRemediation []string
+		// cause is the underlying error, when this error wraps another one.
+		cause error
 	}
 	// ErrorV2 addresses limitations of the Error struct defined above:
 	// There are different types of Errors. Each type of error contains different information.
