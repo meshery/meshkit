@@ -3,6 +3,7 @@ package v1beta1
 import (
 	"testing"
 
+	"github.com/meshery/schemas/models/v1beta3/component"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -19,7 +20,14 @@ func TestComponentFilterGet_GreedyNameAndDisplayNameIsNotAmbiguous(t *testing.T)
 	}).Get(db)
 
 	require.NoError(t, err)
-	// kind LIKE %Pod0% matches Pod0; display_name LIKE Pod-1% matches Pod-1.
+	// kind LIKE %Pod0% matches Pod0; display_name LIKE Pod-1% matches Pod1.
+	// Pod2 matches neither side of the OR.
 	assert.Equal(t, int64(2), total)
-	assert.Len(t, got, 2)
+	kinds := make([]string, 0, len(got))
+	for _, e := range got {
+		cd, ok := e.(*component.ComponentDefinition)
+		require.True(t, ok, "unexpected entity type %T", e)
+		kinds = append(kinds, cd.Component.Kind)
+	}
+	assert.ElementsMatch(t, []string{"Pod0", "Pod1"}, kinds)
 }
