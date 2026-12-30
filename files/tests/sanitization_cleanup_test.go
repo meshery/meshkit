@@ -64,7 +64,7 @@ func TestSanitizeBundleRemovesItsDirectoryWhenExtractionFails(t *testing.T) {
 
 			sanitized, err := files.SanitizeBundle(tc.data, "model"+tc.ext, tc.ext, tempDir)
 
-			assert.ErrorContains(t, err, `"link.yaml" is a link`)
+			assert.ErrorContains(t, err, "link.yaml")
 			assert.Empty(t, sanitized.ExtractedContentPath)
 			entries, readErr := os.ReadDir(tempDir)
 			assert.NoError(t, readErr)

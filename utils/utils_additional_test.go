@@ -1,11 +1,14 @@
 package utils
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -936,5 +939,145 @@ func TestRandomAlphabetCharset(t *testing.T) {
 			t.Errorf("duplicate character %q", r)
 		}
 		seen[r] = true
+	}
+}
+func TestCompressSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.txt")
+	if err := os.WriteFile(target, []byte("hello"), 0o644); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink("target.txt", link); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := Compress(dir, &buf); err != nil {
+		t.Fatalf("Compress() error = %v", err)
+	}
+
+	gz, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatalf("create gzip reader: %v", err)
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	var got *tar.Header
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read tar: %v", err)
+		}
+		if hdr.Name == "link.txt" {
+			got = hdr
+			break
+		}
+	}
+	if got == nil {
+		t.Fatal("symlink entry not found")
+	}
+	if got.Typeflag != tar.TypeSymlink {
+		t.Fatalf("type = %v, want %v", got.Typeflag, tar.TypeSymlink)
+	}
+	if got.Linkname != "target.txt" {
+		t.Fatalf("linkname = %q, want %q", got.Linkname, "target.txt")
+	}
+}
+
+func TestCompressBrokenSymlink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "broken.txt")
+	if err := os.Symlink("missing.txt", link); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := Compress(dir, &buf); err != nil {
+		t.Fatalf("Compress() error = %v", err)
+	}
+
+	gz, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatalf("create gzip reader: %v", err)
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read tar: %v", err)
+		}
+		if hdr.Name == "broken.txt" {
+			if hdr.Typeflag != tar.TypeSymlink {
+				t.Fatalf("type = %v, want %v", hdr.Typeflag, tar.TypeSymlink)
+			}
+			if hdr.Linkname != "missing.txt" {
+				t.Fatalf("linkname = %q, want %q", hdr.Linkname, "missing.txt")
+			}
+			return
+		}
+	}
+	t.Fatal("broken symlink entry not found")
+}
+
+func TestCompressDirSymlink(t *testing.T) {
+	dir := t.TempDir()
+	targetDir := filepath.Join(dir, "realdir")
+	if err := os.Mkdir(targetDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	link := filepath.Join(dir, "latest")
+	if err := os.Symlink("realdir", link); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := Compress(dir, &buf); err != nil {
+		t.Fatalf("Compress() error = %v", err)
+	}
+
+	gz, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatalf("create gzip reader: %v", err)
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	found := false
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read tar: %v", err)
+		}
+		if hdr.Name == "latest/f.txt" {
+			t.Fatal("directory symlink was followed")
+		}
+		if hdr.Name == "latest" {
+			found = true
+			if hdr.Typeflag != tar.TypeSymlink {
+				t.Fatalf("type = %v, want %v", hdr.Typeflag, tar.TypeSymlink)
+			}
+			if hdr.Linkname != "realdir" {
+				t.Fatalf("linkname = %q, want %q", hdr.Linkname, "realdir")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("dir symlink entry not found")
 	}
 }

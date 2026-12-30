@@ -94,6 +94,9 @@ func DehydratePattern(pattern *pattern.PatternFile) {
 }
 
 // HydratePattern adds model and component (schema and capabilities) definitions to the pattern file
+// from the model version each component references. If that version is not registered, or the
+// component references none, any registered version of the model is used. A failed lookup is
+// returned as an error and never falls back to another version.
 func HydratePattern(pattern *pattern.PatternFile, registryManager *registry.RegistryManager) []error {
 	entityCache := registry.RegistryEntityCache{}
 
@@ -105,9 +108,19 @@ func HydratePattern(pattern *pattern.PatternFile, registryManager *registry.Regi
 			Name:       comp.Component.Kind,
 			APIVersion: comp.Component.Version,
 			ModelName:  comp.ModelReference.Name,
+			Version:    comp.ModelReference.Model.Version,
 		}
 
-		componentList, _, _, _ := registryManager.GetEntitiesMemoized(&componentFilter, &entityCache)
+		componentList, _, _, err := registryManager.GetEntitiesMemoized(&componentFilter, &entityCache)
+		if err == nil && len(componentList) == 0 && componentFilter.Version != "" {
+			// The design's model version is not registered; use any registered version.
+			componentFilter.Version = ""
+			componentList, _, _, err = registryManager.GetEntitiesMemoized(&componentFilter, &entityCache)
+		}
+		if err != nil {
+			errors = append(errors, fmt.Errorf("failed to look up component %s:%s in registry: %w", comp.Component.Kind, comp.Component.Version, err))
+			continue
+		}
 		if len(componentList) == 0 {
 			errors = append(errors, fmt.Errorf("component %s:%s not found in registry", comp.Component.Kind, comp.Component.Version))
 			continue // component not found in registry

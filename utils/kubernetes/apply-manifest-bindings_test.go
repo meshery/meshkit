@@ -1,10 +1,12 @@
 package kubernetes
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	kubeerror "k8s.io/apimachinery/pkg/api/errors"
@@ -28,11 +30,14 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 			designMarker              string
 			group                     string
 			forbidLookup              bool
+			null, empty               bool
 		}{
 			{name: "preserve live binding", live: "existing", sent: "existing", keepsMarkers: true},
 			{name: "keep explicit matching binding", desired: "existing", live: "existing", sent: "existing", keepsMarkers: true},
 			{name: "keep design annotation value", live: "existing", sent: "existing", keepsMarkers: true, designMarker: "from-design"},
 			{name: "keep design annotation value with matching binding", desired: "existing", live: "existing", sent: "existing", keepsMarkers: true, designMarker: "from-design"},
+			{name: "preserve live binding over null", null: true, live: "existing", sent: "existing", keepsMarkers: true},
+			{name: "keep explicit empty binding", empty: true, live: "existing"},
 			{name: "keep explicit binding", desired: "different", live: "existing", sent: "different"},
 			{name: "leave unbound resource unbound"},
 			{name: "leave custom resource binding alone", group: "example.com", live: "existing"},
@@ -55,6 +60,12 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 					if err := unstructured.SetNestedField(obj.Object, test.desired, "spec", kind.field); err != nil {
 						t.Fatal(err)
 					}
+				}
+				if test.null {
+					obj.Object["spec"].(map[string]any)[kind.field] = nil
+				}
+				if test.empty {
+					obj.Object["spec"].(map[string]any)[kind.field] = ""
 				}
 				obj.SetAnnotations(map[string]string{"example.com/from-design": "keep"})
 				if test.designMarker != "" {
@@ -86,6 +97,7 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 						wantAnnotations["pv.kubernetes.io/bound-by-controller"] = "yes"
 					}
 				}
+				var lookups atomic.Int32
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					collection := apiPath + "/namespaces/default/" + kind.resource
@@ -97,6 +109,7 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 							t.Error(err)
 						}
 					case r.Method == http.MethodGet && r.URL.Path == collection+"/binding-test":
+						lookups.Add(1)
 						if test.forbidLookup {
 							w.WriteHeader(http.StatusForbidden)
 							status := kubeerror.NewForbidden(gvr.GroupResource(), "binding-test", nil)
@@ -132,14 +145,17 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 					}
 				}))
 				defer server.Close()
-				client, err := newRestClient(rest.Config{Host: server.URL}, gv)
+				client, err := newRestClientContext(context.Background(), rest.Config{Host: server.URL}, gv)
 				if err != nil {
 					t.Fatal(err)
 				}
 				helper := resource.NewHelper(client, &meta.RESTMapping{Resource: gvr, Scope: meta.RESTScopeNamespace})
-				replaced, err := createObject(helper, "default", obj, true)
+				replaced, err := createObject(context.Background(), helper, "default", obj, true)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if got := lookups.Load(); !test.forbidLookup && got != 1 {
+					t.Errorf("read the resource %d times; want once, so the replace is tied to the version that was read", got)
 				}
 				result, ok := replaced.(*unstructured.Unstructured)
 				if !ok || result.GetResourceVersion() != wantVersion {

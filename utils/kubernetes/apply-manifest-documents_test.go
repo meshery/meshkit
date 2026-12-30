@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -356,7 +357,7 @@ func TestApplyManifestRefreshesDiscoveryAfterCRD(t *testing.T) {
 			crdCreated.Store(true)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"widgets.example.com"}}`))
+			_, _ = io.Copy(w, r.Body)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -381,7 +382,7 @@ func TestApplyManifestRefreshesDiscoveryAfterCRD(t *testing.T) {
 	client := &Client{KubeClient: kubeClient, RestConfig: restConfig}
 
 	manifest := strings.Join([]string{
-		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\nspec:\n  group: example.com\n  names:\n    kind: Widget\n",
+		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\nspec:\n  group: example.com\n  names:\n    kind: Widget\n  versions:\n  - name: v1\n    served: true\n    storage: true\n",
 		"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: my-widget\n  namespace: demo\n",
 	}, "---\n")
 
@@ -461,7 +462,7 @@ func TestApplyManifestRefreshesDiscoveryPerStaggeredCRD(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/apis/apiextensions.k8s.io/v1/customresourcedefinitions":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"crd"}}`))
+			_, _ = io.Copy(w, r.Body)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -491,8 +492,8 @@ func TestApplyManifestRefreshesDiscoveryPerStaggeredCRD(t *testing.T) {
 	client := &Client{KubeClient: kubeClient, RestConfig: restConfig}
 
 	manifest := strings.Join([]string{
-		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: alphas.alpha.example.com\nspec:\n  group: alpha.example.com\n  names:\n    kind: Alpha\n",
-		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: betas.beta.example.com\nspec:\n  group: beta.example.com\n  names:\n    kind: Beta\n",
+		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: alphas.alpha.example.com\nspec:\n  group: alpha.example.com\n  names:\n    kind: Alpha\n  versions:\n  - name: v1\n    served: true\n    storage: true\n",
+		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: betas.beta.example.com\nspec:\n  group: beta.example.com\n  names:\n    kind: Beta\n  versions:\n  - name: v1\n    served: true\n    storage: true\n",
 		"apiVersion: alpha.example.com/v1\nkind: Alpha\nmetadata:\n  name: a\n  namespace: demo\n",
 		"apiVersion: beta.example.com/v1\nkind: Beta\nmetadata:\n  name: b\n  namespace: demo\n",
 	}, "---\n")

@@ -102,6 +102,9 @@ func NewV2(code string, severity Severity, sdescription []string, ldescription [
 }
 
 func (e *Error) Error() string {
+	if e == nil {
+		return "Unknown error"
+	}
 	var parts []string
 
 	// Add long description as the primary message
@@ -134,6 +137,9 @@ func (e *Error) Error() string {
 }
 
 func (e *ErrorV2) Error() string {
+	if e == nil {
+		return "Unknown error"
+	}
 	var parts []string
 
 	// Add long description as the primary message
@@ -170,7 +176,29 @@ func (e *ErrorV2) Error() string {
 	return strings.Join(parts, " | ")
 }
 
+// WithCause returns a copy of e that wraps cause, so callers can inspect the
+// underlying error with the standard library's errors.Is and errors.As.
+func (e *Error) WithCause(cause error) *Error {
+	if e == nil {
+		return nil
+	}
+	c := *e
+	c.cause = cause
+	return &c
+}
+
+// Unwrap returns the underlying error, or nil if there is none.
+func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
+}
+
 func (e *Error) ErrorV2(additionalInfo interface{}) ErrorV2 {
+	if e == nil {
+		return ErrorV2{AdditionalInfo: additionalInfo}
+	}
 	return ErrorV2{Code: e.Code, Severity: e.Severity, ShortDescription: e.ShortDescription, LongDescription: e.LongDescription, ProbableCause: e.ProbableCause, SuggestedRemediation: e.SuggestedRemediation, AdditionalInfo: additionalInfo}
 }
 
@@ -252,10 +280,11 @@ func GetLDescription(err error) string {
 	return strings.Join(NoneString, "")
 }
 
+// Is reports whether err is a non-nil *Error and returns it.
+// Typed-nil *Error values return (nil, false).
 func Is(err error) (*Error, bool) {
-	if err != nil {
-		er, ok := err.(*Error)
-		return er, ok
+	if er, ok := err.(*Error); ok && er != nil {
+		return er, true
 	}
 	return nil, false
 }
