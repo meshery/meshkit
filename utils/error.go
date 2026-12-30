@@ -16,6 +16,7 @@ var (
 	ErrUnmarshalTypeCode             = "meshkit-11162"
 	ErrUnmarshalUnsupportedTypeCode  = "meshkit-11163"
 	ErrUnmarshalUnsupportedValueCode = "meshkit-11164"
+	ErrExtractTypeCode               = "meshkit-11396"
 	ErrMarshalCode                   = "meshkit-11165"
 	ErrGetBoolCode                   = "meshkit-11166"
 	ErrInvalidProtocolCode           = "meshkit-11167"
@@ -73,7 +74,7 @@ func ErrInvalidConstructSchemaVersion(contruct string, version string, supported
 
 var (
 	ErrExtractType = errors.New(
-		ErrUnmarshalTypeCode,
+		ErrExtractTypeCode,
 		errors.Alert,
 		[]string{"Invalid extraction type"},
 		[]string{"The file type to be extracted is neither `tar.gz` nor `zip`."},
