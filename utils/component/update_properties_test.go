@@ -162,12 +162,14 @@ func TestUpdatePropertiesPreserveUnknownFieldsWithTypedMapOrList(t *testing.T) {
 	}
 }
 
-// additionalProperties that is true or empty says nothing about the values, so
-// the node is still free-form, like a node that declares nothing at all.
+// additionalProperties that is true or empty says nothing about the values, and
+// empty items say nothing about the list, so the node is still free-form, like a
+// node that declares nothing at all.
 func TestUpdatePropertiesPreserveUnknownFieldsUntyped(t *testing.T) {
 	for name, node := range map[string]string{
 		"additionalProperties true":  `{"type": "object", "x-kubernetes-preserve-unknown-fields": true, "additionalProperties": true}`,
 		"additionalProperties empty": `{"type": "object", "x-kubernetes-preserve-unknown-fields": true, "additionalProperties": {}}`,
+		"items empty":                `{"type": "array", "x-kubernetes-preserve-unknown-fields": true, "items": {}}`,
 		"nothing declared":           `{"type": "object", "x-kubernetes-preserve-unknown-fields": true}`,
 	} {
 		t.Run(name, func(t *testing.T) {

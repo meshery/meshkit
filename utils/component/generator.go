@@ -414,7 +414,8 @@ func UpdateProperties(fieldVal cue.Value, cuePath cue.Path, group string) (map[s
 		// described by declared properties, by a schema for the values of a map
 		// (additionalProperties) or by a schema for the items of a list. Only a
 		// free-form node, with none of these, becomes a textarea;
-		// additionalProperties that is true or empty describes nothing.
+		// additionalProperties that is true or empty, or items that is empty,
+		// describes nothing.
 		// Nodes inside a kept node have their own path and are handled separately.
 		if props, ok := t["properties"].(map[string]interface{}); ok && len(props) > 0 {
 			continue
@@ -422,7 +423,7 @@ func UpdateProperties(fieldVal cue.Value, cuePath cue.Path, group string) (map[s
 		if values, ok := t["additionalProperties"].(map[string]interface{}); ok && len(values) > 0 {
 			continue
 		}
-		if _, ok := t["items"].(map[string]interface{}); ok {
+		if items, ok := t["items"].(map[string]interface{}); ok && len(items) > 0 {
 			continue
 		}
 		delete(t, "x-kubernetes-preserve-unknown-fields")
