@@ -568,8 +568,7 @@ func canReplaceAfterInvalidCreate(ctx context.Context, helper *resource.Helper, 
 		if kind != (schema.GroupKind{Kind: "Service"}) || name == "" {
 			return false, nil
 		}
-		cause, ok := kubeerror.StatusCause(createErr, metav1.CauseTypeFieldValueInvalid)
-		if !ok || (cause.Field != "spec.clusterIPs" && cause.Field != "spec.clusterIP") {
+		if !isServiceIPAllocated(createErr) {
 			return false, nil
 		}
 	}
@@ -600,6 +599,23 @@ func canReplaceAfterInvalidCreate(ctx context.Context, helper *resource.Helper, 
 		desired.SetResourceVersion(live.GetResourceVersion())
 	}
 	return true, nil
+}
+
+// Kubernetes also uses FieldValueInvalid on spec.clusterIPs for malformed
+// IP lists. Only retry a single allocation conflict, never a mixed error.
+func isServiceIPAllocated(err error) bool {
+	var status kubeerror.APIStatus
+	if !errors.As(err, &status) {
+		return false
+	}
+	details := status.Status().Details
+	if details == nil || len(details.Causes) != 1 {
+		return false
+	}
+	cause := details.Causes[0]
+	return cause.Type == metav1.CauseTypeFieldValueInvalid &&
+		(cause.Field == "spec.clusterIPs" || cause.Field == "spec.clusterIP") &&
+		strings.Contains(cause.Message, "provided IP is already allocated")
 }
 
 // keepJobSelector copies the selector and pod labels the API server generated

@@ -25,23 +25,27 @@ spec:
   - port: 8080
 `
 	const services = "/api/v1/namespaces/demo/services"
+	allocated := field.Invalid(field.NewPath("spec", "clusterIPs"), []string{"10.0.0.9"}, "failed to allocate IP 10.0.0.9: provided IP is already allocated")
+	singular := field.Invalid(field.NewPath("spec", "clusterIP"), "10.0.0.9", "provided IP is already allocated")
+	badList := field.Invalid(field.NewPath("spec", "clusterIPs"), []string{"10.0.0.10"}, "first value must match clusterIP")
+	badPort := field.Invalid(field.NewPath("spec", "ports"), 0, "invalid port")
 	for _, tc := range []struct {
-		name, liveIP, invalidField string
-		update, wantReplace        bool
+		name, liveIP                 string
+		causes                       field.ErrorList
+		update, wantGet, wantReplace bool
 	}{
-		{"same service owns the IP", "10.0.0.9", "clusterIPs", true, true},
-		{"singular clusterIP field", "10.0.0.9", "clusterIP", true, true},
-		{"different IP", "10.0.0.8", "clusterIPs", true, false},
-		{"no service at this name", "", "clusterIPs", true, false},
-		{"unrelated validation error", "10.0.0.9", "ports", true, false},
-		{"create only", "10.0.0.9", "clusterIPs", false, false},
+		{"same service owns the IP", "10.0.0.9", field.ErrorList{allocated}, true, true, true},
+		{"singular clusterIP field", "10.0.0.9", field.ErrorList{singular}, true, true, true},
+		{"different IP", "10.0.0.8", field.ErrorList{allocated}, true, true, false},
+		{"no service at this name", "", field.ErrorList{allocated}, true, true, false},
+		{"unrelated validation error", "10.0.0.9", field.ErrorList{badPort}, true, false, false},
+		{"malformed IP list", "10.0.0.9", field.ErrorList{badList}, true, false, false},
+		{"allocation error first", "10.0.0.9", field.ErrorList{allocated, badPort}, true, false, false},
+		{"allocation error last", "10.0.0.9", field.ErrorList{badPort, allocated}, true, false, false},
+		{"create only", "10.0.0.9", field.ErrorList{allocated}, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cause := field.Invalid(field.NewPath("spec", tc.invalidField), []string{"10.0.0.9"}, "provided IP is already allocated")
-			if tc.invalidField == "ports" {
-				cause = field.Invalid(field.NewPath("spec", "ports"), 0, "invalid port")
-			}
-			invalid := kubeerror.NewInvalid(v1.SchemeGroupVersion.WithKind("Service").GroupKind(), "web", field.ErrorList{cause})
+			invalid := kubeerror.NewInvalid(v1.SchemeGroupVersion.WithKind("Service").GroupKind(), "web", tc.causes)
 			invalid.ErrStatus.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}
 			var gets, puts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -87,8 +91,11 @@ spec:
 			}))
 			defer server.Close()
 			err := ssaTestClient(t, server.URL).ApplyManifest([]byte(manifest), ApplyOptions{Update: tc.update})
+			if got := gets.Load(); got > 1 || (got == 1) != tc.wantGet {
+				t.Fatalf("got %d reads, want lookup: %t", got, tc.wantGet)
+			}
 			if tc.wantReplace {
-				if err != nil || gets.Load() != 1 || puts.Load() != 1 {
+				if err != nil || puts.Load() != 1 {
 					t.Fatalf("got %d reads, %d writes, error %v; want one read and one successful update", gets.Load(), puts.Load(), err)
 				}
 			} else if !kubeerror.IsInvalid(err) || err.Error() != invalid.Error() || puts.Load() != 0 {
