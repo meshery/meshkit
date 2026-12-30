@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	v1 "k8s.io/api/core/v1"
@@ -594,10 +595,19 @@ func canReplaceAfterInvalidCreate(ctx context.Context, helper *resource.Helper, 
 	if ip == "" || ip == v1.ClusterIPNone || ip != liveIP {
 		return false, nil
 	}
-	// Tie the replacement to the Service that owns the address.
-	if desired.GetResourceVersion() == "" {
-		desired.SetResourceVersion(live.GetResourceVersion())
+	ips, specified, err := unstructured.NestedStringSlice(desired.Object, "spec", "clusterIPs")
+	if err != nil {
+		return false, nil
 	}
+	if specified {
+		liveIPs, found, err := unstructured.NestedStringSlice(live.Object, "spec", "clusterIPs")
+		if err != nil || !found || !slices.Equal(ips, liveIPs) {
+			return false, nil
+		}
+	}
+	// Update mode clears the manifest version before POST. Pin the PUT to
+	// the Service we just checked so a concurrent change causes a conflict.
+	desired.SetResourceVersion(live.GetResourceVersion())
 	return true, nil
 }
 

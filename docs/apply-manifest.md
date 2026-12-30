@@ -87,9 +87,15 @@ With `Update: true`, you can reapply a Service manifest that specifies the
 same `spec.clusterIP` to change its ports or selector. Kubernetes can reject
 the create request because the IP is already allocated. If this is the only
 validation error, MeshKit checks that the Service with the same name and
-namespace owns that IP before replacing it. If the lookup fails or the IP
-differs, MeshKit returns the create error. Malformed IP lists and responses
-with multiple validation errors do not trigger a replacement.
+namespace owns that IP. If the manifest also sets `spec.clusterIPs`, the
+entire list must match the live Service in order. A failed lookup, a missing
+`spec.clusterIP`, or an address mismatch leaves the original create error
+intact. Malformed IP lists and multiple validation errors do not trigger a
+replacement.
+
+Update mode clears the manifest's `metadata.resourceVersion` before creation.
+The replacement uses the version from the lookup, so a concurrent change
+between the lookup and the update causes a conflict.
 
 When a create-only CRD request returns AlreadyExists, MeshKit defers reading
 the live CRD until a subsequent resource in the same manifest encounters a
