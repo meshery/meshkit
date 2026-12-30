@@ -221,7 +221,7 @@ func extractTarStream(path string, reader io.Reader, gzipped bool, limits Extrac
 }
 
 // typeGNUVolumeLabel is the entry that "tar --label" writes first. It names the
-// archive and holds no file. The archive/tar package has no constant for it.
+// archive and holds no data. The archive/tar package has no constant for it.
 const typeGNUVolumeLabel = 'V'
 
 func extractTarEntry(ex *archiveExtractor, header *tar.Header, tarReader *tar.Reader) error {
@@ -229,7 +229,13 @@ func extractTarEntry(ex *archiveExtractor, header *tar.Header, tarReader *tar.Re
 	switch header.Typeflag {
 	case tar.TypeDir:
 		return ex.writeDir(header.Name, mode)
-	case tar.TypeXGlobalHeader, tar.TypeXHeader, typeGNUVolumeLabel:
+	case tar.TypeXGlobalHeader, tar.TypeXHeader:
+		return nil
+	case typeGNUVolumeLabel:
+		// The reader would skip data here without counting it against the limits.
+		if header.Size != 0 {
+			return ErrUnsafeArchiveEntry(header.Name, "a volume label entry must not carry data")
+		}
 		return nil
 	case tar.TypeReg, tar.TypeGNUSparse:
 		if header.Size > ex.limits.MaxFileSize {

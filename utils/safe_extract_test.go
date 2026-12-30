@@ -85,14 +85,15 @@ func buildTarGz(t *testing.T, entries []tarSpec) string {
 		if mode == 0 {
 			mode = 0o644
 		}
+		holdsData := tf == tar.TypeReg || tf == typeGNUVolumeLabel
 		hdr := &tar.Header{Name: e.name, Mode: mode, Typeflag: tf, Linkname: e.linkname}
-		if tf == tar.TypeReg {
+		if holdsData {
 			hdr.Size = int64(len(e.body))
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			t.Fatal(err)
 		}
-		if tf == tar.TypeReg {
+		if holdsData {
 			if _, err := tw.Write([]byte(e.body)); err != nil {
 				t.Fatal(err)
 			}
@@ -527,6 +528,19 @@ func TestExtractTarSkipsGNUVolumeLabel(t *testing.T) {
 	}
 	if string(got) != "kind: Model" {
 		t.Fatalf("model.yaml = %q", got)
+	}
+}
+
+// A real label is empty. One that claims data would be read past without being
+// counted against the extraction limits, so it is refused.
+func TestExtractTarRefusesVolumeLabelWithData(t *testing.T) {
+	archive := buildTarGz(t, []tarSpec{
+		{name: "backup-label", typeflag: 'V', body: "data"},
+		{name: "model.yaml", body: "kind: Model"},
+	})
+	err := ExtractTarGz(t.TempDir(), archive)
+	if err == nil || !strings.Contains(err.Error(), "must not carry data") {
+		t.Fatalf("want the label with data refused, got: %v", err)
 	}
 }
 
