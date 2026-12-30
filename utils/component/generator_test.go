@@ -161,6 +161,26 @@ func TestGenerate(t *testing.T) {
 	}
 }
 
+func TestExtractGroupFromAPIVersion(t *testing.T) {
+	tests := []struct {
+		name       string
+		apiVersion string
+		want       string
+	}{
+		{name: "Azure Service Operator CRD", apiVersion: "monitor.azure.com/v1api20210401", want: "monitor.azure.com"},
+		{name: "Kubernetes API group", apiVersion: "apps/v1", want: "apps"},
+		{name: "core API", apiVersion: "v1", want: ""},
+		{name: "empty value", apiVersion: "", want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ExtractGroupFromAPIVersion(tc.apiVersion); got != tc.want {
+				t.Errorf("ExtractGroupFromAPIVersion(%q) = %q, want %q", tc.apiVersion, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestGroupToModel(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -174,14 +194,14 @@ func TestGroupToModel(t *testing.T) {
 			group:         "monitor.azure.com",
 			fallback:      "azure-service-operator",
 			expectName:    "monitor.azure.com",
-			expectDisplay: "Monitor Azure Com",
+			expectDisplay: "Monitor Azure",
 		},
 		{
 			name:          "Kubernetes networking CRD",
 			group:         "networking.k8s.io",
 			fallback:      "kubernetes",
 			expectName:    "networking.k8s.io",
-			expectDisplay: "Networking K8s Io",
+			expectDisplay: "Networking K8s",
 		},
 		{
 			name:          "core Kubernetes resource has no CRD group",

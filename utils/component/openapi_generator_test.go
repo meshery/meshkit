@@ -606,6 +606,34 @@ func TestGenerateFromOpenAPIWithoutPaths(t *testing.T) {
 	}
 }
 
+func TestGenerateFromOpenAPIMapsGroupToModel(t *testing.T) {
+	spec := `{
+		"openapi": "3.0.0",
+		"info": {"title": "Azure Service Operator", "version": "1.0"},
+		"components": {"schemas": {"StorageAccount": {
+			"type": "object",
+			"x-kubernetes-group-version-kind": [{
+				"group": "monitor.azure.com",
+				"version": "v1api20210401",
+				"kind": "StorageAccount"
+			}]
+		}}}
+	}`
+	comps, err := GenerateFromOpenAPI(spec, scopeTestPackage{})
+	if err != nil {
+		t.Fatalf("GenerateFromOpenAPI() error = %v", err)
+	}
+	if len(comps) != 1 {
+		t.Fatalf("GenerateFromOpenAPI() returned %d components, want 1", len(comps))
+	}
+	if got, want := comps[0].Model.Name, "monitor.azure.com"; got != want {
+		t.Errorf("model name = %q, want %q", got, want)
+	}
+	if got, want := comps[0].Model.DisplayName, "Monitor Azure"; got != want {
+		t.Errorf("model display name = %q, want %q", got, want)
+	}
+}
+
 type scopeTestPackage struct{}
 
 func (scopeTestPackage) GenerateComponents(string) ([]component.ComponentDefinition, error) {

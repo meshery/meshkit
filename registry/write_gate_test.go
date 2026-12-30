@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/meshery/meshkit/generators/models"
+	modelv1beta2 "github.com/meshery/schemas/models/v1beta2/model"
 	"github.com/meshery/schemas/models/v1beta3/component"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,6 +86,7 @@ func (f fakePackageManager) GetPackage() (models.Package, error) {
 type fakePackage struct {
 	kinds     []string
 	generated chan<- struct{}
+	model     *modelv1beta2.ModelDefinition
 }
 
 func (p fakePackage) GenerateComponents(string) ([]component.ComponentDefinition, error) {
@@ -93,7 +95,14 @@ func (p fakePackage) GenerateComponents(string) ([]component.ComponentDefinition
 	}
 	comps := make([]component.ComponentDefinition, 0, len(p.kinds))
 	for _, kind := range p.kinds {
-		comps = append(comps, component.ComponentDefinition{Component: component.Component{Kind: kind}})
+		comp := component.ComponentDefinition{
+			Component: component.Component{Kind: kind, Schema: `{}`},
+		}
+		if p.model != nil {
+			modelCopy := *p.model
+			comp.Model = &modelCopy
+		}
+		comps = append(comps, comp)
 	}
 	return comps, nil
 }

@@ -63,11 +63,23 @@ var OpenAPISpecPathConfig = CuePathConfig{
 
 var Configs = []CuePathConfig{DefaultPathConfig, DefaultPathConfig2}
 
+// ExtractGroupFromAPIVersion returns the API group, or empty for core APIs.
+func ExtractGroupFromAPIVersion(apiVersion string) string {
+	group, _, found := strings.Cut(apiVersion, "/")
+	if !found {
+		return ""
+	}
+	return group
+}
+
 // GroupToModel returns the model name/display name for a CRD group, falling back to fallbackName when group is empty.
 func GroupToModel(group, fallbackName string) (modelName, displayName string) {
 	group = strings.TrimSpace(group)
 	if group != "" {
 		parts := strings.Split(group, ".")
+		if len(parts) > 1 {
+			parts = parts[:len(parts)-1]
+		}
 		labels := make([]string, 0, len(parts))
 		for _, part := range parts {
 			if part == "" {

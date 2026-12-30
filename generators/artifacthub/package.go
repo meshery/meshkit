@@ -94,10 +94,7 @@ func (pkg AhPackage) applyModelMetadata(comp *_component.ComponentDefinition) {
 	}
 	comp.Model.Metadata.AdditionalProperties["source_uri"] = pkg.ChartUrl
 	comp.Model.Version = pkg.GetVersion()
-	group, _, found := strings.Cut(comp.Component.Version, "/")
-	if !found {
-		group = ""
-	}
+	group := component.ExtractGroupFromAPIVersion(comp.Component.Version)
 	comp.Model.Name, comp.Model.DisplayName = component.GroupToModel(group, pkg.Name)
 	comp.Model.Category = category.CategoryDefinition{
 		Name: "",

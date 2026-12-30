@@ -45,7 +45,9 @@ func TestApplyModelMetadataNormalizesModelVersion(t *testing.T) {
 		Version:  "release-v1.7.6-rc1",
 	}
 
-	comp := _component.ComponentDefinition{}
+	comp := _component.ComponentDefinition{
+		Component: _component.Component{Version: "monitor.azure.com/v1api20210401"},
+	}
 	pkg.applyModelMetadata(&comp)
 
 	if comp.Model == nil {
@@ -56,5 +58,11 @@ func TestApplyModelMetadataNormalizesModelVersion(t *testing.T) {
 	}
 	if got, want := comp.Model.Version, pkg.GetVersion(); got != want {
 		t.Errorf("comp.Model.Version = %q, want GetVersion() = %q", got, want)
+	}
+	if got, want := comp.Model.Name, "monitor.azure.com"; got != want {
+		t.Errorf("comp.Model.Name = %q, want %q", got, want)
+	}
+	if got, want := comp.Model.DisplayName, "Monitor Azure"; got != want {
+		t.Errorf("comp.Model.DisplayName = %q, want %q", got, want)
 	}
 }

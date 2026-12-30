@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
@@ -106,10 +105,7 @@ func (gp GitHubPackage) GenerateComponents(group string) ([]_component.Component
 
 			comp.Model.Metadata.AdditionalProperties["source_uri"] = gp.SourceURL
 			comp.Model.Version = gp.GetVersion()
-			group, _, found := strings.Cut(comp.Component.Version, "/")
-			if !found {
-				group = ""
-			}
+			group := component.ExtractGroupFromAPIVersion(comp.Component.Version)
 			comp.Model.Name, comp.Model.DisplayName = component.GroupToModel(group, gp.Name)
 			comp.Model.Category = category.CategoryDefinition{
 				Name: "",

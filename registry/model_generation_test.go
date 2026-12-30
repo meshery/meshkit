@@ -15,7 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meshery/meshkit/encoding"
 	"github.com/meshery/meshkit/generators/models"
+	modelv1beta2 "github.com/meshery/schemas/models/v1beta2/model"
+	"github.com/meshery/schemas/models/v1beta3/component"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -702,4 +705,82 @@ func TestGenerateDefsForCoreRegistrantLogsNoChangeAsSingleLine(t *testing.T) {
 	t.Logf("core registrant no-change completion lines:\n%s", strings.Join(lines, "\n"))
 	assert.ElementsMatch(t, want, lines)
 	assert.NotContains(t, buf.String(), "\u2014", "log output must use a plain ASCII hyphen")
+}
+
+func TestGeneratedGroupModelIdentity(t *testing.T) {
+	grouped := func(name, displayName string) component.ComponentDefinition {
+		return component.ComponentDefinition{
+			Model: &modelv1beta2.ModelDefinition{Name: name, DisplayName: displayName},
+		}
+	}
+	tests := []struct {
+		name        string
+		comps       []component.ComponentDefinition
+		group       string
+		wantName    string
+		wantDisplay string
+	}{
+		{
+			name:        "consistent generated group matches CSV group",
+			comps:       []component.ComponentDefinition{grouped("monitor.azure.com", "Monitor Azure"), grouped("monitor.azure.com", "Monitor Azure")},
+			group:       "monitor.azure.com",
+			wantName:    "monitor.azure.com",
+			wantDisplay: "Monitor Azure",
+		},
+		{name: "mixed generated groups keep CSV identity", comps: []component.ComponentDefinition{grouped("monitor.azure.com", "Monitor Azure"), grouped("networking.k8s.io", "Networking K8s")}, group: "monitor.azure.com"},
+		{name: "generated group differs from CSV group", comps: []component.ComponentDefinition{grouped("networking.k8s.io", "Networking K8s")}, group: "monitor.azure.com"},
+		{name: "core resources have no CSV group", comps: []component.ComponentDefinition{grouped("kubernetes", "Kubernetes")}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			name, displayName := generatedGroupModelIdentity(tc.comps, tc.group)
+			assert.Equal(t, tc.wantName, name)
+			assert.Equal(t, tc.wantDisplay, displayName)
+		})
+	}
+}
+
+func TestGenerateComponentsFromPkgPreservesGeneratedModelIdentity(t *testing.T) {
+	previousLog, previousLogError := Log, LogError
+	Log = SetupLogger("csv-group-test", false, io.Discard)
+	LogError = Log
+	t.Cleanup(func() { Log, LogError = previousLog, previousLogError })
+
+	dir := t.TempDir()
+	row := ModelCSV{
+		Registrant:        "github",
+		ModelDisplayName:  "Azure Service Operator",
+		Model:             "azure-service-operator",
+		PublishToRegistry: "true",
+		Group:             "monitor.azure.com",
+	}
+	modelDef := row.CreateModelDefinition("v2.14.0", "v1.0.0")
+
+	pkg := fakePackage{
+		kinds: []string{"StorageAccount"},
+		model: &modelv1beta2.ModelDefinition{
+			Name:        "monitor.azure.com",
+			DisplayName: "Monitor Azure",
+			Metadata: &modelv1beta2.ModelDefinition_Metadata{
+				AdditionalProperties: map[string]interface{}{
+					"source_uri": "https://example.invalid/azure.yaml",
+				},
+			},
+		},
+	}
+
+	total, written, err := GenerateComponentsFromPkg(pkg, dir, "v1.0.0", modelDef, row.Group)
+	require.NoError(t, err)
+	assert.Equal(t, 1, total)
+	assert.Equal(t, 1, written)
+
+	data, err := os.ReadFile(filepath.Join(dir, "StorageAccount.json"))
+	require.NoError(t, err)
+
+	var comp component.ComponentDefinition
+	require.NoError(t, encoding.Unmarshal(data, &comp))
+	require.NotNil(t, comp.Model)
+	assert.Equal(t, "monitor.azure.com", comp.Model.Name)
+	assert.Equal(t, "Monitor Azure", comp.Model.DisplayName)
+	assert.Equal(t, "v2.14.0", comp.Model.Model.Version)
 }

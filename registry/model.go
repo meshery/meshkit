@@ -28,6 +28,7 @@ import (
 	"github.com/meshery/schemas/models/v1beta1/connection"
 	_model "github.com/meshery/schemas/models/v1beta1/model"
 	"github.com/meshery/schemas/models/v1beta1/subcategory"
+	modelv1beta2 "github.com/meshery/schemas/models/v1beta2/model"
 	"github.com/meshery/schemas/models/v1beta3"
 	"github.com/meshery/schemas/models/v1beta3/component"
 	log "github.com/sirupsen/logrus"
@@ -625,6 +626,53 @@ func AssignDefaultsForCompDefs(componentDef *component.ComponentDefinition, mode
 		}
 	}
 }
+
+// withGeneratedModelIdentity keeps the generator-derived model name and
+// display name (for CRD components, their API group) when a registry/CSV
+// model definition replaces the generated one. All other fields, including
+// version, category, registrant, status, and metadata, stay with def.
+func withGeneratedModelIdentity(def _model.ModelDefinition, generated *modelv1beta2.ModelDefinition) _model.ModelDefinition {
+	if generated == nil {
+		return def
+	}
+	if generated.Name != "" {
+		def.Name = generated.Name
+	}
+	if generated.DisplayName != "" {
+		def.DisplayName = generated.DisplayName
+	}
+	return def
+}
+
+// generatedGroupModelIdentity returns the generated model identity when
+// every generated component carrying a model agrees on the CSV group. It
+// returns empty values for mixed or mismatched groups, and for core APIs
+// with no group, so those paths keep their existing CSV model identity.
+func generatedGroupModelIdentity(comps []component.ComponentDefinition, group string) (string, string) {
+	group = strings.TrimSpace(group)
+	if group == "" {
+		return "", ""
+	}
+	var name, displayName string
+	for _, comp := range comps {
+		if comp.Model == nil || comp.Model.Name == "" {
+			continue
+		}
+		if name == "" {
+			name = comp.Model.Name
+			displayName = comp.Model.DisplayName
+			continue
+		}
+		if name != comp.Model.Name {
+			return "", ""
+		}
+	}
+	if name != group {
+		return "", ""
+	}
+	return name, displayName
+}
+
 func GenerateComponentsFromPkg(pkg models.Package, compDirPath string, defVersion string, modelDef _model.ModelDefinition, groupFilter string) (int, int, error) {
 	comps, err := pkg.GenerateComponents(groupFilter)
 	if err != nil {
@@ -642,9 +690,10 @@ func GenerateComponentsFromPkg(pkg models.Package, compDirPath string, defVersio
 		if comp.Model != nil && comp.Model.Metadata != nil && comp.Model.Metadata.AdditionalProperties != nil {
 			modelDef.Metadata.AdditionalProperties["source_uri"] = comp.Model.Metadata.AdditionalProperties["source_uri"]
 		}
-		comp.Model = meshmodel.ModelDefinitionToV1beta2(modelDef)
+		candidateModelDef := withGeneratedModelIdentity(modelDef, comp.Model)
+		comp.Model = meshmodel.ModelDefinitionToV1beta2(candidateModelDef)
 
-		AssignDefaultsForCompDefs(&comp, &modelDef)
+		AssignDefaultsForCompDefs(&comp, &candidateModelDef)
 		alreadyExists, err := comp.WriteComponentDefinition(compDirPath, "json")
 		if err != nil {
 			return 0, 0, err
@@ -998,6 +1047,13 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 
 				Log.Debug(fmt.Sprintf("Model %s: Generated %d components, creating directories", model.Model, lengthOfComps))
 
+				if groupModelName, groupDisplayName := generatedGroupModelIdentity(comps, model.Group); groupModelName != "" {
+					model.Model = groupModelName
+					if strings.TrimSpace(model.ModelDisplayName) == "" {
+						model.ModelDisplayName = groupDisplayName
+					}
+				}
+
 				modelDirPath, compDirPath, genErr := createVersionedDirectoryForModelAndComp(version, model.Model, path)
 				if genErr != nil {
 					done <- ErrGenerateModel(genErr, model.Model)
@@ -1031,9 +1087,10 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 					if comp.Model != nil && comp.Model.Metadata != nil && comp.Model.Metadata.AdditionalProperties != nil {
 						modelDef.Metadata.AdditionalProperties["source_uri"] = comp.Model.Metadata.AdditionalProperties["source_uri"]
 					}
-					comp.Model = meshmodel.ModelDefinitionToV1beta2(*modelDef)
+					candidateModelDef := withGeneratedModelIdentity(*modelDef, comp.Model)
+					comp.Model = meshmodel.ModelDefinitionToV1beta2(candidateModelDef)
 
-					AssignDefaultsForCompDefs(&comp, modelDef)
+					AssignDefaultsForCompDefs(&comp, &candidateModelDef)
 					compAlreadyExist, writeErr := comp.WriteComponentDefinition(compDirPath, "json")
 					if compAlreadyExist {
 						lengthOfComps--
