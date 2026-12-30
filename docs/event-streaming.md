@@ -102,54 +102,10 @@ write channel for any system-wide subscribers.
 
 ## The event model
 
-The canonical event shape is defined in
-[`models/events/events.go`](../models/events/events.go) and persisted by
-Meshery Server. It is generated from the OpenAPI spec in
-[`meshery/schemas`](https://github.com/meshery/schemas) and shared across
-the MeshKit, Meshery Server, and UI codebases — never redeclare it
-locally.
-
-```go
-// models/events/events.go (excerpt)
-type Event struct {
-    ID          ID                     `db:"id" json:"id"`
-    Owner       *Owner                 `db:"owner"        json:"owner,omitempty" gorm:"index:idx_events_owner_idempotency_key,priority:1"`
-    SystemID    SystemID               `db:"system_id"    json:"systemId"`
-    OperationID OperationID            `db:"operation_id" json:"operationId"`
-
-    Category    string                 `db:"category"     json:"category"`
-    Action      string                 `db:"action"       json:"action"`
-    Description string                 `db:"description"  json:"description"`
-    Severity    EventSeverity          `db:"severity"     json:"severity"`
-    Status      EventStatus            `db:"status"       json:"status"`
-
-    ActedUpon   core.Uuid              `db:"acted_upon"   json:"actedUpon"`
-    Metadata    map[string]interface{} `db:"metadata"     json:"metadata" gorm:"type:bytes;serializer:json"`
-
-    CreatedAt   CreatedAt              `db:"created_at" json:"createdAt"`
-    UpdatedAt   UpdatedAt              `db:"updated_at" json:"updatedAt"`
-    DeletedAt   *DeletedAt             `db:"deleted_at" json:"deletedAt,omitempty"`
-
-    // Optional, omitted when unset (see "Retries: idempotencyKey" and
-    // "Conditions, provenance and trace context").
-    // Each also carries matching db: and gorm:"column:" tags.
-    ShowInNotificationCenter *bool    `json:"showInNotificationCenter,omitempty"`
-    IdempotencyKey  *string           `json:"idempotencyKey,omitempty"`
-    CorrelationKey  *string           `json:"correlationKey,omitempty"`
-    OccurrenceCount *int              `json:"occurrenceCount,omitempty"`
-    FirstSeenAt     *time.Time        `json:"firstSeenAt,omitempty"`
-    LastSeenAt      *time.Time        `json:"lastSeenAt,omitempty"`
-    ResolvedAt      *time.Time        `json:"resolvedAt,omitempty"`
-    Source          *string           `json:"source,omitempty"`
-    Type            *string           `json:"type,omitempty"`
-    SpecVersion     *EventSpecVersion `json:"specversion,omitempty"`
-    TraceID         *string           `json:"traceId,omitempty"`
-    ParentID        *string           `json:"parentId,omitempty"`
-}
-
-type EventSeverity string // alert | critical | debug | emergency | error | informational | warning | success
-type EventStatus   string // read | unread
-```
+[Meshery schemas](https://github.com/meshery/schemas) owns the event wire
+contract. Use MeshKit’s [`Event` type and its JSON and database mappings](../models/events/events.go)
+when working with events persisted by Meshery Server. Never redeclare
+the model locally.
 
 Producers build events through a fluent builder defined in
 [`models/events/build.go`](../models/events/build.go):
@@ -175,12 +131,22 @@ history but should stay out of the Notification Center. For example, a
 background relationship evaluation can still be recorded without producing
 a notification. This setting is independent of public feed visibility.
 
-MeshKit carries the [optional event field](https://github.com/meshery/schemas/pull/1635).
-Consumers must apply `ShouldShowInNotificationCenter()` before broadcasting
-notifications and filter listings and counts with
-`show_in_notification_center IS NOT FALSE`. Omitted values and legacy SQL
-`NULL` values remain eligible. Deploy the nullable column and update strict
-readers before producers send the field. Existing producers omit it.
+MeshKit omits [`showInNotificationCenter`](https://github.com/meshery/schemas/pull/1635)
+from JSON when unset and preserves explicit `false` in JSON and storage.
+Each `Build()` copies the flag, so changing one event leaves the builder
+and other events unchanged.
+
+MeshKit does not filter or publish notifications automatically. Once Meshery
+Server adopts the schema and MeshKit updates, roll out
+[Notification Center filtering](https://github.com/meshery/meshery/issues/11982)
+in the following order.
+
+1. Add the nullable `show_in_notification_center` column and update strict readers.
+2. Check `ShouldShowInNotificationCenter()` before broadcasting notifications.
+   Apply `show_in_notification_center IS NOT FALSE` to Notification Center
+   listings and counts so omitted values and legacy SQL `NULL` remain eligible.
+   Keep all events in audit history.
+3. Enable producers to send the flag.
 
 ### Retries: `idempotencyKey`
 
@@ -673,7 +639,8 @@ are worth replicating in any new event-touching test:
 2. Call `provider.PersistEvent(*event, token)` and check the error —
    wrap it with a MeshKit structured error if you need to surface it to
    the caller.
-3. Decide the audience:
+3. Check [Notification Center eligibility](#notification-center-eligibility)
+   for user notifications, then decide who should receive the event.
    - *This user only* → `go h.config.EventBroadcaster.Publish(userID, event)`.
    - *Every connected client of this server* →
      `go h.EventsBuffer.Publish(&res)`.
@@ -713,7 +680,7 @@ MeshKit:
   Unsubscribe.
 - [`utils/broadcast/broadcaster.go`](../utils/broadcast/broadcaster.go) —
   typed multi-listener channel (operator sync, etc.).
-- [`models/events/events.go`](../models/events/events.go) — generated
+- [`models/events/events.go`](../models/events/events.go) — MeshKit’s
   `Event` struct and severity/status enums.
 - [`models/events/build.go`](../models/events/build.go) — `EventBuilder`;
   `NewEvent` mints `Event.ID`.
