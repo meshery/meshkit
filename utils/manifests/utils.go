@@ -264,7 +264,9 @@ type ResolveOpenApiRefs struct {
 
 // TODO: Refactor to use interface{} as an argument while doing type conversion recursively instead of assuming the input to always be a marshaled map[string]interface{}
 // ResolveReferences resolves $ref references in an OpenAPI schema up to MaxDepth levels.
-// References beyond the depth limit are left as-is to prevent exponential blowup.
+// References beyond the depth limit, along active ancestor cycles, or past the per-call
+// expansion cap (defaultMaxRefExpansions) are left as-is to prevent exponential blowup,
+// and incomplete results containing them are not memoized.
 //
 // cache is optional per-manifest memoization keyed by the last path segment of each $ref.
 // Do not reuse a cache across different definitions or share it concurrently without
