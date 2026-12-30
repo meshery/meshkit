@@ -421,3 +421,36 @@ func TestResolveReferencesTreatsNilCacheEntryAsMiss(t *testing.T) {
 	assert.Equal(t, "string", out["type"])
 	require.NotNil(t, cache["Item"])
 }
+
+func TestResolveReferencesReturnsErrorOnExpansionLimit(t *testing.T) {
+	ctx := cuecontext.New()
+	defs := ctx.CompileString(`{
+		"Item": {
+			type: "string"
+		}
+	}`)
+	require.NoError(t, defs.Err())
+
+	ro := &ResolveOpenApiRefs{}
+	state := &refResolveState{
+		cache:       make(map[string][]byte),
+		nestedCache: make(map[string][]byte),
+		active:      make(map[refKey]bool),
+		expansions:  defaultMaxRefExpansions,
+	}
+
+	resolved, truncated, err := ro.resolveReferencesWithDepth(
+		[]byte(`{"$ref": "#/components/schemas/Item"}`),
+		defs,
+		state,
+		0,
+		DefaultMaxRefDepth,
+		false,
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "expansion limit")
+	assert.Contains(t, err.Error(), "Item")
+	assert.False(t, truncated)
+	assert.Nil(t, resolved)
+	assert.Empty(t, state.cache)
+}
