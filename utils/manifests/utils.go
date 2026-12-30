@@ -242,6 +242,20 @@ func isException(prev int, curr int, next int, input []rune) (isException bool) 
 	return
 }
 
+const defaultMaxRefExpansions = 10000
+
+type refKey struct {
+	path                    string
+	isInsideJsonSchemaProps bool
+}
+
+type refResolveState struct {
+	cache       map[string][]byte
+	nestedCache map[string][]byte
+	active      map[refKey]bool
+	expansions  int
+}
+
 type ResolveOpenApiRefs struct {
 	// MaxDepth limits the depth of $ref resolution to prevent exponential blowup
 	// with large OpenAPI specs like Kubernetes. If 0, defaults to DefaultMaxRefDepth.
@@ -263,18 +277,21 @@ func (ro *ResolveOpenApiRefs) ResolveReferences(manifest []byte, definitions cue
 	if cache == nil {
 		cache = make(map[string][]byte)
 	}
-	// Separate memoization table for references resolved inside JSONSchemaProps,
-	// where nested JSONSchemaProps refs are rewritten to {"$ref": "string"}.
-	nestedCache := make(map[string][]byte)
-	resolved, _, err := ro.resolveReferencesWithDepth(manifest, definitions, cache, nestedCache, 0, maxDepth, false)
+	state := &refResolveState{
+		cache: cache,
+		// Separate memoization table for references resolved inside JSONSchemaProps,
+		// where nested JSONSchemaProps refs are rewritten to {"$ref": "string"}.
+		nestedCache: make(map[string][]byte),
+		active:      make(map[refKey]bool),
+	}
+	resolved, _, err := ro.resolveReferencesWithDepth(manifest, definitions, state, 0, maxDepth, false)
 	return resolved, err
 }
 
 func (ro *ResolveOpenApiRefs) resolveReferencesWithDepth(
 	manifest []byte,
 	definitions cue.Value,
-	cache map[string][]byte,
-	nestedCache map[string][]byte,
+	state *refResolveState,
 	currentDepth, maxDepth int,
 	isInsideJsonSchemaProps bool,
 ) ([]byte, bool, error) {
@@ -299,7 +316,7 @@ func (ro *ResolveOpenApiRefs) resolveReferencesWithDepth(
 				val["$ref"] = "string"
 				marVal, errJson := encoding.Marshal(val)
 				if errJson != nil {
-					return manifest, false, nil
+					return nil, false, errJson
 				}
 				return marVal, false, nil
 			}
@@ -316,7 +333,7 @@ func (ro *ResolveOpenApiRefs) resolveReferencesWithDepth(
 				}
 				byt, _ := encoding.Marshal(v0)
 				var childTruncated bool
-				byt, childTruncated, err = ro.resolveReferencesWithDepth(byt, definitions, cache, nestedCache, currentDepth+1, maxDepth, isInsideJsonSchemaProps)
+				byt, childTruncated, err = ro.resolveReferencesWithDepth(byt, definitions, state, currentDepth+1, maxDepth, isInsideJsonSchemaProps)
 				if err != nil {
 					return nil, false, err
 				}
@@ -336,13 +353,17 @@ func (ro *ResolveOpenApiRefs) resolveReferencesWithDepth(
 				nextInsideJsonSchemaProps := isInsideJsonSchemaProps || ref == JsonSchemaPropsRef
 				splt := strings.Split(v, "/")
 				path := splt[len(splt)-1]
-				targetCache := cache
+				targetCache := state.cache
 				if isInsideJsonSchemaProps {
-					targetCache = nestedCache
+					targetCache = state.nestedCache
 				}
 				var childTruncated bool
 				def, ok := targetCache[path]
 				if !ok {
+					activeKey := refKey{path: path, isInsideJsonSchemaProps: isInsideJsonSchemaProps}
+					if state.active[activeKey] || state.expansions >= defaultMaxRefExpansions {
+						return manifest, true, nil
+					}
 					refVal := definitions.LookupPath(cue.ParsePath(fmt.Sprintf(`"%v"`, path)))
 					if refVal.Err() != nil {
 						return nil, false, refVal.Err()
@@ -351,7 +372,10 @@ func (ro *ResolveOpenApiRefs) resolveReferencesWithDepth(
 					if errMarshal != nil {
 						return nil, false, errMarshal
 					}
-					def, childTruncated, err = ro.resolveReferencesWithDepth(marshalledVal, definitions, cache, nestedCache, currentDepth+1, maxDepth, nextInsideJsonSchemaProps)
+					state.expansions++
+					state.active[activeKey] = true
+					def, childTruncated, err = ro.resolveReferencesWithDepth(marshalledVal, definitions, state, currentDepth+1, maxDepth, nextInsideJsonSchemaProps)
+					delete(state.active, activeKey)
 					if err != nil {
 						return nil, false, err
 					}
@@ -362,7 +386,7 @@ func (ro *ResolveOpenApiRefs) resolveReferencesWithDepth(
 				if def != nil {
 					err = replaceRefWithVal(def, val, k)
 					if err != nil {
-						return def, childTruncated, nil
+						return nil, false, err
 					}
 				}
 				return def, childTruncated, nil
@@ -376,7 +400,7 @@ func (ro *ResolveOpenApiRefs) resolveReferencesWithDepth(
 			if err != nil {
 				return nil, false, err
 			}
-			def, childTruncated, err = ro.resolveReferencesWithDepth(marVal, definitions, cache, nestedCache, currentDepth+1, maxDepth, isInsideJsonSchemaProps)
+			def, childTruncated, err = ro.resolveReferencesWithDepth(marVal, definitions, state, currentDepth+1, maxDepth, isInsideJsonSchemaProps)
 			if err != nil {
 				return nil, false, err
 			}
@@ -386,7 +410,7 @@ func (ro *ResolveOpenApiRefs) resolveReferencesWithDepth(
 			if def != nil {
 				err = replaceRefWithVal(def, val, k)
 				if err != nil {
-					return def, truncated, nil
+					return nil, false, err
 				}
 			}
 		}

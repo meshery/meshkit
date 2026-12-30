@@ -321,3 +321,80 @@ func TestResolveReferencesConcurrentSafe(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestResolveReferencesPropagatesReplaceRefWithValError(t *testing.T) {
+	ctx := cuecontext.New()
+	defs := ctx.CompileString(`{}`)
+	ro := &ResolveOpenApiRefs{}
+
+	t.Run("ref branch", func(t *testing.T) {
+		cache := map[string][]byte{
+			"Bad": []byte(`{not valid json`),
+		}
+		res, err := ro.ResolveReferences([]byte(`{"$ref": "#/components/schemas/Bad"}`), defs, cache)
+		require.Error(t, err)
+		assert.Nil(t, res)
+	})
+
+	t.Run("map branch", func(t *testing.T) {
+		cache := map[string][]byte{
+			"Bad": []byte(`{not valid json`),
+		}
+		res, err := ro.ResolveReferences([]byte(`{"prop": {"$ref": "#/components/schemas/Bad"}, "keep": "value"}`), defs, cache)
+		require.Error(t, err)
+		assert.Nil(t, res)
+	})
+}
+
+func TestResolveReferencesBoundsCyclicBranching(t *testing.T) {
+	ctx := cuecontext.New()
+	defs := ctx.CompileString(`{
+		"A": {
+			type: "object"
+			properties: {
+				b: { "$ref": "#/components/schemas/B" }
+				c: { "$ref": "#/components/schemas/C" }
+			}
+		}
+		"B": {
+			type: "object"
+			properties: {
+				a: { "$ref": "#/components/schemas/A" }
+				c: { "$ref": "#/components/schemas/C" }
+			}
+		}
+		"C": {
+			type: "object"
+			properties: {
+				a: { "$ref": "#/components/schemas/A" }
+				b: { "$ref": "#/components/schemas/B" }
+			}
+		}
+	}`)
+	require.NoError(t, defs.Err())
+
+	ro := &ResolveOpenApiRefs{} // DefaultMaxRefDepth (50)
+	cache := make(map[string][]byte)
+	state := &refResolveState{
+		cache:       cache,
+		nestedCache: make(map[string][]byte),
+		active:      make(map[refKey]bool),
+	}
+
+	resolved, truncated, err := ro.resolveReferencesWithDepth(
+		[]byte(`{"$ref": "#/components/schemas/A"}`),
+		defs,
+		state,
+		0,
+		DefaultMaxRefDepth,
+		false,
+	)
+	require.NoError(t, err)
+	assert.True(t, truncated, "cyclic expansion must report truncation")
+	assert.NotEmpty(t, resolved)
+	// Without the cycle guard, A->(B,C), B->(A,C), C->(A,B) blows up exponentially toward depth 50.
+	// With the ancestor cycle guard, it finishes in exactly 5 expansions (A, B, C under B, C, B under C).
+	assert.Equal(t, 5, state.expansions)
+	// Incomplete cyclic results must not be written to the caller's cache.
+	assert.Empty(t, cache)
+}
