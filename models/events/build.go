@@ -55,6 +55,13 @@ func (e *EventBuilder) WithSeverity(severity EventSeverity) *EventBuilder {
 	return e
 }
 
+// WithShowInNotificationCenter sets notification eligibility without changing
+// whether the event is recorded for audit history.
+func (e *EventBuilder) WithShowInNotificationCenter(show bool) *EventBuilder {
+	e.event.ShowInNotificationCenter = &show
+	return e
+}
+
 func (e *EventBuilder) WithStatus(status EventStatus) *EventBuilder {
 	e.event.Status = status
 	return e
@@ -78,6 +85,10 @@ func (e *EventBuilder) FromSystem(id core.Uuid) *EventBuilder {
 // mutating the builder after Build does not affect an event already built.
 func (e *EventBuilder) Build() *Event {
 	event := e.event
+	if event.ShowInNotificationCenter != nil {
+		show := *event.ShowInNotificationCenter
+		event.ShowInNotificationCenter = &show
+	}
 	event.Metadata = cloneMetadata(e.event.Metadata)
 	event.CreatedAt = time.Now()
 	e.event.ID = uuid.Must(uuid.NewV4())

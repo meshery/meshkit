@@ -133,6 +133,7 @@ type Event struct {
     // Optional, omitted when unset (see "Retries: idempotencyKey" and
     // "Conditions, provenance and trace context").
     // Each also carries matching db: and gorm:"column:" tags.
+    ShowInNotificationCenter *bool    `json:"showInNotificationCenter,omitempty"`
     IdempotencyKey  *string           `json:"idempotencyKey,omitempty"`
     CorrelationKey  *string           `json:"correlationKey,omitempty"`
     OccurrenceCount *int              `json:"occurrenceCount,omitempty"`
@@ -166,6 +167,20 @@ event := events.
     WithMetadata(map[string]interface{}{"summary": "..."}).
     Build()
 ```
+
+### Notification Center eligibility
+
+Use `WithShowInNotificationCenter(false)` for events that belong in audit
+history but should stay out of the Notification Center. For example, a
+background relationship evaluation can still be recorded without producing
+a notification. This setting is independent of public feed visibility.
+
+MeshKit carries the [optional event field](https://github.com/meshery/schemas/pull/1635).
+Consumers must apply `ShouldShowInNotificationCenter()` before broadcasting
+notifications and filter listings and counts with
+`show_in_notification_center IS NOT FALSE`. Omitted values and legacy SQL
+`NULL` values remain eligible. Deploy the nullable column and update strict
+readers before producers send the field. Existing producers omit it.
 
 ### Retries: `idempotencyKey`
 
