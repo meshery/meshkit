@@ -356,7 +356,7 @@ func TestConvertArchiveReportsAFileItCannotOpen(t *testing.T) {
 	}
 
 	var manifest bytes.Buffer
-	if err := convertArchive(&manifest, root); err == nil || !strings.Contains(err.Error(), "permission denied") {
+	if err := convertArchive(&manifest, root, false); err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Errorf("convertArchive error = %v, want the error of the file", err)
 	}
 	if manifest.Len() != 0 {

@@ -244,6 +244,21 @@ func TestExtractRepoDetailsFromSourceURL(t *testing.T) {
 			want:      details{"owner", "repo", "main", "config/crd/widget.yaml"},
 		},
 		{
+			name:      "tree branch",
+			sourceURL: "git://github.com/owner/repo/tree/config/crds",
+			want:      details{"owner", "repo", "tree", "config/crds"},
+		},
+		{
+			name:      "blob branch",
+			sourceURL: "git://github.com/owner/repo/blob/config/widget.yaml",
+			want:      details{"owner", "repo", "blob", "config/widget.yaml"},
+		},
+		{
+			name:      "releases branch",
+			sourceURL: "git://github.com/owner/repo/releases/tag/config",
+			want:      details{"owner", "repo", "releases", "tag/config"},
+		},
+		{
 			name:      "branch without path",
 			sourceURL: "git://github.com/owner/repo/main",
 			want:      details{"owner", "repo", "main", ""},
@@ -267,7 +282,7 @@ func TestExtractRepoDetailsFromSourceURL(t *testing.T) {
 				t.Fatalf("parse %q: %v", tt.sourceURL, err)
 			}
 			var got details
-			got.owner, got.repo, got.branch, got.root, err = GitRepo{URL: sourceURL}.extractRepoDetailsFromSourceURL()
+			got.owner, got.repo, got.branch, got.root, err = GitRepo{URL: sourceURL}.ExtractRepoDetailsFromSourceURL()
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
 			}

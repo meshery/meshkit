@@ -15,10 +15,12 @@ import (
 	"github.com/meshery/meshkit/utils/walker"
 )
 
-var defaultRepoExtensions = []string{".yaml", ".yml", ".json", ".tgz", ".tar.gz", ".zip"}
+func DefaultManifestExtensions() []string {
+	return []string{".yaml", ".yml", ".json", ".tgz", ".tar.gz", ".zip"}
+}
 
 type GitRepo struct {
-	// <git://github.com/owner/repo[/branch[/root]]> or <https://github.com/owner/repo[/tree/branch[/root]]>
+	// <git://github.com/owner/repo[/branch[/root]]> or <https://github.com/owner/repo>
 	URL         *url.URL
 	PackageName string
 	Recursive   bool
@@ -36,14 +38,14 @@ type GitRepo struct {
 func (gr GitRepo) GetContent() (models.Package, error) {
 	gitWalker := walker.NewGit()
 
-	details, err := gr.parseSourceDetails()
+	owner, repo, branch, root, err := gr.ExtractRepoDetailsFromSourceURL()
 	if err != nil {
 		return nil, err
 	}
 
-	version, err := gr.resolveVersion(details)
+	version, err := gr.resolveVersion(owner, repo)
 	if err != nil {
-		return nil, ErrInvalidGitHubSourceURL(err)
+		return nil, err
 	}
 
 	// Archives found in the repository are unpacked into a directory of this
@@ -56,37 +58,35 @@ func (gr GitRepo) GetContent() (models.Package, error) {
 	}
 	defer func() { _ = os.RemoveAll(workDir) }()
 
-	autoDiscover := details.root == ""
+	autoDiscover := root == ""
 	recursive := gr.Recursive || autoDiscover
 	extensions := gr.Extensions
 	if autoDiscover && extensions == nil {
-		extensions = defaultRepoExtensions
-	}
-
-	var manifest bytes.Buffer
-	fileHook := fileInterceptor(&manifest, workDir)
-	dirHook := dirInterceptor(&manifest, recursive)
-	if autoDiscover {
-		fileHook = crdFileInterceptor(&manifest, workDir)
-		dirHook = crdDirInterceptor(&manifest, recursive)
+		extensions = DefaultManifestExtensions()
 	}
 
 	gw := gitWalker.
-		Owner(details.owner).
-		Repo(details.repo).
+		Owner(owner).
+		Repo(repo).
 		MaxDepth(gr.MaxDepth).
-		AllowedExtensions(extensions).
-		RegisterFileInterceptor(fileHook).
-		RegisterDirInterceptor(dirHook)
+		AllowedExtensions(extensions)
+
+	var manifest bytes.Buffer
+	if autoDiscover {
+		gw.RegisterFileInterceptor(crdFileInterceptor(&manifest, workDir))
+	} else {
+		gw.RegisterFileInterceptor(fileInterceptor(&manifest, workDir)).
+			RegisterDirInterceptor(dirInterceptor(&manifest, recursive))
+	}
 
 	if gr.baseURL != "" {
 		gw = gw.BaseURL(gr.baseURL)
 	}
-	if details.branch != "" {
-		gw = gw.Branch(details.branch)
+	if branch != "" {
+		gw = gw.Branch(branch)
 	}
 
-	effectiveRoot := details.root
+	effectiveRoot := root
 	if recursive {
 		if !strings.HasSuffix(effectiveRoot, "/**") {
 			effectiveRoot += "/**"
@@ -111,112 +111,40 @@ func (gr GitRepo) GetContent() (models.Package, error) {
 	return GitHubPackage{
 		Name:       gr.PackageName,
 		manifest:   manifest.Bytes(),
-		branch:     details.branch,
-		repository: details.repo,
+		branch:     branch,
+		repository: repo,
 		SourceURL:  gr.URL.String(),
 		version:    version,
 	}, nil
 }
 
-type sourceDetails struct {
-	owner          string
-	repo           string
-	branch         string
-	tag            string
-	root           string
-	explicitBranch bool
-}
-
-func splitCleanPath(p string) []string {
-	raw := strings.Split(strings.Trim(p, "/"), "/")
-	parts := make([]string, 0, len(raw))
-	for _, seg := range raw {
-		if seg != "" {
-			parts = append(parts, seg)
-		}
-	}
-	return parts
-}
-
-func (gr GitRepo) parseSourceDetails() (sourceDetails, error) {
+func (gr GitRepo) ExtractRepoDetailsFromSourceURL() (owner, repo, branch, root string, err error) {
 	if gr.URL == nil {
-		return sourceDetails{}, ErrInvalidGitHubSourceURL(fmt.Errorf("source URL is nil"))
+		return "", "", "", "", ErrInvalidGitHubSourceURL(fmt.Errorf("source URL is nil"))
 	}
-	parts := splitCleanPath(gr.URL.Path)
-	if len(parts) < 2 {
-		return sourceDetails{}, ErrInvalidGitHubSourceURL(fmt.Errorf("Source URL %s is invalid, specify at least owner and repo in the url", gr.URL.String()))
+	parts := strings.SplitN(strings.TrimPrefix(gr.URL.Path, "/"), "/", 4)
+	if len(parts) < 2 || parts[0] == "" || strings.TrimSuffix(parts[1], ".git") == "" {
+		return "", "", "", "", ErrInvalidGitHubSourceURL(fmt.Errorf("invalid source URL %s, specify owner and repo", gr.URL))
 	}
-
-	owner := parts[0]
-	repo := strings.TrimSuffix(parts[1], ".git")
-	if owner == "" || repo == "" {
-		return sourceDetails{}, ErrInvalidGitHubSourceURL(fmt.Errorf("Source URL %s is invalid, specify owner and repo in the url", gr.URL.String()))
+	if len(parts) >= 3 {
+		branch = parts[2]
 	}
-
-	sd := sourceDetails{owner: owner, repo: repo}
-	switch {
-	case len(parts) == 2:
-		return sd, nil
-	case parts[2] == "tree" || parts[2] == "blob":
-		if len(parts) < 4 {
-			return sourceDetails{}, ErrInvalidGitHubSourceURL(fmt.Errorf("Source URL %s is invalid, missing branch after /%s/", gr.URL.String(), parts[2]))
-		}
-		sd.branch = parts[3]
-		sd.explicitBranch = true
-		if len(parts) > 4 {
-			sd.root = strings.Join(parts[4:], "/")
-		}
-		return sd, nil
-	case parts[2] == "releases" && len(parts) >= 4 && parts[3] == "tag":
-		if len(parts) < 5 {
-			return sourceDetails{}, ErrInvalidGitHubSourceURL(fmt.Errorf("Source URL %s is invalid, missing tag after /releases/tag/", gr.URL.String()))
-		}
-		sd.tag = parts[4]
-		return sd, nil
-	case len(parts) == 3:
-		sd.branch = parts[2]
-		return sd, nil
-	default:
-		sd.branch = parts[2]
-		sd.root = strings.Join(parts[3:], "/")
-		return sd, nil
+	if len(parts) == 4 {
+		root = parts[3]
 	}
+	return parts[0], strings.TrimSuffix(parts[1], ".git"), branch, root, nil
 }
 
-func (gr GitRepo) resolveVersion(details sourceDetails) (string, error) {
-	if details.tag != "" {
-		return details.tag, nil
-	}
-	if details.explicitBranch {
-		return "", nil
-	}
+func (gr GitRepo) resolveVersion(owner, repo string) (string, error) {
 	fetchTags := gr.getLatestReleaseTags
 	if fetchTags == nil {
 		fetchTags = utils.GetLatestReleaseTagsSorted
 	}
-	versions, err := fetchTags(details.owner, details.repo)
+	versions, err := fetchTags(owner, repo)
 	if err != nil || len(versions) == 0 {
-		// Repositories without release tags fall back to cloning the branch
-		// (or the repository's default branch when branch is empty).
-		return "", nil
+		return "", err
 	}
 	return versions[len(versions)-1], nil
-}
-
-func (gr GitRepo) extractRepoDetailsFromSourceURL() (owner, repo, branch, root string, err error) {
-	details, err := gr.parseSourceDetails()
-	if err != nil {
-		return "", "", "", "", err
-	}
-	branchOrTag := details.branch
-	if branchOrTag == "" {
-		branchOrTag = details.tag
-	}
-	return details.owner, details.repo, branchOrTag, details.root, nil
-}
-
-func (gr GitRepo) ExtractRepoDetailsFromSourceURL() (owner, repo, branch, root string, err error) {
-	return gr.extractRepoDetailsFromSourceURL()
 }
 
 func fileInterceptor(w io.Writer, workDir string) walker.FileInterceptor {
@@ -231,45 +159,21 @@ func fileInterceptor(w io.Writer, workDir string) walker.FileInterceptor {
 
 func crdFileInterceptor(w io.Writer, workDir string) walker.FileInterceptor {
 	return func(file walker.File) error {
-		unpackDir, err := os.MkdirTemp(workDir, "file-")
+		root, err := unpackArchive(workDir, file.Path)
 		if err != nil {
-			return utils.ErrCreateDir(err, workDir)
-		}
-		var raw bytes.Buffer
-		if err := ProcessContent(&raw, unpackDir, file.Path); err != nil {
 			return err
 		}
-		return writeFilteredCRDs(w, raw.Bytes())
-	}
-}
-
-func crdDirInterceptor(w io.Writer, skipProcessedCharts bool) walker.DirInterceptor {
-	return func(d walker.Directory) error {
-		var raw bytes.Buffer
-		if err := helm.ConvertToK8sManifest(d.Path, "", &raw); err != nil {
-			return err
+		if root != "" {
+			return convertArchive(w, root, true)
 		}
-		if err := writeFilteredCRDs(w, raw.Bytes()); err != nil {
-			return err
+		filtered, err := readCRDsAndOpenAPI([]byte(file.Content))
+		if len(filtered) > 0 {
+			if _, writeErr := w.Write(filtered); writeErr != nil {
+				return writeErr
+			}
 		}
-		if skipProcessedCharts && helm.IsHelmChart(d.Path) {
-			return filepath.SkipDir
-		}
-		return nil
+		return err
 	}
-}
-
-func writeFilteredCRDs(w io.Writer, raw []byte) error {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil
-	}
-	filtered, err := readCRDsAndOpenAPI(raw)
-	if len(filtered) > 0 {
-		if _, writeErr := w.Write(filtered); writeErr != nil {
-			return writeErr
-		}
-	}
-	return err
 }
 
 // dirInterceptor converts every directory it is handed into Kubernetes manifests.

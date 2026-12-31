@@ -74,14 +74,24 @@ func (u URL) GetContent() (models.Package, error) {
 }
 
 func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error {
+	root, err := unpackArchive(downloadDirPath, downloadfilePath)
+	if err != nil {
+		return err
+	}
+	if root != "" {
+		return convertArchive(w, root, false)
+	}
+	return utils.ProcessContent(downloadfilePath, func(path string) error {
+		return helm.ConvertToK8sManifest(path, "", w)
+	})
+}
+
+func unpackArchive(downloadDirPath, downloadfilePath string) (string, error) {
 	extract := utils.ExtractTarGz
 	if utils.IsZip(downloadfilePath) || isEmptyZip(downloadfilePath) {
 		extract = utils.ExtractZip
 	} else if !utils.IsTarGz(downloadfilePath) {
-		// If it is not an archive/zip, then the file itself is to be processed.
-		return utils.ProcessContent(downloadfilePath, func(path string) error {
-			return helm.ConvertToK8sManifest(path, "", w)
-		})
+		return "", nil
 	}
 
 	// The download can be in downloadDirPath itself. Next to the unpacked files
@@ -89,12 +99,12 @@ func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error
 	// Helm rejects a chart with a file over 5 MiB.
 	unpackDirPath, err := os.MkdirTemp(downloadDirPath, "unpacked-")
 	if err != nil {
-		return utils.ErrCreateDir(err, downloadDirPath)
+		return "", utils.ErrCreateDir(err, downloadDirPath)
 	}
 	if err := extract(unpackDirPath, downloadfilePath); err != nil {
-		return err
+		return "", err
 	}
-	return convertArchive(w, unpackDirPath)
+	return unpackDirPath, nil
 }
 
 // isEmptyZip reports whether the file is a zip without entries. Such a zip has
@@ -119,7 +129,7 @@ func isEmptyZip(path string) bool {
 // A file in a folder, a chart in a folder below the top level, or a folder that
 // cannot be read is reported and skipped. Its error is returned only when the
 // archive gave no output at all. Nothing is written to w on an error.
-func convertArchive(w io.Writer, root string) error {
+func convertArchive(w io.Writer, root string, discover bool) error {
 	root = filepath.Clean(root)
 	var skippedErr error
 	skip := func(path string, err error) {
@@ -134,19 +144,19 @@ func convertArchive(w io.Writer, root string) error {
 			skip(path, utils.ErrReadDir(err, path))
 			return nil
 		}
-		nested := path != root && filepath.Dir(path) != root
+		filter := discover || (path != root && filepath.Dir(path) != root)
 		isChart := d.IsDir()
 		var next error
 		if isChart {
-			if !helm.IsHelmChart(path) {
+			if discover || !helm.IsHelmChart(path) {
 				return nil
 			}
 			next = filepath.SkipDir
-		} else if ext := filepath.Ext(path); nested && ext != ".yaml" && ext != ".yml" && ext != ".json" {
+		} else if ext := filepath.Ext(path); filter && ext != ".yaml" && ext != ".yml" && ext != ".json" {
 			return nil
 		}
 
-		if nested {
+		if filter {
 			var content []byte
 			if isChart {
 				var output bytes.Buffer

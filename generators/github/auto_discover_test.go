@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,9 +16,10 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	meshkiterrors "github.com/meshery/meshkit/errors"
+	"sigs.k8s.io/yaml"
 )
 
-func initTestCRDRepo(t *testing.T, owner, repo, defaultBranch string, files map[string]string, tags []string) string {
+func initTestCRDRepo(t *testing.T, owner, repo, defaultBranch string, files map[string]string, tags []string, links ...[2]string) string {
 	t.Helper()
 	baseDir := t.TempDir()
 	repoDir := filepath.Join(baseDir, owner, repo)
@@ -43,6 +45,11 @@ func initTestCRDRepo(t *testing.T, owner, repo, defaultBranch string, files map[
 		}
 		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
 			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	for _, link := range links {
+		if err := os.Symlink(link[1], filepath.Join(repoDir, link[0])); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if _, err := w.Add("."); err != nil {
@@ -120,19 +127,19 @@ func TestAutoDiscoverSchemeSelection(t *testing.T) {
 			wantGitRepo: true,
 		},
 		{
-			name:        "https github tree URL",
-			rawURL:      "https://github.com/crossplane/crossplane/tree/main/cluster/crds",
-			wantGitRepo: true,
+			name:    "https github tree URL",
+			rawURL:  "https://github.com/crossplane/crossplane/tree/main/cluster/crds",
+			wantURL: true,
 		},
 		{
-			name:        "https github blob URL",
-			rawURL:      "https://github.com/crossplane/crossplane/blob/main/cluster/crds/crd.yaml",
-			wantGitRepo: true,
+			name:    "https github blob URL",
+			rawURL:  "https://github.com/crossplane/crossplane/blob/main/cluster/crds/crd.yaml",
+			wantURL: true,
 		},
 		{
-			name:        "https github release tag URL",
-			rawURL:      "https://github.com/crossplane/crossplane/releases/tag/v1.15.0",
-			wantGitRepo: true,
+			name:    "https github release tag URL",
+			rawURL:  "https://github.com/crossplane/crossplane/releases/tag/v1.15.0",
+			wantURL: true,
 		},
 		{
 			name:        "git scheme repo root",
@@ -174,18 +181,13 @@ func TestAutoDiscoverSchemeSelection(t *testing.T) {
 }
 
 func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
-	secondCRD := strings.ReplaceAll(widgetCRD, "widgets.example.com", "gadgets.example.com")
-	secondCRD = strings.ReplaceAll(secondCRD, "Widget", "Gadget")
-	secondCRD = strings.ReplaceAll(secondCRD, "widgets", "gadgets")
-	secondCRD = strings.ReplaceAll(secondCRD, "widget", "gadget")
-
 	repoFiles := map[string]string{
-		"README.md":                           "# Test Repo\n",
+		"README.md":                           widgetCRD,
 		".github/workflows/ci.yml":            "name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n",
 		"deploy/deployment.yaml":              widgetDeployment,
 		"deploy/service.yaml":                 widgetService,
 		"cluster/crds/widget.yaml":            widgetCRD,
-		"config/crd/bases/nested/gadget.yaml": secondCRD,
+		"config/crd/bases/nested/gadget.yaml": strings.NewReplacer("widget", "gadget", "Widget", "Gadget").Replace(widgetCRD),
 	}
 
 	repoNoTags := initTestCRDRepo(t, "example", "widgets", "main", repoFiles, nil)
@@ -198,7 +200,7 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 	}, nil)
 
 	noTagsFn := func(owner, repo string) ([]string, error) {
-		return nil, errors.New("no release found in this repository")
+		return nil, nil
 	}
 	withTagsFn := func(owner, repo string) ([]string, error) {
 		return []string{"v1.2.3"}, nil
@@ -245,19 +247,11 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			wantVersion:    "v1.2.3",
 		},
 		{
-			name:           "https tree branch URL",
-			rawURL:         "https://github.com/example/widgets/tree/main",
+			name:           "git branch without a path",
+			rawURL:         "git://github.com/example/widgets/main",
 			baseURL:        repoNoTags,
 			releaseTagsFn:  noTagsFn,
 			wantComponents: 2,
-		},
-		{
-			name:           "https release tag URL",
-			rawURL:         "https://github.com/example/widgets/releases/tag/v1.2.3",
-			baseURL:        repoWithTags,
-			releaseTagsFn:  noTagsFn,
-			wantComponents: 2,
-			wantVersion:    "v1.2.3",
 		},
 		{
 			name:           "explicit directory path still works",
@@ -298,14 +292,6 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			wantErr:       true,
 			wantErrCode:   ErrInvalidGitHubSourceURLCode,
 		},
-		{
-			name:          "invalid tree URL missing branch",
-			rawURL:        "https://github.com/example/widgets/tree",
-			baseURL:       repoNoTags,
-			releaseTagsFn: noTagsFn,
-			wantErr:       true,
-			wantErrCode:   ErrInvalidGitHubSourceURLCode,
-		},
 	}
 
 	for _, tt := range tests {
@@ -318,7 +304,6 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 				URL:                  u,
 				PackageName:          "widgets",
 				Recursive:            tt.recursive,
-				Extensions:           defaultRepoExtensions,
 				baseURL:              tt.baseURL,
 				getLatestReleaseTags: tt.releaseTagsFn,
 			}
@@ -332,7 +317,7 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 				}
 				return
 			}
-			if tt.wantVersion != "" && pkg.GetVersion() != tt.wantVersion {
+			if pkg.GetVersion() != tt.wantVersion {
 				t.Errorf("GetVersion() = %q, want %q", pkg.GetVersion(), tt.wantVersion)
 			}
 			comps, err := pkg.GenerateComponents("")
@@ -343,6 +328,88 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 				t.Errorf("GenerateComponents() count = %d, want %d", len(comps), tt.wantComponents)
 			}
 		})
+	}
+}
+
+func TestAutoDiscoverReleaseFailure(t *testing.T) {
+	base := initTestCRDRepo(t, "example", "widgets", "main", map[string]string{"crds/widget.yaml": widgetCRD}, []string{"v1.2.3"})
+	failure := errors.New("503 Service Unavailable")
+	for _, path := range []string{"", "/main", "/main/crds", "/main/crds/widget.yaml"} {
+		gr := GitRepo{
+			URL:                  &url.URL{Scheme: "git", Host: "github.com", Path: "/example/widgets" + path},
+			baseURL:              base,
+			getLatestReleaseTags: func(string, string) ([]string, error) { return nil, failure },
+		}
+		if pkg, err := gr.GetContent(); pkg != nil || !errors.Is(err, failure) {
+			t.Errorf("%s: expected release lookup failure, got %v", gr.URL, err)
+		}
+	}
+}
+
+func TestAutoDiscoverDocuments(t *testing.T) {
+	gadget := strings.NewReplacer("widget", "gadget", "Widget", "Gadget").Replace(widgetCRD)
+	jsonCRD, err := yaml.YAMLToJSON([]byte(widgetCRD))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart := map[string]string{
+		"chart/Chart.yaml":             widgetChart,
+		"chart/crds/widget.json":       string(jsonCRD),
+		"chart/openapi.yaml":           gearOpenAPI,
+		"chart/templates/service.yaml": brokenTemplate,
+	}
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"mixed", map[string]string{"mixed.yaml": bundle(widgetDeployment, widgetCRD)}, []string{"Widget"}},
+		{"multiple", map[string]string{"both.yml": bundle(widgetCRD, gadget)}, []string{"Gadget", "Widget"}},
+		{"chart", chart, []string{"Gear", "Widget"}},
+		{"archives", map[string]string{
+			"mixed.zip": string(zipArchive(t, []tarFile{{"mixed.yaml", bundle(widgetDeployment, gadget)}})),
+			"chart.tgz": string(tarGz(t, []tarFile{{"Chart.yaml", widgetChart}, {"crds/widget.json", string(jsonCRD)}, {"openapi.yaml", gearOpenAPI}})),
+		}, []string{"Gadget", "Gear", "Widget"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gr := GitRepo{
+				URL:                  &url.URL{Scheme: "https", Host: "github.com", Path: "/example/widgets"},
+				baseURL:              initTestCRDRepo(t, "example", "widgets", "main", tc.files, nil),
+				getLatestReleaseTags: func(string, string) ([]string, error) { return nil, nil },
+			}
+			pkg, err := gr.GetContent()
+			if err != nil {
+				t.Fatal(err)
+			}
+			comps, err := pkg.GenerateComponents("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, comp := range comps {
+				got = append(got, comp.Component.Kind)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAutoDiscoverSkipsExternalChartLink(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "outside.yaml")
+	if err := os.WriteFile(outside, []byte(widgetCRD), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base := initTestCRDRepo(t, "example", "widgets", "main", map[string]string{"chart/Chart.yaml": widgetChart}, nil, [2]string{"chart/external.yaml", outside})
+	gr := GitRepo{
+		URL:                  &url.URL{Scheme: "https", Host: "github.com", Path: "/example/widgets"},
+		baseURL:              base,
+		getLatestReleaseTags: func(string, string) ([]string, error) { return nil, nil },
+	}
+	if pkg, err := gr.GetContent(); pkg != nil || err == nil || meshkiterrors.GetCode(err) != ErrNoComponentsInArchiveCode {
+		t.Fatalf("expected no components for external link, got %v", err)
 	}
 }
 

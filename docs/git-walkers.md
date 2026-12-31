@@ -305,12 +305,12 @@ in hand.
 
 `generators/github` drives this walker to turn a GitHub repository SourceURL (such as
 `https://github.com/<owner>/<repo>`, `git://github.com/<owner>/<repo>`,
-`https://github.com/<owner>/<repo>/tree/<branch>[/<root>]`,
-`https://github.com/<owner>/<repo>/releases/tag/<tag>`, or
-`git://github.com/<owner>/<repo>/<branch>/<root>`) into an imported model. When `<root>` is
-omitted, `generators/github` walks recursively from the repository root, filters discovered
-manifests to CRDs and OpenAPI documents, and falls back to the repository's default branch if
-no release tags are present. Its traversal is part of the generator contract:
+or `git://github.com/<owner>/<repo>/<branch>[/<root>]`) into an imported model. Deeper HTTP(S)
+URLs remain direct downloads. When `<root>` is omitted, discovery walks recursively and filters
+each YAML or JSON document to CRDs and OpenAPI, including files inside charts and archives.
+Chart directories are traversed entry by entry under the same clone checks as other directories.
+If GitHub reports no releases, the specified branch or the repository default is used.
+A failed release lookup stops the import. Its traversal is part of the generator contract:
 
 - **`generators.NewGenerator` walks recursively.** Every `github` source it builds requests a
   recursive walk, so the SourceURL imports everything below `<root>` rather than only the files
@@ -318,7 +318,7 @@ no release tags are present. Its traversal is part of the generator contract:
 - **`generators.NewGeneratorWithOptions` exposes the walker's controls** through
   `GeneratorOptions`:
   - `Recursive` - walk the whole subtree below the source root. `NewGenerator` sets it to `true`;
-    with it off the root is still walked one level deep.
+    with it off an explicit directory is walked one level deep. Root discovery always recurses.
   - `MaxDepth` - how many directory levels below the root a recursive walk enters; `0`, the
     default, means no limit.
   - `Extensions` - the suffixes a file must end with to be read, matched as `AllowedExtensions`

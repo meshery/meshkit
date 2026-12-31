@@ -290,7 +290,10 @@ func getReleaseTagsSorted(ctx context.Context, url string) ([]string, error) {
 	re := regexp.MustCompile("/releases/tag/(.*?)\"")
 	releases := re.FindAllString(string(body), -1)
 	if len(releases) == 0 {
-		return nil, ErrGettingLatestReleaseTag(errors.New("no release found in this repository"))
+		if regexp.MustCompile(`There aren(?:’|'|&#39;)t any releases here`).Match(body) {
+			return nil, nil
+		}
+		return nil, ErrGettingLatestReleaseTag(errors.New("unrecognized releases page"))
 	}
 	var versions []string
 	for _, rel := range releases {
