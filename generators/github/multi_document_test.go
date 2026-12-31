@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/meshery/meshkit/utils/walker"
 )
 
 // A source file can hold several CRDs separated by "---", as rook's
@@ -112,5 +114,49 @@ webhooks:
 				t.Errorf("generated components = %v, want %v", kinds, want)
 			}
 		})
+	}
+}
+
+// A repository walk hands the chart directories and the files it visits to two
+// interceptors that write into the same buffer. The output of a chart ends
+// without a separator, so the first document of a file read after it must start
+// with one, or the two run together and GenerateComponents rejects the source
+// with a duplicate key.
+func TestInterceptorsKeepAChartAndTheFileAfterItApart(t *testing.T) {
+	gadgetCRD := strings.NewReplacer("widget", "gadget", "Widget", "Gadget").Replace(widgetCRD)
+	repo := t.TempDir()
+	files := map[string]string{
+		"alpha/Chart.yaml":       widgetChart,
+		"alpha/crds/widget.yaml": widgetCRD,
+		"bravo.yaml":             gadgetCRD,
+	}
+	for name, body := range files {
+		path := filepath.Join(repo, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var manifest bytes.Buffer
+	if err := dirInterceptor(&manifest, true)(walker.Directory{Name: "alpha", Path: filepath.Join(repo, "alpha")}); err != nil && err != filepath.SkipDir {
+		t.Fatalf("dirInterceptor: %v", err)
+	}
+	if err := fileInterceptor(&manifest, t.TempDir())(walkerFile(filepath.Join(repo, "bravo.yaml"))); err != nil {
+		t.Fatalf("fileInterceptor: %v", err)
+	}
+
+	comps, err := GitHubPackage{Name: "widgets", manifest: manifest.Bytes(), version: "v1.0.0"}.GenerateComponents("")
+	if err != nil {
+		t.Fatalf("GenerateComponents: %v", err)
+	}
+	kinds := []string{}
+	for _, comp := range comps {
+		kinds = append(kinds, comp.Component.Kind)
+	}
+	if want := []string{"Widget", "Gadget"}; !reflect.DeepEqual(kinds, want) {
+		t.Errorf("generated components = %v, want %v", kinds, want)
 	}
 }

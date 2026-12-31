@@ -277,7 +277,9 @@ func ConvertToK8sManifest(path, kubeVersion string, w io.Writer) error {
 // writes in form of yaml files
 //
 // A file can hold several documents separated by "---". Each of them is
-// written, followed by a separator; an empty document is left out. The whole
+// written after a separator, so that its first document never continues the
+// last one of whatever was written to w before it, such as a chart, whose
+// output ends without a separator; an empty document is left out. The whole
 // file is read before anything is written: if one of its documents cannot be
 // parsed as a mapping, nothing is written and the error is returned, so a
 // caller that logs the error and carries on never passes on part of a file.
@@ -306,8 +308,11 @@ func writeToFile(w io.Writer, path string) error {
 		if err != nil {
 			return utils.ErrWriteFile(err, path)
 		}
+		out.WriteString("---\n")
 		out.Write(byt)
-		out.WriteString("\n---\n")
+		if !bytes.HasSuffix(byt, []byte("\n")) {
+			out.WriteString("\n")
+		}
 	}
 
 	if out.Len() == 0 {

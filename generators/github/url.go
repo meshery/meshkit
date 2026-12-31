@@ -251,7 +251,12 @@ func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
 			unreadable = append(unreadable, err)
 			continue
 		}
+		// A document starts with a separator, as the output of a file and of a
+		// chart does, so it never continues the document written before it.
+		documents.WriteString("---\n")
 		documents.Write(resource)
-		documents.WriteString("\n---\n")
+		if !bytes.HasSuffix(resource, []byte("\n")) {
+			documents.WriteString("\n")
+		}
 	}
 }
