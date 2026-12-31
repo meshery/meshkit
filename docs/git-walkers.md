@@ -303,8 +303,14 @@ in hand.
 
 ## Model generators built on the walker
 
-`generators/github` drives this walker to turn a `git://github.com/<owner>/<repo>/<branch>/<root>`
-SourceURL into an imported model. Its traversal is part of the generator contract:
+`generators/github` drives this walker to turn a GitHub repository SourceURL (such as
+`https://github.com/<owner>/<repo>`, `git://github.com/<owner>/<repo>`,
+`https://github.com/<owner>/<repo>/tree/<branch>[/<root>]`,
+`https://github.com/<owner>/<repo>/releases/tag/<tag>`, or
+`git://github.com/<owner>/<repo>/<branch>/<root>`) into an imported model. When `<root>` is
+omitted, `generators/github` walks recursively from the repository root, filters discovered
+manifests to CRDs and OpenAPI documents, and falls back to the repository's default branch if
+no release tags are present. Its traversal is part of the generator contract:
 
 - **`generators.NewGenerator` walks recursively.** Every `github` source it builds requests a
   recursive walk, so the SourceURL imports everything below `<root>` rather than only the files

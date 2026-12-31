@@ -244,13 +244,18 @@ func TestExtractRepoDetailsFromSourceURL(t *testing.T) {
 			want:      details{"owner", "repo", "main", "config/crd/widget.yaml"},
 		},
 		{
-			name:      "path missing",
+			name:      "branch without path",
 			sourceURL: "git://github.com/owner/repo/main",
-			wantErr:   true,
+			want:      details{"owner", "repo", "main", ""},
 		},
 		{
-			name:      "branch and path missing",
+			name:      "repository root URL",
 			sourceURL: "git://github.com/owner/repo",
+			want:      details{"owner", "repo", "", ""},
+		},
+		{
+			name:      "repository missing",
+			sourceURL: "git://github.com/owner",
 			wantErr:   true,
 		},
 	}
