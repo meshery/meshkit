@@ -2,7 +2,7 @@ package utils
 
 import (
 	"bytes"
-	"html/template"
+	"text/template"
 )
 
 // MergeToTemplate merges data into the template tpl and returns the result.
