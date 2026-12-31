@@ -13,6 +13,7 @@ import (
 	"github.com/meshery/schemas/models/v1beta1/category"
 	connectionv1beta1 "github.com/meshery/schemas/models/v1beta1/connection"
 	"github.com/meshery/schemas/models/v1beta1/model"
+	connectionv1beta3 "github.com/meshery/schemas/models/v1beta3/connection"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -133,4 +134,72 @@ func TestErrGetByIdHasItsOwnCode(t *testing.T) {
 	assert.Equal(t, ErrGetByIdCode, meshkiterrors.GetCode(ErrGetById(cause, "some-id")))
 	assert.Equal(t, ErrUnknownHostCode, meshkiterrors.GetCode(ErrUnknownHost(cause)))
 	assert.NotEqual(t, ErrUnknownHostCode, ErrGetByIdCode)
+}
+
+func TestRegisterEntityRollsBackWhenRegistryInsertFails(t *testing.T) {
+	db, err := database.New(database.Options{
+		Engine:   database.SQLITE,
+		Filename: ":memory:",
+	})
+	require.NoError(t, err)
+
+	rm, err := NewRegistryManager(&db)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		rm.Cleanup()
+		assert.NoError(t, db.DBClose())
+	})
+
+	// Force the final registry insertion to fail.
+	err = db.Exec(`
+        CREATE TRIGGER fail_registry_insert
+        BEFORE INSERT ON registries
+        BEGIN
+            SELECT RAISE(ABORT, 'forced registry insertion failure');
+        END;
+    `).Error
+	require.NoError(t, err)
+
+	host := connectionv1beta3.Connection{
+		Name:           "transaction-test-host",
+		Kind:           "transaction-test",
+		ConnectionType: "test",
+	}
+
+	modelDef := model.ModelDefinition{
+		SchemaVersion: v1beta1.ModelSchemaVersion,
+		Version:       "1.0.0",
+		Name:          "transaction-test-model",
+		DisplayName:   "Transaction Test Model",
+		Status:        model.Enabled,
+		Category: category.CategoryDefinition{
+			Name: "transaction-test-category",
+		},
+		Model: model.Model{
+			Version: "1.0.0",
+		},
+	}
+
+	registrantFailed, entityFailed, err := rm.RegisterEntity(host, &modelDef)
+
+	require.Error(t, err)
+	assert.False(t, registrantFailed)
+	assert.False(t, entityFailed)
+
+	var registrantCount int64
+	require.NoError(t, db.Model(&connectionv1beta1.Connection{}).Count(&registrantCount).Error)
+	assert.Zero(t, registrantCount, "registrant should be rolled back")
+
+	var modelCount int64
+	require.NoError(t, db.Model(&model.ModelDefinition{}).Count(&modelCount).Error)
+	assert.Zero(t, modelCount, "model should be rolled back")
+
+	var categoryCount int64
+	require.NoError(t, db.Model(&category.CategoryDefinition{}).Count(&categoryCount).Error)
+	assert.Zero(t, categoryCount, "category should be rolled back")
+
+	var registryCount int64
+	require.NoError(t, db.Model(&Registry{}).Count(&registryCount).Error)
+	assert.Zero(t, registryCount, "registry should not contain a row")
 }

@@ -21,6 +21,7 @@ import (
 	connectionv1beta3 "github.com/meshery/schemas/models/v1beta3/connection"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -123,39 +124,49 @@ func (rm *RegistryManager) Cleanup() {
 	)
 }
 func (rm *RegistryManager) RegisterEntity(h connectionv1beta3.Connection, en entity.Entity) (bool, bool, error) {
-	// The registrant/host is exposed as a v1beta3 connection, but it is a live
-	// connection persisted in the `connections` table (the table joined by
-	// GetRegistrants and the component filter). The v1beta3 ConnectionDefinition
-	// helpers target `connection_definition_dbs`, require a parent host id, and
-	// generate a random id - none of which fit a registrant. We therefore adapt
-	// the host to the v1beta1 connection and reuse its idempotent, content-addressed
-	// Create so repeated registrations of the same host reuse a single registrant row.
-	registrant := RegistrantHostToV1beta1(h)
-	registrantID, err := registrant.Create(rm.db)
+	registrantFailed := false
+	entityFailed := false
+
+	err := rm.db.Transaction(func(tx *gorm.DB) error {
+		txDB := &database.Handler{
+			DB:    tx,
+			Mutex: rm.db.Mutex,
+		}
+
+		registrant := RegistrantHostToV1beta1(h)
+		registrantID, err := registrant.Create(txDB)
+		if err != nil {
+			registrantFailed = true
+			return err
+		}
+
+		entityID, err := en.Create(txDB, registrantID)
+		if err != nil {
+			entityFailed = true
+			return err
+		}
+
+		id, err := uuid.NewV4()
+		if err != nil {
+			return err
+		}
+
+		entry := Registry{
+			ID:           id,
+			RegistrantID: registrantID,
+			Entity:       entityID,
+			Type:         en.Type(),
+			CreatedAt:    time.Now(),
+			UpdatedAt:    time.Now(),
+		}
+
+		return tx.Create(&entry).Error
+	})
+
 	if err != nil {
-		return true, false, err
+		return registrantFailed, entityFailed, err
 	}
 
-	entityID, err := en.Create(rm.db, registrantID)
-	if err != nil {
-		return false, true, err
-	}
-	id, err := uuid.NewV4()
-	if err != nil {
-		return false, false, err
-	}
-	entry := Registry{
-		ID:           id,
-		RegistrantID: registrantID,
-		Entity:       entityID,
-		Type:         en.Type(),
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
-	}
-	err = rm.db.Create(&entry).Error
-	if err != nil {
-		return false, false, err
-	}
 	return false, false, nil
 }
 
