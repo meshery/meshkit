@@ -7,7 +7,7 @@ import (
 
 // MergeToTemplate merges data into the template tpl and returns the result.
 func MergeToTemplate(tpl []byte, data interface{}) ([]byte, error) {
-	t, err := template.New("template").Parse(bytes.NewBuffer(tpl).String())
+	t, err := template.New("template").Option("missingkey=zero").Parse(bytes.NewBuffer(tpl).String())
 	if err != nil {
 		return nil, err
 	}
