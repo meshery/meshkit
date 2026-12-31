@@ -43,7 +43,7 @@ func (gr GitRepo) GetContent() (models.Package, error) {
 		return nil, err
 	}
 
-	version, err := gr.resolveVersion(owner, repo)
+	tag, err := gr.resolveReleaseTag(owner, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -96,8 +96,10 @@ func (gr GitRepo) GetContent() (models.Package, error) {
 	}
 	gw = gw.Root(effectiveRoot)
 
-	if version != "" {
-		gw = gw.ReferenceName(fmt.Sprintf("refs/tags/%s", version))
+	version := "v0.0.0-dev"
+	if tag != "" {
+		gw = gw.ReferenceName(fmt.Sprintf("refs/tags/%s", tag))
+		version = tag
 	}
 	err = gw.Walk()
 
@@ -122,9 +124,12 @@ func (gr GitRepo) ExtractRepoDetailsFromSourceURL() (owner, repo, branch, root s
 	if gr.URL == nil {
 		return "", "", "", "", ErrInvalidGitHubSourceURL(fmt.Errorf("source URL is nil"))
 	}
+	if gr.URL.User != nil {
+		return "", "", "", "", ErrInvalidGitHubSourceURL(errors.New("repository URL must not contain userinfo"))
+	}
 	parts := strings.SplitN(strings.TrimPrefix(gr.URL.Path, "/"), "/", 4)
 	if len(parts) < 2 || parts[0] == "" || strings.TrimSuffix(parts[1], ".git") == "" {
-		return "", "", "", "", ErrInvalidGitHubSourceURL(fmt.Errorf("invalid source URL %s, specify owner and repo", gr.URL))
+		return "", "", "", "", ErrInvalidGitHubSourceURL(errors.New("invalid source URL, specify owner and repo"))
 	}
 	if len(parts) >= 3 {
 		branch = parts[2]
@@ -135,7 +140,7 @@ func (gr GitRepo) ExtractRepoDetailsFromSourceURL() (owner, repo, branch, root s
 	return parts[0], strings.TrimSuffix(parts[1], ".git"), branch, root, nil
 }
 
-func (gr GitRepo) resolveVersion(owner, repo string) (string, error) {
+func (gr GitRepo) resolveReleaseTag(owner, repo string) (string, error) {
 	fetchTags := gr.getLatestReleaseTags
 	if fetchTags == nil {
 		fetchTags = utils.GetLatestReleaseTagsSorted

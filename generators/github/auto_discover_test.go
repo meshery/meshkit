@@ -78,33 +78,6 @@ func initTestCRDRepo(t *testing.T, owner, repo, defaultBranch string, files map[
 	return "file://" + baseSlash
 }
 
-func TestAutoDiscoverReproduction(t *testing.T) {
-	t.Run("https github repo root uses GitRepo downloader", func(t *testing.T) {
-		u, err := url.Parse("https://github.com/crossplane/crossplane")
-		if err != nil {
-			t.Fatalf("url.Parse: %v", err)
-		}
-		d := NewDownloaderForScheme(u.Scheme, u, GitHubPackageManager{PackageName: "crossplane"})
-		if _, ok := d.(GitRepo); !ok {
-			t.Fatalf("NewDownloaderForScheme(%q) returned %T, want github.GitRepo", u.String(), d)
-		}
-	})
-
-	t.Run("git github repo root extracts owner and repo", func(t *testing.T) {
-		u, err := url.Parse("git://github.com/crossplane/crossplane")
-		if err != nil {
-			t.Fatalf("url.Parse: %v", err)
-		}
-		owner, repo, branch, root, err := GitRepo{URL: u}.ExtractRepoDetailsFromSourceURL()
-		if err != nil {
-			t.Fatalf("ExtractRepoDetailsFromSourceURL(%q) unexpected error: %v", u.String(), err)
-		}
-		if owner != "crossplane" || repo != "crossplane" || branch != "" || root != "" {
-			t.Fatalf("got (%q, %q, %q, %q), want (crossplane, crossplane, \"\", \"\")", owner, repo, branch, root)
-		}
-	})
-}
-
 func TestAutoDiscoverSchemeSelection(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -181,6 +154,34 @@ func TestAutoDiscoverSchemeSelection(t *testing.T) {
 	}
 }
 
+func TestAutoDiscoverRejectsRepositoryUserinfo(t *testing.T) {
+	for _, raw := range []string{
+		"https://privateuser:secret@github.com/example/widgets",
+		"http://privateuser@github.com/example/widgets",
+		"git://privateuser:secret@github.com/example/widgets/main/crds",
+		"git://privateuser:secret@github.com/example",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gr := NewDownloaderForScheme(u.Scheme, u, GitHubPackageManager{}).(GitRepo)
+		gr.getLatestReleaseTags = func(string, string) ([]string, error) {
+			t.Fatal("repository credentials must be rejected before release lookup")
+			return nil, nil
+		}
+		pkg, err := gr.GetContent()
+		if pkg != nil || meshkiterrors.GetCode(err) != ErrInvalidGitHubSourceURLCode ||
+			strings.Contains(err.Error(), "privateuser") || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("expected a credential-free invalid source error, got %v", err)
+		}
+	}
+	_, err := (GitHubPackageManager{SourceURL: "https://privateuser:secret@github.com/example/%zz"}).GetPackage()
+	if err == nil || strings.Contains(err.Error(), "privateuser") || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("expected a credential-free parse error, got %v", err)
+	}
+}
+
 func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 	repoFiles := map[string]string{
 		"README.md":                           widgetCRD,
@@ -223,6 +224,7 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			rawURL:         "https://github.com/example/widgets",
 			baseURL:        repoNoTags,
 			releaseTagsFn:  noTagsFn,
+			wantVersion:    "v0.0.0-dev",
 			wantComponents: 2,
 		},
 		{
@@ -230,6 +232,7 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			rawURL:         "https://github.com/example/widgets",
 			baseURL:        repoMasterNoTags,
 			releaseTagsFn:  noTagsFn,
+			wantVersion:    "v0.0.0-dev",
 			wantComponents: 2,
 		},
 		{
@@ -237,6 +240,7 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			rawURL:         "https://github.com/example/widgets/",
 			baseURL:        repoNoTags,
 			releaseTagsFn:  noTagsFn,
+			wantVersion:    "v0.0.0-dev",
 			wantComponents: 2,
 		},
 		{
@@ -252,6 +256,7 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			rawURL:         "git://github.com/example/widgets/main",
 			baseURL:        repoNoTags,
 			releaseTagsFn:  noTagsFn,
+			wantVersion:    "v0.0.0-dev",
 			wantComponents: 2,
 		},
 		{
@@ -260,6 +265,7 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			baseURL:        repoNoTags,
 			recursive:      true,
 			releaseTagsFn:  noTagsFn,
+			wantVersion:    "v0.0.0-dev",
 			wantComponents: 1,
 		},
 		{
@@ -267,6 +273,7 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			rawURL:         "git://github.com/example/widgets/main/cluster/crds/widget.yaml",
 			baseURL:        repoNoTags,
 			releaseTagsFn:  noTagsFn,
+			wantVersion:    "v0.0.0-dev",
 			wantComponents: 1,
 		},
 		{
@@ -324,6 +331,11 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			comps, err := pkg.GenerateComponents("")
 			if err != nil {
 				t.Fatalf("GenerateComponents() error = %v", err)
+			}
+			for _, comp := range comps {
+				if comp.Model == nil || comp.Model.Version != tt.wantVersion {
+					t.Errorf("expected component model version %q", tt.wantVersion)
+				}
 			}
 			if len(comps) != tt.wantComponents {
 				t.Errorf("GenerateComponents() count = %d, want %d", len(comps), tt.wantComponents)

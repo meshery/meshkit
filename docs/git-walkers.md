@@ -308,7 +308,8 @@ in hand.
 `generators/github` drives this walker to turn a GitHub repository SourceURL (such as
 `https://github.com/<owner>/<repo>`, `git://github.com/<owner>/<repo>`,
 or `git://github.com/<owner>/<repo>/<branch>[/<root>]`) into an imported model. Deeper HTTP(S)
-URLs remain direct downloads. When `<root>` is omitted, discovery walks recursively and filters
+URLs remain direct downloads. Repository URLs with embedded usernames or passwords are rejected.
+When `<root>` is omitted, discovery walks recursively and filters
 each YAML or JSON document to CRDs and OpenAPI, including files inside charts and archives.
 Root discovery returns `ErrNoComponentsInArchive` if no document generates a component before
 group filtering. CRD patches without a complete definition and empty OpenAPI schemas do not count.
@@ -320,7 +321,8 @@ directory callbacks run sequentially so each can finish writing its documents to
 
 For both root discovery and explicit paths, the latest release tag takes precedence over
 the branch in the URL. Only `utils.ErrNoReleases` triggers a fallback to the specified branch
-or, if omitted, the repository's default branch. The package version is empty in that case.
+or, if omitted, the repository's default branch. Branch imports use `v0.0.0-dev` as the model version.
+This version names the registry directory and does not select a Git tag.
 Other release lookup errors stop the import.
 
 - **`generators.NewGenerator` walks repositories recursively.** For an explicit directory,
