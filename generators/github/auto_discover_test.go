@@ -16,6 +16,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	meshkiterrors "github.com/meshery/meshkit/errors"
+	"github.com/meshery/meshkit/utils"
 	"sigs.k8s.io/yaml"
 )
 
@@ -200,7 +201,7 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 	}, nil)
 
 	noTagsFn := func(owner, repo string) ([]string, error) {
-		return nil, nil
+		return nil, utils.ErrNoReleases
 	}
 	withTagsFn := func(owner, repo string) ([]string, error) {
 		return []string{"v1.2.3"}, nil
@@ -331,6 +332,28 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 	}
 }
 
+func TestAutoDiscoverRejectsUnusableDocuments(t *testing.T) {
+	const patch = "kind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\n"
+	const empty = `{"openapi":"3.0.0","info":{"title":"empty","version":"v1"},"paths":{},"components":{"schemas":{}}}`
+	for name, content := range map[string]string{
+		"patch.yaml": patch,
+		"empty.json": empty,
+		"patch.zip":  string(zipArchive(t, []tarFile{{"crds/patch.yaml", patch}})),
+		"empty.tgz":  string(tarGz(t, []tarFile{{"openapi.json", empty}})),
+	} {
+		t.Run(name, func(t *testing.T) {
+			gr := GitRepo{
+				URL:                  &url.URL{Scheme: "https", Host: "github.com", Path: "/example/widgets"},
+				baseURL:              initTestCRDRepo(t, "example", "widgets", "main", map[string]string{name: content}, nil),
+				getLatestReleaseTags: func(string, string) ([]string, error) { return nil, utils.ErrNoReleases },
+			}
+			if pkg, err := gr.GetContent(); pkg != nil || err == nil || meshkiterrors.GetCode(err) != ErrNoComponentsInArchiveCode {
+				t.Fatalf("expected no components, got package %v, error %v", pkg, err)
+			}
+		})
+	}
+}
+
 func TestAutoDiscoverReleaseFailure(t *testing.T) {
 	base := initTestCRDRepo(t, "example", "widgets", "main", map[string]string{"crds/widget.yaml": widgetCRD}, []string{"v1.2.3"})
 	failure := errors.New("503 Service Unavailable")
@@ -375,7 +398,7 @@ func TestAutoDiscoverDocuments(t *testing.T) {
 			gr := GitRepo{
 				URL:                  &url.URL{Scheme: "https", Host: "github.com", Path: "/example/widgets"},
 				baseURL:              initTestCRDRepo(t, "example", "widgets", "main", tc.files, nil),
-				getLatestReleaseTags: func(string, string) ([]string, error) { return nil, nil },
+				getLatestReleaseTags: func(string, string) ([]string, error) { return nil, utils.ErrNoReleases },
 			}
 			pkg, err := gr.GetContent()
 			if err != nil {
@@ -406,7 +429,7 @@ func TestAutoDiscoverSkipsExternalChartLink(t *testing.T) {
 	gr := GitRepo{
 		URL:                  &url.URL{Scheme: "https", Host: "github.com", Path: "/example/widgets"},
 		baseURL:              base,
-		getLatestReleaseTags: func(string, string) ([]string, error) { return nil, nil },
+		getLatestReleaseTags: func(string, string) ([]string, error) { return nil, utils.ErrNoReleases },
 	}
 	if pkg, err := gr.GetContent(); pkg != nil || err == nil || meshkiterrors.GetCode(err) != ErrNoComponentsInArchiveCode {
 		t.Fatalf("expected no components for external link, got %v", err)

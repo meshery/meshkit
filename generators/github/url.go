@@ -166,7 +166,7 @@ func convertArchive(w io.Writer, root string, discover bool) error {
 				err = utils.ErrReadFile(err, path)
 			}
 			if err == nil {
-				content, err = readCRDsAndOpenAPI(content)
+				content, err = readCRDsAndOpenAPI(content, discover)
 				manifest.Write(content)
 			}
 			if err != nil {
@@ -212,7 +212,7 @@ var documentSeparator = regexp.MustCompile(`(?m)^---(?:[ \t\r]|$)`)
 //
 // An error is about what could not be read. The documents returned with it are
 // still good.
-func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
+func readCRDsAndOpenAPI(manifest []byte, discover bool) ([]byte, error) {
 	var documents bytes.Buffer
 	var unreadable []error
 	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
@@ -233,7 +233,7 @@ func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
 			start, line := 0, 1
 			for _, separator := range append(separators, []int{len(manifest)}) {
 				next := separator[0]
-				content, err := readCRDsAndOpenAPI(manifest[start:next])
+				content, err := readCRDsAndOpenAPI(manifest[start:next], discover)
 				documents.Write(content)
 				if err != nil {
 					unreadable = append(unreadable, fmt.Errorf("in the document that starts at line %d: %w", line, err))
@@ -255,7 +255,13 @@ func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
 		}
 		resource, err := yamlwrite.Marshal(doc, 2)
 		if err == nil && !isCRD {
-			_, err = component.GenerateFromOpenAPI(string(resource), GitHubPackage{})
+			components, genErr := component.GenerateFromOpenAPI(string(resource), GitHubPackage{})
+			if discover && genErr == nil && len(components) == 0 {
+				continue
+			}
+			err = genErr
+		} else if err == nil && discover {
+			_, err = component.Generate(string(resource))
 		}
 		if err != nil {
 			unreadable = append(unreadable, err)

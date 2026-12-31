@@ -2,6 +2,7 @@ package github
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -141,7 +142,10 @@ func (gr GitRepo) resolveVersion(owner, repo string) (string, error) {
 		fetchTags = utils.GetLatestReleaseTagsSorted
 	}
 	versions, err := fetchTags(owner, repo)
-	if err != nil || len(versions) == 0 {
+	if errors.Is(err, utils.ErrNoReleases) {
+		return "", nil
+	}
+	if err != nil {
 		return "", err
 	}
 	return versions[len(versions)-1], nil
@@ -166,7 +170,7 @@ func crdFileInterceptor(w io.Writer, workDir string) walker.FileInterceptor {
 		if root != "" {
 			return convertArchive(w, root, true)
 		}
-		filtered, err := readCRDsAndOpenAPI([]byte(file.Content))
+		filtered, err := readCRDsAndOpenAPI([]byte(file.Content), true)
 		if len(filtered) > 0 {
 			if _, writeErr := w.Write(filtered); writeErr != nil {
 				return writeErr

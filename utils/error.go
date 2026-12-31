@@ -183,6 +183,8 @@ func ErrConvertToByte(err error) error {
 	return errors.New(ErrConvertToByteCode, errors.Alert, []string{("error converting data to []byte")}, []string{err.Error()}, []string{"Unsupported data types", "invalid configuration data", "failed serialization of data"}, []string{"check for any custom types in the data that might not be serializable", "Verify that the data type being passed is valid for conversion to []byte"})
 }
 
+var ErrNoReleases = ErrGettingLatestReleaseTag(stderrors.New("no release found in this repository"))
+
 func ErrGettingLatestReleaseTag(err error) error {
 	return errors.New(
 		ErrGettingLatestReleaseTagCode,

@@ -291,7 +291,7 @@ func getReleaseTagsSorted(ctx context.Context, url string) ([]string, error) {
 	releases := re.FindAllString(string(body), -1)
 	if len(releases) == 0 {
 		if regexp.MustCompile(`There aren(?:’|'|&#39;)t any releases here`).Match(body) {
-			return nil, nil
+			return nil, ErrNoReleases
 		}
 		return nil, ErrGettingLatestReleaseTag(errors.New("unrecognized releases page"))
 	}

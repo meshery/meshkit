@@ -308,8 +308,11 @@ in hand.
 or `git://github.com/<owner>/<repo>/<branch>[/<root>]`) into an imported model. Deeper HTTP(S)
 URLs remain direct downloads. When `<root>` is omitted, discovery walks recursively and filters
 each YAML or JSON document to CRDs and OpenAPI, including files inside charts and archives.
+Root discovery returns `ErrNoComponentsInArchive` if no document generates a component before
+group filtering. CRD patches without a complete definition and empty OpenAPI schemas do not count.
 Chart directories are traversed entry by entry under the same clone checks as other directories.
-If GitHub reports no releases, the specified branch or the repository default is used.
+Both release lookup functions return `utils.ErrNoReleases` when GitHub reports no releases.
+The generator then uses the specified branch or the repository default.
 A failed release lookup stops the import. Its traversal is part of the generator contract:
 
 - **`generators.NewGenerator` walks recursively.** Every `github` source it builds requests a
