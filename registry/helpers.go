@@ -41,6 +41,10 @@ type GenerationOptions struct {
 	ModelTimeout time.Duration
 	// LatestVersionOnly when true, generates only the latest version of each model
 	LatestVersionOnly bool
+	// SkipRelationships when true, skips reading relationships from the
+	// spreadsheet or CSV, generating relationship files from them, and writing
+	// relationship updates back to the spreadsheet.
+	SkipRelationships bool
 	// ProgressCallback is called to report generation progress
 	// Parameters: currentModel (name), currentIndex (1-based), totalModels
 	ProgressCallback func(modelName string, currentIndex, totalModels int)
@@ -51,6 +55,7 @@ func DefaultGenerationOptions() GenerationOptions {
 	return GenerationOptions{
 		ModelTimeout:      DefaultModelTimeout,
 		LatestVersionOnly: false,
+		SkipRelationships: false,
 		ProgressCallback:  nil,
 	}
 }
@@ -166,7 +171,7 @@ func CloseLogger() {
 }
 
 // Downloads CSV file using spreadsheet URL
-func DownloadCSVAndGetDownloadURL(sheetURL ,csvPath string, spreadsheetID int64)  (string ,error){
+func DownloadCSVAndGetDownloadURL(sheetURL, csvPath string, spreadsheetID int64) (string, error) {
 	newSheetURL := sheetURL + defaultURLPathAndQueryParams + strconv.FormatInt(spreadsheetID, 10)
 	err := utils.DownloadFile(csvPath, newSheetURL)
 
@@ -176,14 +181,14 @@ func DownloadCSVAndGetDownloadURL(sheetURL ,csvPath string, spreadsheetID int64)
 	// if the default format (defaultURLPathAndQueryParams) fails.
 	// Additionally, the `/export?format=csv` format has the advantage of not requiring the sheet to be explicitly
 	// published to the web, unlike the default format which requires the sheet to be published in CSV format.
-	
-	if err !=nil{
+
+	if err != nil {
 		newSheetURL = sheetURL + overridedURLPathAndQueryParams + strconv.FormatInt(spreadsheetID, 10)
 		err = utils.DownloadFile(csvPath, newSheetURL)
-		if err !=nil{
-			return "",utils.ErrReadingRemoteFile(err)
+		if err != nil {
+			return "", utils.ErrReadingRemoteFile(err)
 		}
 	}
 	Log.Info("Downloaded CSV from: ", newSheetURL)
-	return newSheetURL,nil
+	return newSheetURL, nil
 }
