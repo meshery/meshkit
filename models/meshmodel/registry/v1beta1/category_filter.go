@@ -28,7 +28,7 @@ func (cf *CategoryFilter) Create(m map[string]interface{}) {
 		cf.Name = name
 	} else {
 		cf.Name = ""
-}
+	}
 }
 
 func (cf *CategoryFilter) GetById(db *database.Handler) (entity.Entity, error) {
