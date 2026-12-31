@@ -53,3 +53,19 @@ best`
 		t.Errorf("result = %s; want '%s'", result, expected)
 	}
 }
+
+func TestMergeToTemplateRendersPlainTextVerbatim(t *testing.T) {
+	template := []byte("{{.text}} {{.url}} {{.quoted}}")
+	result, err := MergeToTemplate(template, map[string]string{
+		"text":   "a & b",
+		"url":    "https://example.com/?a=1&b=2",
+		"quoted": "\"meshery\"",
+	})
+	if err != nil {
+		t.Errorf("err = %v; want 'nil'", err)
+	}
+	expected := "a & b https://example.com/?a=1&b=2 \"meshery\""
+	if !bytes.Equal(result, []byte(expected)) {
+		t.Errorf("result = %s; want '%s'", result, expected)
+	}
+}
