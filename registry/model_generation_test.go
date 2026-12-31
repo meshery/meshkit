@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,8 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/api/option"
+	"google.golang.org/api/sheets/v4"
 )
 
 func TestInvokeGenerationFromLocalCSVs(t *testing.T) {
@@ -119,6 +122,116 @@ type relationshipSheetTransport func(*http.Request) (*http.Response, error)
 
 func (transport relationshipSheetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return transport(req)
+}
+
+func TestInvokeGenerationSkipRelationships(t *testing.T) {
+	const spreadsheetID = "test-spreadsheet"
+	const relationshipSheetGID = 42
+	const preseededContent = `{"model":{"name":"example","model":{"version":"v1.2.3"}}}`
+
+	require.False(t, DefaultGenerationOptions().SkipRelationships, "SkipRelationships must default to false")
+
+	previousLog, previousLogError, previousSpreadsheetURL := Log, LogError, GoogleSpreadSheetURL
+	Log = SetupLogger("skip-relationships-test", false, io.Discard)
+	LogError = Log
+	GoogleSpreadSheetURL = "https://sheets.example.invalid/"
+	t.Cleanup(func() {
+		Log, LogError, GoogleSpreadSheetURL = previousLog, previousLogError, previousSpreadsheetURL
+	})
+
+	for _, test := range []struct {
+		name              string
+		withRelationships bool
+		explicitCSV       string
+		spreadsheetID     string
+	}{
+		{
+			name:          "skips relationship sheet download and write-back when spreadsheetID is set",
+			spreadsheetID: spreadsheetID,
+		},
+		{
+			name:              "skips local relationships CSV when present",
+			withRelationships: true,
+		},
+		{
+			name:        "ignores missing relationships CSV path when skipped",
+			explicitCSV: "missing-relationships.csv",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			inputDir := t.TempDir()
+			outputDir := t.TempDir()
+			writeCSV := func(name, content string) {
+				t.Helper()
+				require.NoError(t, os.WriteFile(filepath.Join(inputDir, name), []byte(content), 0o600))
+			}
+
+			writeCSV("Models.csv", ",,,,\n"+
+				"registrant,modelDisplayName,model,sourceURL,publishToRegistry\n"+
+				"meshery,Example,example,https://github.com/meshery/schemas/tree/definitions/example/v1.2.3/components,true\n")
+			writeCSV("Components.csv", ",,,,\n"+
+				"registrant,model,component,schema,capabilities\n"+
+				"meshery,example,Widget,{},[]\n")
+			if test.withRelationships {
+				writeCSV("Relationships.csv", ",,,,,,,\n"+
+					"Model,Version,kind,type,status,subType,PublishToRegistry,filename\n"+
+					"example,v1.2.3,edge,binding,approved,firewall,true,example-binding.json\n")
+			}
+
+			// Pre-seed a repo relationship file to verify SkipRelationships does not touch it.
+			preseededDir := filepath.Join(outputDir, "example", "v1.2.3", "v1.0.0", "relationships")
+			require.NoError(t, os.MkdirAll(preseededDir, 0o755))
+			preseededPath := filepath.Join(preseededDir, "preseeded-rel.json")
+			require.NoError(t, os.WriteFile(preseededPath, []byte(preseededContent), 0o600))
+
+			modelCSV, componentCSV, relationshipCSV, err := GetCsv(inputDir)
+			require.NoError(t, err)
+			if test.explicitCSV != "" {
+				relationshipCSV = filepath.Join(inputDir, test.explicitCSV)
+			}
+
+			var httpRequests atomic.Int32
+			previousTransport := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = previousTransport })
+			http.DefaultTransport = relationshipSheetTransport(func(req *http.Request) (*http.Response, error) {
+				httpRequests.Add(1)
+				t.Errorf("unexpected HTTP request while SkipRelationships=true: %s %s", req.Method, req.URL)
+				return nil, fmt.Errorf("unexpected HTTP request while SkipRelationships=true: %s %s", req.Method, req.URL)
+			})
+
+			// Construct a Sheets service that records and fails immediately if any write-back (e.g. BatchUpdate) is attempted.
+			var sheetsRequests atomic.Int32
+			srv, err := sheets.NewService(context.Background(), option.WithHTTPClient(&http.Client{
+				Transport: relationshipSheetTransport(func(req *http.Request) (*http.Response, error) {
+					sheetsRequests.Add(1)
+					t.Errorf("unexpected Sheets API write-back while SkipRelationships=true: %s %s", req.Method, req.URL)
+					return nil, fmt.Errorf("unexpected Sheets API write-back while SkipRelationships=true: %s %s", req.Method, req.URL)
+				}),
+			}))
+			require.NoError(t, err)
+
+			opts := DefaultGenerationOptions()
+			opts.SkipRelationships = true
+
+			var wg sync.WaitGroup
+			err = InvokeGenerationFromSheetWithOptions(
+				&wg, outputDir, 0, 0, test.spreadsheetID, "example", modelCSV, componentCSV, "",
+				relationshipCSV, relationshipSheetGID, srv, opts,
+			)
+			require.NoError(t, err)
+			require.Zero(t, httpRequests.Load(), "expected no HTTP requests while SkipRelationships=true")
+			require.Zero(t, sheetsRequests.Load(), "expected no Sheets API write-back requests while SkipRelationships=true")
+
+			modelDir := filepath.Join(outputDir, "example", "v1.2.3", "v1.0.0")
+			require.FileExists(t, filepath.Join(modelDir, "model.json"))
+			require.FileExists(t, filepath.Join(modelDir, "components", "Widget.json"))
+			require.NoFileExists(t, filepath.Join(preseededDir, "example-binding.json"))
+
+			gotPreseeded, err := os.ReadFile(preseededPath)
+			require.NoError(t, err)
+			require.Equal(t, preseededContent, string(gotPreseeded))
+		})
+	}
 }
 
 func TestGenerationOptionsTimeoutBehavior(t *testing.T) {
