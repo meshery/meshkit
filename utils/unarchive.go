@@ -207,8 +207,9 @@ func ExtractTarStream(path string, reader io.Reader, gzipped bool, limits Extrac
 }
 
 // ExtractTarStreamSkipLinks is ExtractTarStream, except that symbolic link
-// entries are skipped instead of rejected. Hard links are still rejected.
-// It exists for callers that previously skipped symbolic links.
+// entries are skipped instead of rejected. Each skipped link is logged, and
+// one with an unsafe name is refused like any other entry. Hard links are
+// still rejected. It exists for callers that previously skipped symbolic links.
 func ExtractTarStreamSkipLinks(path string, reader io.Reader, gzipped bool, limits ExtractLimits) error {
 	return extractTarStream(path, reader, gzipped, limits, true)
 }
