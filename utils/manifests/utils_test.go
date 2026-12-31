@@ -7,6 +7,7 @@ import (
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
+	"github.com/meshery/meshkit/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -221,19 +222,19 @@ func TestResolveReferencesDoesNotPoisonCacheAcrossJSONSchemaProps(t *testing.T) 
 	require.True(t, ok)
 	require.Len(t, items, 2)
 
-	// Inside JSONSchemaProps, Bar's nested JSONSchemaProps ref must be rewritten to {"$ref": "string"}.
+	// Inside JSONSchemaProps, Bar's nested JSONSchemaProps ref must be rewritten to {}.
 	jspObj := items[0].(map[string]any)
 	nestedBar := jspObj["properties"].(map[string]any)["nested"].(map[string]any)
 	nestedSchema := nestedBar["properties"].(map[string]any)["schema"].(map[string]any)
-	assert.Equal(t, "string", nestedSchema["$ref"])
+	assert.Empty(t, nestedSchema)
 
-	// Top-level Bar must not receive the rewritten entry cached from inside JSONSchemaProps.
+	// Top-level Bar must not receive the rewritten {} entry cached from inside JSONSchemaProps.
 	topBar := items[1].(map[string]any)
 	topSchema := topBar["properties"].(map[string]any)["schema"].(map[string]any)
 	assert.Equal(t, "object", topSchema["type"])
 	assert.NotContains(t, topSchema, "$ref")
 
-	// The top-level cache entry for Bar must contain the expanded schema, not {"$ref": "string"}.
+	// The top-level cache entry for Bar must contain the expanded schema, not {}.
 	require.Contains(t, cache, "Bar")
 	var cachedBar map[string]any
 	require.NoError(t, json.Unmarshal(cache["Bar"], &cachedBar))
@@ -271,11 +272,11 @@ func TestResolveReferencesNestedJSONSchemaPropsRestoresFlag(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, items, 2)
 
-	// Both nested JSONSchemaProps refs must stay rewritten to {"$ref": "string"}.
+	// Both nested JSONSchemaProps refs must stay rewritten to {}.
 	for i, item := range items {
 		m, ok := item.(map[string]any)
 		require.Truef(t, ok, "item %d should be a map", i)
-		assert.Equalf(t, "string", m["$ref"], "item %d should remain rewritten inside JSONSchemaProps", i)
+		assert.Emptyf(t, m, "item %d should remain rewritten to {} inside JSONSchemaProps", i)
 	}
 }
 
@@ -315,11 +316,46 @@ func TestResolveReferencesConcurrentSafe(t *testing.T) {
 			if assert.NoError(t, json.Unmarshal(resolved, &out)) {
 				schema := out["properties"].(map[string]any)["schema"].(map[string]any)
 				child := schema["properties"].(map[string]any)["child"].(map[string]any)
-				assert.Equal(t, "string", child["$ref"])
+				assert.Empty(t, child)
 			}
 		}()
 	}
 	wg.Wait()
+}
+
+func TestResolveReferencesNestedJSONSchemaPropsLoadsInJsonSchemaToCue(t *testing.T) {
+	ctx := cuecontext.New()
+	const jspRef = "io.k8s.apiextensions-apiserver.pkg.apis.apiextensions.v1.JSONSchemaProps"
+	defs := ctx.CompileString(`{
+		"` + jspRef + `": {
+			type: "object"
+			properties: {
+				not: { "$ref": "#/components/schemas/` + jspRef + `" }
+				described: {
+					"$ref": "#/components/schemas/` + jspRef + `"
+					description: "nested schema"
+				}
+			}
+		}
+	}`)
+	require.NoError(t, defs.Err())
+
+	ro := &ResolveOpenApiRefs{}
+	manifest := []byte(`{ "$ref": "#/components/schemas/` + jspRef + `" }`)
+
+	resolved, err := ro.ResolveReferences(manifest, defs, nil)
+	require.NoError(t, err)
+
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(resolved, &out))
+	props := out["properties"].(map[string]any)
+	assert.Equal(t, map[string]any{}, props["not"])
+	assert.Equal(t, map[string]any{"description": "nested schema"}, props["described"])
+
+	// Previously failed with: package "cue.jsonschema.invalid/string" imported but not defined.
+	cueVal, err := utils.JsonSchemaToCue(string(resolved))
+	require.NoError(t, err)
+	assert.NoError(t, cueVal.Err())
 }
 
 func TestResolveReferencesPropagatesReplaceRefWithValError(t *testing.T) {

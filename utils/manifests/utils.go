@@ -283,7 +283,7 @@ func (ro *ResolveOpenApiRefs) ResolveReferences(manifest []byte, definitions cue
 	state := &refResolveState{
 		cache: cache,
 		// Separate memoization table for references resolved inside JSONSchemaProps,
-		// where nested JSONSchemaProps refs are rewritten to {"$ref": "string"}.
+		// where nested JSONSchemaProps refs have $ref stripped to an empty schema object ({}).
 		nestedCache: make(map[string][]byte),
 		active:      make(map[refKey]bool),
 	}
@@ -315,8 +315,9 @@ func (ro *ResolveOpenApiRefs) resolveReferencesWithDepth(
 			ref := splitRef[len(splitRef)-1]
 			// if we have a JsonSchemaProp inside a JsonSchema Prop
 			if isInsideJsonSchemaProps && (ref == JsonSchemaPropsRef) {
-				// hack so that the UI doesn't crash
-				val["$ref"] = "string"
+				// Strip the recursive $ref to yield a valid empty schema object ({})
+				// so consumers like utils.JsonSchemaToCue do not fail on {"$ref": "string"}.
+				delete(val, "$ref")
 				marVal, errJson := encoding.Marshal(val)
 				if errJson != nil {
 					return nil, false, errJson
