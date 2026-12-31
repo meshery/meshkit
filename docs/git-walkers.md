@@ -117,8 +117,10 @@ Opting in does change the file paths the interceptor is handed on any clone - se
 Symlinks are followed on an unfiltered clone, with one
 limit - a link is read only while its target resolves inside the repository copy the walk made. A
 link whose target lands outside that copy, or that cannot be resolved at all, is passed over
-silently; the walk continues and nothing else changes. Targets are resolved with `lstat`/`readlink`
-alone, so a file that will not be read is never opened.
+silently. With a directory interceptor, the walker also removes these links from the temporary
+clone before either interceptor runs, so a callback reading a directory directly cannot follow
+them. A failure to scan the clone or remove a link stops the walk with `ErrCloningRepo`.
+Targets are resolved with `lstat`/`readlink` alone, so a file that will not be read is never opened.
 
 A symlink that points at a directory is not followed. In a recursive walk the link is reported,
 skipped, and the walk continues, so a committed directory link below the root cannot fail the
@@ -312,9 +314,8 @@ Root discovery returns `ErrNoComponentsInArchive` if no document generates a com
 group filtering. CRD patches without a complete definition and empty OpenAPI schemas do not count.
 Chart directories are traversed entry by entry under the same clone checks as other directories.
 
-Explicit imports can load a whole chart from a directory or a file in that chart. When a
-directory interceptor is registered, the walker removes unresolved and external symlinks from
-the temporary clone before either interceptor runs. In a non-recursive Git walk, file and
+Explicit imports can load a whole chart from a directory or a file in that chart.
+In a non-recursive Git walk, file and
 directory callbacks run sequentially so each can finish writing its documents to a shared stream.
 
 For both root discovery and explicit paths, the latest release tag takes precedence over
