@@ -867,7 +867,7 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 		return err
 	}
 	var relationshipCSVHelper *RelationshipCSVHelper
-	if relationshipCSVFilePath != "" || spreadsheeetID != "" {
+	if !opts.SkipRelationships && (relationshipCSVFilePath != "" || spreadsheeetID != "") {
 		relationshipCSVHelper, err = parseRelationshipSheet(url, modelName, relationshipSheetID, relationshipCSVFilePath)
 		if err != nil {
 			return err
