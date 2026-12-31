@@ -773,6 +773,13 @@ func parseRelationshipSheet(url string, modelName string, relationshipSpredsheet
 	}
 	return relationshipCSVHelper, nil
 }
+
+func loadOptionalRelationshipSheet(url, modelName string, relationshipSheetID int64, relationshipCSVFilePath, spreadsheeetID string, opts GenerationOptions) (*RelationshipCSVHelper, error) {
+	if opts.SkipRelationships || (relationshipCSVFilePath == "" && spreadsheeetID == "") {
+		return nil, nil
+	}
+	return parseRelationshipSheet(url, modelName, relationshipSheetID, relationshipCSVFilePath)
+}
 func logModelGenerationSummary(modelToCompGenerateTracker *store.GenerticThreadSafeStore[compGenerateTracker]) {
 	for key, val := range modelToCompGenerateTracker.GetAllPairs() {
 		Log.Info(fmt.Sprintf("Generated %d components for model [%s] %s", val.totalComps, key, val.version))
@@ -866,12 +873,9 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 	if err != nil {
 		return err
 	}
-	var relationshipCSVHelper *RelationshipCSVHelper
-	if !opts.SkipRelationships && (relationshipCSVFilePath != "" || spreadsheeetID != "") {
-		relationshipCSVHelper, err = parseRelationshipSheet(url, modelName, relationshipSheetID, relationshipCSVFilePath)
-		if err != nil {
-			return err
-		}
+	relationshipCSVHelper, err := loadOptionalRelationshipSheet(url, modelName, relationshipSheetID, relationshipCSVFilePath, spreadsheeetID, opts)
+	if err != nil {
+		return err
 	}
 	var wgForSpreadsheetUpdate sync.WaitGroup
 	wgForSpreadsheetUpdate.Add(1)

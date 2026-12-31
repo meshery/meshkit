@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,15 +190,21 @@ func TestInvokeGenerationSkipRelationships(t *testing.T) {
 				relationshipCSV = filepath.Join(inputDir, test.explicitCSV)
 			}
 
+			var httpRequests atomic.Int32
 			previousTransport := http.DefaultTransport
 			t.Cleanup(func() { http.DefaultTransport = previousTransport })
 			http.DefaultTransport = relationshipSheetTransport(func(req *http.Request) (*http.Response, error) {
+				httpRequests.Add(1)
+				t.Errorf("unexpected HTTP request while SkipRelationships=true: %s %s", req.Method, req.URL)
 				return nil, fmt.Errorf("unexpected HTTP request while SkipRelationships=true: %s %s", req.Method, req.URL)
 			})
 
-			// Construct a Sheets service that fails immediately if any write-back (e.g. BatchUpdate) is attempted.
+			// Construct a Sheets service that records and fails immediately if any write-back (e.g. BatchUpdate) is attempted.
+			var sheetsRequests atomic.Int32
 			srv, err := sheets.NewService(context.Background(), option.WithHTTPClient(&http.Client{
 				Transport: relationshipSheetTransport(func(req *http.Request) (*http.Response, error) {
+					sheetsRequests.Add(1)
+					t.Errorf("unexpected Sheets API write-back while SkipRelationships=true: %s %s", req.Method, req.URL)
 					return nil, fmt.Errorf("unexpected Sheets API write-back while SkipRelationships=true: %s %s", req.Method, req.URL)
 				}),
 			}))
@@ -212,6 +219,8 @@ func TestInvokeGenerationSkipRelationships(t *testing.T) {
 				relationshipCSV, relationshipSheetGID, srv, opts,
 			)
 			require.NoError(t, err)
+			require.Zero(t, httpRequests.Load(), "expected no HTTP requests while SkipRelationships=true")
+			require.Zero(t, sheetsRequests.Load(), "expected no Sheets API write-back requests while SkipRelationships=true")
 
 			modelDir := filepath.Join(outputDir, "example", "v1.2.3", "v1.0.0")
 			require.FileExists(t, filepath.Join(modelDir, "model.json"))
