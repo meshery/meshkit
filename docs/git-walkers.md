@@ -311,9 +311,11 @@ each YAML or JSON document to CRDs and OpenAPI, including files inside charts an
 Root discovery returns `ErrNoComponentsInArchive` if no document generates a component before
 group filtering. CRD patches without a complete definition and empty OpenAPI schemas do not count.
 Chart directories are traversed entry by entry under the same clone checks as other directories.
-Both release lookup functions return `utils.ErrNoReleases` when GitHub reports no releases.
-The generator then uses the specified branch or the repository default.
-A failed release lookup stops the import. Its traversal is part of the generator contract:
+
+For both root discovery and explicit paths, the latest release tag takes precedence over
+the branch in the URL. Only `utils.ErrNoReleases` triggers a fallback to the specified branch
+or, if omitted, the repository's default branch. The package version is empty in that case.
+Other release lookup errors stop the import.
 
 - **`generators.NewGenerator` walks recursively.** Every `github` source it builds requests a
   recursive walk, so the SourceURL imports everything below `<root>` rather than only the files
@@ -333,7 +335,7 @@ A failed release lookup stops the import. Its traversal is part of the generator
 
 A file the file interceptor rejects while walking below the root, such as a `.yaml` that is not a
 mapping, is logged and skipped rather than ending the import: the walk carries on with the files
-after it. The same rule holds one level up: a directory the directory interceptor cannot convert -
+after it. For explicit paths, a directory the directory interceptor cannot convert -
 a broken Helm chart sitting next to a valid one, say - is logged and its subtree skipped, so the
 valid charts and manifests are still imported. The same holds for a file that cannot be read -
 unreadable, oversized, or rejected by the interceptor: it is logged and skipped, so one bad entry

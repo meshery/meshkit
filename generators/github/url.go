@@ -121,14 +121,13 @@ func isEmptyZip(path string) bool {
 	return err == nil && string(signature) == "PK\x05\x06"
 }
 
-// convertArchive converts the files at the top level of an unpacked archive,
-// every Helm chart, once and as a directory, and the YAML and JSON files in
-// folders. Of a file in a folder and of a chart in a folder below the top level,
-// only the CRDs and OpenAPI documents are kept.
+// convertArchive filters every level during root discovery. Walking chart
+// files individually keeps standalone OpenAPI documents and JSON CRDs visible.
+// For direct downloads and explicit paths, Helm converts each chart as a
+// directory. Only nested entries are filtered to CRDs and OpenAPI documents.
 //
-// A file in a folder, a chart in a folder below the top level, or a folder that
-// cannot be read is reported and skipped. Its error is returned only when the
-// archive gave no output at all. Nothing is written to w on an error.
+// Read errors during filtering are reported and skipped so usable documents
+// survive. The first skipped error is returned only if the archive gave no output.
 func convertArchive(w io.Writer, root string, discover bool) error {
 	root = filepath.Clean(root)
 	var skippedErr error

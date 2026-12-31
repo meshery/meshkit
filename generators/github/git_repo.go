@@ -33,9 +33,8 @@ type GitRepo struct {
 	getLatestReleaseTags func(owner, repo string) ([]string, error)
 }
 
-// Assumpations: 1. Always a K8s manifest
-// 2. Unzipped/unarchived File type
-
+// GetContent imports a repository source using the discovery and explicit
+// path rules described in docs/git-walkers.md.
 func (gr GitRepo) GetContent() (models.Package, error) {
 	gitWalker := walker.NewGit()
 

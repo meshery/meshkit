@@ -19,8 +19,8 @@ import (
 
 type GitHubPackage struct {
 	Name string `yaml:"name" json:"name"`
-	// manifest holds every Kubernetes manifest found in the source, read
-	// while the package was fetched so no temporary file has to outlive it.
+	// Keep the selected documents in memory so the download and extraction
+	// directories can be removed before component generation.
 	manifest   []byte
 	branch     string
 	repository string
