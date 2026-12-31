@@ -539,3 +539,52 @@ func TestGetEndpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestGetEndpointAPIServerURL(t *testing.T) {
+	// A LoadBalancer whose external address does not answer.
+	svc := &v1.Service{
+		Spec: v1.ServiceSpec{
+			ClusterIP: "1.1.1.1",
+			Ports:     []v1.ServicePort{{Port: 1000, NodePort: 2000}},
+		},
+		Status: v1.ServiceStatus{
+			LoadBalancer: v1.LoadBalancerStatus{
+				Ingress: []v1.LoadBalancerIngress{{IP: "10.10.10.10"}},
+			},
+		},
+	}
+	// The same, but reporting the ClusterIP as its ingress address.
+	clusterIPIngress := svc.DeepCopy()
+	clusterIPIngress.Status.LoadBalancer.Ingress[0].IP = "1.1.1.1"
+
+	tests := []struct {
+		name         string
+		apiServerURL string
+		service      *v1.Service
+		reachable    string
+		wantExternal utils.HostPort
+		wantErr      error
+	}{
+		{"URL without a port", "https://20.20.20.20", svc, "20.20.20.20:2000", utils.HostPort{Address: "20.20.20.20", Port: 2000}, nil},
+		{"URL with a path and no port", "https://example.com/k8s/clusters/c-1", svc, "example.com:2000", utils.HostPort{Address: "example.com", Port: 2000}, nil},
+		{"IPv6 URL without a port", "https://[fd00::1]", svc, "[fd00::1]:2000", utils.HostPort{Address: "fd00::1", Port: 2000}, nil},
+		{"ClusterIP ingress and URL without a port", "https://20.20.20.20", clusterIPIngress, "20.20.20.20:2000", utils.HostPort{Address: "20.20.20.20", Port: 2000}, nil},
+		{"no URL", "", svc, "1.1.1.1:1000", utils.HostPort{Address: "10.10.10.10", Port: 1000}, ErrEndpointNotFound},
+		{"URL without a host", "20.20.20.20", svc, "1.1.1.1:1000", utils.HostPort{Address: "10.10.10.10", Port: 1000}, ErrInvalidAPIServer},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := GetEndpoint(context.TODO(), &ServiceOptions{
+				APIServerURL: tt.apiServerURL,
+				Mock:         &utils.MockOptions{DesiredEndpoint: tt.reachable},
+			}, tt.service)
+			if err != tt.wantErr {
+				t.Fatalf("GetEndpoint() error = %v, want %v", err, tt.wantErr)
+			}
+			if got == nil || got.External == nil || *got.External != tt.wantExternal {
+				t.Fatalf("GetEndpoint() = %+v, want external %+v", got, tt.wantExternal)
+			}
+		})
+	}
+}
