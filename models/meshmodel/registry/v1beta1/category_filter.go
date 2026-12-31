@@ -23,7 +23,9 @@ func (cf *CategoryFilter) Create(m map[string]interface{}) {
 	if m == nil {
 		return
 	}
-	cf.Name = m["name"].(string)
+	if name, ok := m["name"].(string); ok {
+		cf.Name = name
+	}
 }
 
 func (cf *CategoryFilter) GetById(db *database.Handler) (entity.Entity, error) {
