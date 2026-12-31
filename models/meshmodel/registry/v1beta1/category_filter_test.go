@@ -96,7 +96,7 @@ func TestCategoryFilter_Create_MissingOrNonStringName(t *testing.T) {
 	cf.Create(map[string]interface{}{"name": 42})
 	assert.Equal(t, "", string(cf.Name))
 	cf.Create(map[string]interface{}{"name": "Observability"})
-	assert.Equal(t, category.CategoryDefinitionName("Observability"), cf.Name)
+	assert.Equal(t, "Observability", cf.Name)
 }
 
 func TestCategoryFilter_Create_ClearsStaleName(t *testing.T) {
