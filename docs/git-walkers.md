@@ -323,9 +323,8 @@ the branch in the URL. Only `utils.ErrNoReleases` triggers a fallback to the spe
 or, if omitted, the repository's default branch. The package version is empty in that case.
 Other release lookup errors stop the import.
 
-- **`generators.NewGenerator` walks recursively.** Every `github` source it builds requests a
-  recursive walk, so the SourceURL imports everything below `<root>` rather than only the files
-  directly in it. Before this contract, `<root>` was walked one level deep.
+- **`generators.NewGenerator` walks repositories recursively.** For an explicit directory,
+  it scans the entire subtree below `<root>`. Direct HTTP(S) downloads bypass the walker.
 - **`generators.NewGeneratorWithOptions` exposes the walker's controls** through
   `GeneratorOptions`:
   - `Recursive` - walk the whole subtree below the source root. `NewGenerator` sets it to `true`;
