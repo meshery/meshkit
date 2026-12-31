@@ -177,13 +177,14 @@ Intentionally reusable across Meshery services and tools:
   CRDs and OpenAPI documents are kept. A chart gives only the documents of its files that contain
   a CRD, so its separate OpenAPI files are not read; of a chart in a folder below the top level,
   only the CRDs and OpenAPI documents among them are kept. A top-level
-  file or chart that cannot be converted fails the archive, and nothing of it is written;
-  anything deeper is reported and skipped, but the CRDs and OpenAPI documents that can still be
-  read from it are kept. An archive that gives no output at all is an error: the first skipped
+  file or chart that cannot be converted (a README, a LICENSE, a file that is not valid YAML)
+  is reported with its path in the archive and skipped, and nothing of it is written;
+  anything deeper is reported and skipped too, but the CRDs and OpenAPI documents that can still
+  be read from it are kept. An archive that gives no output at all is an error: the first skipped
   one, or else `ErrNoComponentsInArchive`, which `GetPackage` returns unwrapped
   so that its code is kept.
   See `convertArchive` in [`url.go`](../../generators/github/url.go);
-  `generators/github/archive_folders_test.go` covers the cases.
+  `generators/github/archive_folders_test.go` and `archive_entries_test.go` cover the cases.
 
 ## Helm chart export
 
