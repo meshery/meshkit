@@ -2,6 +2,7 @@ package component
 
 import (
 	"encoding/json"
+	"slices"
 
 	"cuelang.org/go/cue"
 	"github.com/meshery/meshkit/utils"
@@ -62,18 +63,34 @@ func extractCueValueFromPath(crd cue.Value, pathConf string) (string, error) {
 	return res, nil
 }
 
-// function to remove fields that are not required or prefilled
+// DeleteFields removes the fields that are not required or prefilled from the
+// top level of a schema: from its properties, and from its required list, so
+// that the schema does not require a field it no longer describes. Nested
+// schemas are left alone, as a field with the same name there is the user's own.
 func DeleteFields(m map[string]interface{}) {
-	key := "properties"
-	if m[key] == nil {
-		return
-	}
-	if prop, ok := m[key].(map[string]interface{}); ok && prop != nil {
+	if prop, ok := m["properties"].(map[string]interface{}); ok {
 		for _, f := range fieldsToDelete {
 			delete(prop, f)
 		}
-		m[key] = prop
 	}
+
+	required, ok := m["required"].([]interface{})
+	if !ok {
+		return
+	}
+	kept := make([]interface{}, 0, len(required))
+	for _, field := range required {
+		if name, ok := field.(string); ok && slices.Contains(fieldsToDelete[:], name) {
+			continue
+		}
+		kept = append(kept, field)
+	}
+	if len(kept) == 0 {
+		// Some JSON Schema drafts do not allow an empty required list.
+		delete(m, "required")
+		return
+	}
+	m["required"] = kept
 }
 
 func FilterCRDs(manifests [][]byte) ([]string, []error) {

@@ -96,7 +96,16 @@ See the package documentation in `errors/errors.go` and
    exports. Usually also run `make errorutil-analyze` to verify without rewriting.
 2. Both targets run `cmd/errorutil` as
    `go run github.com/meshery/meshkit/cmd/errorutil -d . <update|analyze> --skip-dirs meshery -i ./helpers -o ./helpers`.
-3. Commit the changed source files together with the regenerated artifacts.
+3. For CI audits without a baseline, pass `--strict` to `analyze` (`errorutil analyze --strict`).
+   Strict mode is opt-in and off by default so existing workflows remain unchanged; `--strict` is
+   registered only on `analyze`. After writing the usual analysis reports and exports, `analyze --strict`
+   exits non-zero naming every finding when any of the following are present:
+   - Duplicate integer error codes (`duplicate_codes`; non-integer placeholders such as `"replace_me"` do not fail this check)
+   - Duplicate error code names (`duplicate_names`)
+   - `next_error_code` at or below the highest allocated integer code (`next_code <= max_code`, when at least one integer code exists)
+   - Error codes defined by call expressions (`call_expr_codes`)
+   Invalid `errors.NewV3` definitions fail both `analyze` (with or without `--strict`) and `update`.
+4. Commit the changed source files together with the regenerated artifacts.
 
 `make build-errorutil` builds a standalone `errorutil` binary from `cmd/errorutil/main.go`.
 

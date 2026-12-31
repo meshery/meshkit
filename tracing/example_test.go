@@ -28,12 +28,14 @@ func ExampleInitTracer() {
 		log.Fatalf("Failed to initialize tracer: %v", err)
 	}
 
-	// Ensure proper shutdown
-	defer func() {
-		if err := tp.Shutdown(ctx); err != nil {
-			log.Printf("Error shutting down tracer: %v", err)
-		}
-	}()
+	// Ensure proper shutdown; tp is nil when tracing is disabled
+	if tp != nil {
+		defer func() {
+			if err := tp.Shutdown(ctx); err != nil {
+				log.Printf("Error shutting down tracer: %v", err)
+			}
+		}()
+	}
 
 	fmt.Println("Tracer initialized successfully")
 	// Output: Tracer initialized successfully

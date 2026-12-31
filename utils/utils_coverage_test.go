@@ -148,6 +148,24 @@ func (f *failOnNonEmptyWrite) Write(p []byte) (int, error) {
 	return 0, nil
 }
 
+type failAfterBytesWriter struct {
+	remaining int
+	err       error
+}
+
+func (w *failAfterBytesWriter) Write(p []byte) (int, error) {
+	if w.remaining <= 0 {
+		return 0, w.err
+	}
+	if len(p) > w.remaining {
+		n := w.remaining
+		w.remaining = 0
+		return n, w.err
+	}
+	w.remaining -= len(p)
+	return len(p), nil
+}
+
 type unsupportedTypeJSON struct{}
 
 func (*unsupportedTypeJSON) UnmarshalJSON([]byte) error {
@@ -450,6 +468,21 @@ func TestReadFileSourceAndRemoteHelpers(t *testing.T) {
 	}
 	if got := meshkiterrors.GetCode(err); got != ErrRemoteFileNotFoundCode {
 		t.Fatalf("expected error code %q, got %q", ErrRemoteFileNotFoundCode, got)
+	}
+
+	for _, status := range []int{http.StatusForbidden, http.StatusInternalServerError} {
+		errorPageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte("<html>error page</html>"))
+		}))
+		content, err := ReadRemoteFile(errorPageServer.URL)
+		errorPageServer.Close()
+		if err == nil {
+			t.Fatalf("expected ReadRemoteFile to fail for status %d, got content %q", status, content)
+		}
+		if got := meshkiterrors.GetCode(err); got != ErrReadingRemoteFileCode {
+			t.Fatalf("status %d: expected error code %q, got %q", status, ErrReadingRemoteFileCode, got)
+		}
 	}
 
 	withDefaultTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -1174,6 +1207,21 @@ func TestArchiveAndExtractionCoverage(t *testing.T) {
 			t.Fatal("expected Compress to fail when copying file data into the tar writer fails")
 		}
 		copyToTarWriter = originalCopyToTarWriter
+
+		var okBuf bytes.Buffer
+		if err := Compress(successDir, &okBuf); err != nil {
+			t.Fatalf("Compress() baseline failed: %v", err)
+		}
+		closeErr := stderrors.New("close failed")
+		limit := okBuf.Len() - 1
+		if limit < 0 {
+			limit = 0
+		}
+		if err := Compress(successDir, &failAfterBytesWriter{remaining: limit, err: closeErr}); err == nil {
+			t.Fatal("expected Compress to fail when writer finalization fails")
+		} else if !stderrors.Is(err, closeErr) {
+			t.Fatalf("expected close/finalization error, got %v", err)
+		}
 	})
 
 	t.Run("extract tar.gz and zip", func(t *testing.T) {
@@ -1620,6 +1668,42 @@ func TestArchiveDetectionAndYAMLToJSONCoverage(t *testing.T) {
 	}
 	if _, err := YAMLToJSON([]byte("name: meshery\n")); err == nil {
 		t.Fatal("expected YAMLToJSON to fail when JSON marshaling fails")
+	}
+}
+
+// closeRecordingBody is a response body that remembers whether it was closed.
+type closeRecordingBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *closeRecordingBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestReadRemoteFileClosesBodyOnErrorStatus(t *testing.T) {
+	cases := []struct {
+		status   int
+		wantCode string
+	}{
+		{http.StatusNotFound, ErrRemoteFileNotFoundCode},
+		{http.StatusForbidden, ErrReadingRemoteFileCode},
+		{http.StatusInternalServerError, ErrReadingRemoteFileCode},
+	}
+	for _, tc := range cases {
+		body := &closeRecordingBody{Reader: strings.NewReader("<html>error page</html>")}
+		withDefaultTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return httpResponse(tc.status, body), nil
+		}))
+
+		_, err := ReadRemoteFile("http://example.invalid/file.yaml")
+		if got := meshkiterrors.GetCode(err); got != tc.wantCode {
+			t.Fatalf("status %d: expected error code %q, got %q (err: %v)", tc.status, tc.wantCode, got, err)
+		}
+		if !body.closed {
+			t.Fatalf("status %d: expected the response body to be closed", tc.status)
+		}
 	}
 }
 

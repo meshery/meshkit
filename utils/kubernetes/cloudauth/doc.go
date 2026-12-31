@@ -56,20 +56,18 @@
 //
 // # Endpoint binding
 //
-// A kubeconfig is often written by someone other than the operator of the
-// Meshery process, and an in-process token carries the process's own cloud
-// identity, so a token is only ever attached to a cluster endpoint of the
-// matching cloud. The server must use https with TLS verification on
-// (insecure-skip-tls-verify unset) and no kubeconfig proxy-url, and:
+// The Authenticator checks untrusted kubeconfig destinations before using
+// the process's cloud identity. Both providers require HTTPS with TLS
+// verification enabled and no kubeconfig proxy-url.
 //
-//   - EKS: the host must be an EKS API endpoint,
-//     <id>.<cell>.<region>.eks.amazonaws.com, or .eks.amazonaws.com.cn in the
-//     China partition, or the IPv6 form <id>.<region>.api.aws, or
-//     .api.amazonwebservices.com.cn in China. When the stanza names no
-//     region, the endpoint's region is used; when it names a different one,
-//     the stanza is not intercepted. An EKS token is a presigned STS URL that
-//     anyone holding it can replay for 15 minutes against the named cluster
-//     or present to STS, which is why it must not reach any other host.
+//   - EKS: eks.amazonaws.com and eks.amazonaws.com.cn accept an alphanumeric
+//     endpoint ID and optional cell before the region. For dual-stack hosts,
+//     MeshKit requires a hexadecimal ID of at least 16 digits. Only
+//     eks.global.api.aws allows a cell on dual-stack hosts, and only in
+//     us-west-2, us-east-1 and us-east-2. Other dual-stack endpoints use
+//     <id>.<region>.api.aws or <id>.<region>.api.amazonwebservices.com.cn.
+//     The endpoint supplies a missing signing region and must match an
+//     explicit one.
 //   - GKE: the host must be a DNS-based control plane endpoint under
 //     .gke.goog, Connect Gateway (connectgateway.googleapis.com or
 //     <region>-connectgateway.googleapis.com), or an IP address (public or
@@ -182,6 +180,30 @@
 // process identity. The region is taken from --region, then the stanza's
 // AWS_REGION and AWS_DEFAULT_REGION, then the endpoint host name.
 //
+// # EKS exec credentials
+//
+// A trusted exec provider such as mesheryctl can enable provideClusterInfo
+// and pass the *rest.Config from client-go's exec.LoadExecCredentialFromEnv
+// to [MintEKSToken]. The provider writes the ExecCredential response.
+//
+//	token, err := cloudauth.MintEKSToken(ctx, cfg, clusterID, cluster)
+//	if err != nil {
+//		return err
+//	}
+//	expires := metav1.NewTime(token.Expiry)
+//	status.Token, status.ExpirationTimestamp = token.AccessToken, &expires
+//
+// MintEKSToken requires a bare HTTPS origin on port 443 with no TLS name
+// override. Each call checks the endpoint, retrieves AWS credentials and
+// limits the token lifetime to the remaining session when known. The helper
+// never logs, caches or persists tokens and has no exec fallback. Choose a
+// trusted AWS provider, which may cache credentials or run credential_process.
+//
+// Unlike the Authenticator transport, this API returns a replayable token.
+// Offline checks cannot prove cluster ownership or control subsequent use.
+// Verify the endpoint and CA against trusted metadata. Never log or store
+// the token.
+//
 // # Google Kubernetes Engine
 //
 // A GKE token is a Google OAuth2 access token with the
@@ -211,8 +233,8 @@
 //
 // # Concurrency and deadlines
 //
-// No lock is held across network I/O. Concurrent callers that need the same
-// credential setup or the same token mint share one attempt and its result,
+// No lock is held across network I/O. Concurrent Authenticator callers that
+// need the same setup or token mint share one attempt and its result,
 // success or failure, so a stalled endpoint costs one timeout, not one per
 // waiting request. Every setup is bounded (30 seconds, with a 15-second
 // credential check inside it) and every mint is bounded (30 seconds); the

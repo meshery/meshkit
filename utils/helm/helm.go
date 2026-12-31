@@ -16,6 +16,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
+	"github.com/sirupsen/logrus"
 	// gopkg.in/yaml.v3 drops a line break at the start of a text.
 	"go.yaml.in/yaml/v3"
 	"helm.sh/helm/v3/pkg/action"
@@ -359,6 +360,10 @@ func LoadHelmChart(path string, w io.Writer, extractOnlyCrds bool, kubeVersion s
 
 			if isCRDFile(data) {
 				data = RemoveHelmPlaceholders(data)
+				if err := validateYAML(data); err != nil {
+					logrus.Warnf("skipping CRD file %s: invalid YAML after removing Helm placeholders: %v", filePath, err)
+					return nil
+				}
 				if err := writeToWriter(w, data); err != nil {
 					errs = append(errs, err)
 				}
@@ -372,6 +377,27 @@ func LoadHelmChart(path string, w io.Writer, extractOnlyCrds bool, kubeVersion s
 	}
 
 	return utils.CombineErrors(errs, "\n")
+}
+
+// validateYAML reports whether every YAML document in data decodes into a
+// mapping. Skipping CRD files that fail this check prevents one unparseable
+// template from aborting component generation for the entire package.
+func validateYAML(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(trimmed))
+	for {
+		var doc map[string]any
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 func writeToWriter(w io.Writer, data []byte) error {

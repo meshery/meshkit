@@ -82,12 +82,28 @@ Intentionally reusable across Meshery services and tools:
   `RESTClientGetter` that keeps exec credential plugins working (client-go runs them),
   and provides canonical cluster identity resolution (`GetClusterID` and cached
   `(*Client).ClusterID` via the `kube-system` namespace UID).
+  The following replacement rules apply to legacy updates with `ServerSideApply` disabled.
+  For SSA behavior and migration, see [Applying Kubernetes manifests](../apply-manifest.md).
   When replacing an existing core-group Pod or PersistentVolumeClaim, `ApplyManifest` carries
   forward the live node or volume binding if the manifest omits it. The live
   resource version ties the replacement to the same read. Kubernetes validates
   any explicitly supplied binding. When carrying a volume binding forward, or
   when the manifest names the same volume as the live claim, `ApplyManifest` also
   retains the volume controller's binding annotations that the manifest omits.
+  The same replacement keeps fields the API server filled in on create, such
+  as the default service account and token volume. For a claim's storage class,
+  and a Pod's token volume, pull secrets and priority class name, MeshKit carries
+  the live value forward when the manifest omits it, managed fields record the
+  object's spec and no manager owns the field (for the token volume, that volume).
+  A storage class counts as explicit only
+  when the managed fields entry that owns it also owns `accessModes`, meaning it
+  was set at create; otherwise, as with a retroactively assigned class, it is
+  carried too.
+  Kubernetes validates the replacement if the field was managed explicitly or
+  the object lacks that field history. The default
+  `not-ready`/`unreachable` tolerations are not copied, because DefaultTolerationSeconds
+  adds them again on update. Fields from third-party webhooks, RuntimeClass scheduling
+  and `matchLabelKeys` affinity are outside this handling.
   Known cloud plugins (`aws eks get-token`, `aws-iam-authenticator`,
   `gke-gcloud-auth-plugin --use_application_default_credentials`) are instead replaced
   by in-process token minting in `utils/kubernetes/cloudauth`, the only package that
@@ -96,9 +112,10 @@ Intentionally reusable across Meshery services and tools:
   someone else: it is skipped when the config already has a token, basic auth, or a
   client certificate (client-go precedence), when the stanza selects its own identity
   (static AWS keys in exec env, the gcloud CLI account, impersonation), and when the
-  server is not an endpoint of that cloud (EKS `*.eks.amazonaws.com[.cn]` or
-  the IPv6 form `*.api.aws` with a matching region; GKE `*.gke.goog` or
-  Connect Gateway; always https, TLS verified, no `proxy-url`). A GKE IP
+  server fails the cloud endpoint checks. The Authenticator and
+  `cloudauth.MintEKSToken` share EKS host and signing region checks.
+  Both clouds require HTTPS, verified TLS and no `proxy-url`.
+  GKE accepts `*.gke.goog` or Connect Gateway. A GKE IP
   endpoint is accepted only when `container.clusters.get` or
   `container.clusters.list` shows that same IP and the kubeconfig CA (PEM) on
   a cluster in a trusted project. Trusted projects are only the ADC project
@@ -145,7 +162,9 @@ Intentionally reusable across Meshery services and tools:
   GitHub); `registry/` holds spreadsheet-driven registry tooling; `files/` handles file
   identification, sanitization, and conversion; `utils/walker/` crawls remote repositories
   for import and is documented in [../git-walkers.md](../git-walkers.md); `config/`, `schema/`, `schemas/`,
-  `validator/`, `orchestration/`, and `encoding/` round out the shared surface.
+  `validator/`, `orchestration/`, and `encoding/` round out the shared surface. `schema/cel`
+  evaluates a CRD-derived component schema's CEL rules (`x-kubernetes-validations`) against a
+  configuration; its package doc covers the behavior.
 - `generators/github` downloads and unpacks each source into a directory of its own
   (`os.MkdirTemp`) and removes it before `GetPackage` returns; the package keeps its
   manifest in memory for `GenerateComponents`. Never work directly in the shared
@@ -153,6 +172,18 @@ Intentionally reusable across Meshery services and tools:
   anything already there (a stray `Chart.yaml`, other programs' symlinks) would be read
   as part of the package (meshery/meshery#10504). `generators/github/temp_dir_test.go`
   checks that generation leaves the temp root as it found it.
+- In an archive, `generators/github` converts the files at the top level, each Helm chart once
+  as a directory, and the YAML and JSON files in folders. Of a file in a folder, only the
+  CRDs and OpenAPI documents are kept. A chart gives only the documents of its files that contain
+  a CRD, so its separate OpenAPI files are not read; of a chart in a folder below the top level,
+  only the CRDs and OpenAPI documents among them are kept. A top-level
+  file or chart that cannot be converted fails the archive, and nothing of it is written;
+  anything deeper is reported and skipped, but the CRDs and OpenAPI documents that can still be
+  read from it are kept. An archive that gives no output at all is an error: the first skipped
+  one, or else `ErrNoComponentsInArchive`, which `GetPackage` returns unwrapped
+  so that its code is kept.
+  See `convertArchive` in [`url.go`](../../generators/github/url.go);
+  `generators/github/archive_folders_test.go` covers the cases.
 
 ## Helm chart export
 
