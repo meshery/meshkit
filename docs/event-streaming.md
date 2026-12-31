@@ -422,10 +422,11 @@ channel and an `unsubscribe()` closure that removes and closes it. The
 clients map is keyed by user, so `Publish(userID, evt)` only notifies
 subscribers for that user.
 
-Producers publish into it after persisting the event:
+Producers persist the event before publishing it. The example below uses
+the default [Notification Center eligibility](#notification-center-eligibility).
 
 ```go
-event := events.NewEvent(). /* ... */ .Build()
+event := events.NewEvent().WithDescription("Deployment succeeded").Build()
 _ = provider.PersistEvent(*event, token)
 go h.config.EventBroadcaster.Publish(userID, event)
 ```
