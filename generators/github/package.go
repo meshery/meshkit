@@ -28,10 +28,9 @@ type GitHubPackage struct {
 	SourceURL  string `yaml:"source_url" json:"sourceUrl"`
 }
 
-// GetVersion returns the version the package's release tag or asset name
-// carries ("release-v1.7.6-rc1" -> "v1.7.6-rc1",
-// "..._v2.14.0.yaml" -> "v2.14.0"), which becomes the model version and the
-// name of its version directory.
+// GetVersion returns the normalized model version used for the registry
+// directory. See utils.NormalizeVersion for release tags and asset names
+// and docs/git-walkers.md for the branch fallback.
 func (gp GitHubPackage) GetVersion() string {
 	return utils.NormalizeVersion(gp.version)
 }
