@@ -131,7 +131,7 @@ history but should stay out of the Notification Center. For example, a
 background relationship evaluation can still be recorded without producing
 a notification. This setting is independent of public feed visibility.
 
-MeshKit omits [`showInNotificationCenter`](https://github.com/meshery/schemas/pull/1635)
+MeshKit omits `showInNotificationCenter`
 from JSON when unset and preserves explicit `false` in JSON and storage.
 Each `Build()` copies the flag, so changing one event leaves the builder
 and other events unchanged.

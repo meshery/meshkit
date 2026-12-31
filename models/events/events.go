@@ -123,9 +123,9 @@ type Event struct {
 }
 
 // ShouldShowInNotificationCenter reports whether the event is eligible for
-// notifications. Only an explicit false suppresses it.
+// notifications. A nil receiver or unset preference keeps the default visible.
 func (e *Event) ShouldShowInNotificationCenter() bool {
-	return e.ShowInNotificationCenter == nil || *e.ShowInNotificationCenter
+	return e == nil || e.ShowInNotificationCenter == nil || *e.ShowInNotificationCenter
 }
 
 // EventSpecVersion is the schemas event construct's CloudEvents spec version.

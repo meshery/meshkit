@@ -9,6 +9,13 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestNotificationCenterNilEvent(t *testing.T) {
+	var event *Event
+	if !event.ShouldShowInNotificationCenter() {
+		t.Fatal("a nil event should default to eligible")
+	}
+}
+
 func TestNotificationCenterEligibility(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
