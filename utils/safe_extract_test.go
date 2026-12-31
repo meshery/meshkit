@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	mesherrors "github.com/meshery/meshkit/errors"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 )
 
 func TestSafeJoin(t *testing.T) {
@@ -699,6 +700,37 @@ func TestExtractFileSkipsLinks(t *testing.T) {
 				}
 			}
 			assertOutsideEmpty(t, outside)
+		})
+	}
+}
+
+// A skipped link is logged, so that a missing file has a visible cause. A link
+// with an unsafe name is refused, as any other entry is.
+func TestExtractFileReportsSkippedLinks(t *testing.T) {
+	const target = "../shared/crd.yaml"
+	for name, build := range map[string]func(link string) string{
+		"tar.gz": func(link string) string {
+			return buildTarGz(t, []tarSpec{{name: link, typeflag: tar.TypeSymlink, linkname: target}})
+		},
+		"zip": func(link string) string {
+			return buildZip(t, []zipSpec{{name: link, body: target, mode: os.ModeSymlink | 0o777}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := logtest.NewGlobal()
+			if err := ExtractFile(build("repo/link.yaml"), t.TempDir()); err != nil {
+				t.Fatalf("ExtractFile() error = %v", err)
+			}
+			entry := logs.LastEntry()
+			if entry == nil || !strings.Contains(entry.Message, "repo/link.yaml") || !strings.Contains(entry.Message, target) {
+				t.Errorf("log entry = %v, want the path and target of the link", entry)
+			}
+
+			for _, unsafe := range []string{"../../evil", "/abs/evil"} {
+				if err := ExtractFile(build(unsafe), t.TempDir()); err == nil {
+					t.Errorf("ExtractFile() accepted a link named %q", unsafe)
+				}
+			}
 		})
 	}
 }

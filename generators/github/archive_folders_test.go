@@ -421,3 +421,30 @@ func TestProcessContentSkipsLinksInArchives(t *testing.T) {
 		})
 	}
 }
+
+// The file starts like an empty zip, but the zip after it has a CRD.
+func TestProcessContentReadsAZipAfterAnEmptyOne(t *testing.T) {
+	var download bytes.Buffer
+	if err := zip.NewWriter(&download).Close(); err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(&download)
+	w, err := zw.Create("widget.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(widgetCRD)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	manifest, _, err := processDownload(t, download.Bytes())
+	if err != nil {
+		t.Fatalf("ProcessContent() error = %v", err)
+	}
+	if !strings.Contains(string(manifest), "kind: CustomResourceDefinition") {
+		t.Errorf("manifest has no CRD:\n%s", manifest)
+	}
+}

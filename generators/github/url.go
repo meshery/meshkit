@@ -89,17 +89,21 @@ func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error
 	if err != nil {
 		return utils.ErrCreateDir(err, downloadDirPath)
 	}
-	// An empty zip has nothing to extract, and ExtractFile does not recognize it.
-	if !emptyZip {
-		if err := utils.ExtractFile(downloadfilePath, unpackDirPath); err != nil {
-			return err
-		}
+	if emptyZip {
+		// ExtractFile does not recognize a zip that starts like an empty one.
+		err = utils.ExtractZip(unpackDirPath, downloadfilePath)
+	} else {
+		err = utils.ExtractFile(downloadfilePath, unpackDirPath)
+	}
+	if err != nil {
+		return err
 	}
 	return convertArchive(w, unpackDirPath)
 }
 
-// isEmptyZip reports whether the file is a zip without entries. Such a zip has
-// only the end of central directory record, which utils.IsZip does not recognize.
+// isEmptyZip reports whether the file starts like a zip without entries. Such a zip
+// has only the end of central directory record, which utils.IsZip does not recognize.
+// Another zip can follow it, so the file still has to be extracted.
 func isEmptyZip(path string) bool {
 	file, err := os.Open(path)
 	if err != nil {

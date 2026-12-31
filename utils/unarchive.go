@@ -134,7 +134,7 @@ func extractZipEntry(ex *archiveExtractor, file *zip.File, buffer []byte) error 
 		return ex.writeDir(file.Name, mode)
 	case mode&os.ModeSymlink != 0:
 		if ex.skipLinks {
-			return nil
+			return ex.skipLink(file.Name, zipLinkTarget(file))
 		}
 		return ErrUnsafeArchiveEntry(file.Name, "symbolic link entries are not extracted")
 	case !mode.IsRegular():
@@ -155,6 +155,21 @@ func extractZipEntry(ex *archiveExtractor, file *zip.File, buffer []byte) error 
 	return ex.writeFile(file.Name, mode, fd, func(dst io.Writer, src io.Reader, _ []byte) (int64, error) {
 		return copyZipBuffer(dst, src, buffer)
 	})
+}
+
+// zipLinkTarget returns the target of a symbolic link entry, which a zip stores
+// as the content of the entry. It is only logged, so a target that cannot be
+// read is left empty and a long one is cut.
+func zipLinkTarget(file *zip.File) string {
+	fd, err := openZipEntry(file)
+	if err != nil {
+		return ""
+	}
+	defer func() {
+		_ = fd.Close()
+	}()
+	target, _ := io.ReadAll(io.LimitReader(fd, 1024))
+	return string(target)
 }
 
 // ExtractTarGz extracts the gzip-compressed tar archive at downloadfilePath
@@ -251,7 +266,7 @@ func extractTarEntry(ex *archiveExtractor, header *tar.Header, tarReader *tar.Re
 		})
 	case tar.TypeSymlink:
 		if ex.skipLinks {
-			return nil
+			return ex.skipLink(header.Name, header.Linkname)
 		}
 		return ErrUnsafeArchiveEntry(header.Name, "symbolic link entries are not extracted")
 	case tar.TypeLink:
