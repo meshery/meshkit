@@ -2,7 +2,6 @@ package kubernetes
 
 import (
 	"context"
-	"net"
 	"net/url"
 
 	"github.com/meshery/meshkit/utils"
@@ -21,6 +20,16 @@ type ServiceOptions struct {
 	Mock         *utils.MockOptions
 }
 
+// apiServerHost returns the host of an API server URL, which may or may not
+// name a port.
+func apiServerHost(apiServerURL string) (string, error) {
+	u, err := url.Parse(apiServerURL)
+	if err != nil || u.Hostname() == "" {
+		return "", ErrInvalidAPIServer
+	}
+	return u.Hostname(), nil
+}
+
 // GetServiceEndpoint returns the endpoint for the given service
 func GetServiceEndpoint(ctx context.Context, client kubernetes.Interface, opts *ServiceOptions) (*utils.Endpoint, error) {
 	obj, err := client.CoreV1().Services(opts.Namespace).Get(ctx, opts.Name, metav1.GetOptions{})
@@ -30,7 +39,9 @@ func GetServiceEndpoint(ctx context.Context, client kubernetes.Interface, opts *
 	return GetEndpoint(ctx, opts, obj)
 }
 
-// GetEndpoint returns those endpoints in the given service which match the selector. Eg: service name = "client"
+// GetEndpoint returns endpoints for the selected service port. APIServerURL may
+// omit a port. If the external address is unreachable and no API server URL is
+// set, it returns the discovered endpoints with ErrEndpointNotFound.
 func GetEndpoint(ctx context.Context, opts *ServiceOptions, obj *corev1.Service) (*utils.Endpoint, error) {
 	var nodePort, clusterPort int32
 	endpoint := utils.Endpoint{}
@@ -60,11 +71,7 @@ func GetEndpoint(ctx context.Context, opts *ServiceOptions, obj *corev1.Service)
 			endpoint.External.Port = clusterPort
 		} else if obj.Status.LoadBalancer.Ingress[0].IP == obj.Spec.ClusterIP || obj.Status.LoadBalancer.Ingress[0].IP == "<pending>" {
 			if opts.APIServerURL != "" {
-				url, err := url.Parse(opts.APIServerURL)
-				if err != nil {
-					return nil, ErrInvalidAPIServer
-				}
-				host, _, err := net.SplitHostPort(url.Host)
+				host, err := apiServerHost(opts.APIServerURL)
 				if err != nil {
 					return nil, ErrInvalidAPIServer
 				}
@@ -87,11 +94,12 @@ func GetEndpoint(ctx context.Context, opts *ServiceOptions, obj *corev1.Service)
 	}
 	// If external endpoint not reachable
 	if !utils.TcpCheck(endpoint.External, opts.Mock) && endpoint.External.Address != "localhost" {
-		url, err := url.Parse(opts.APIServerURL)
-		if err != nil {
-			return &endpoint, ErrInvalidAPIServer
+		// There is no API server to fall back to. The endpoint is still
+		// returned so that the caller can try the addresses in it.
+		if opts.APIServerURL == "" {
+			return &endpoint, ErrEndpointNotFound
 		}
-		host, _, err := net.SplitHostPort(url.Host)
+		host, err := apiServerHost(opts.APIServerURL)
 		if err != nil {
 			return &endpoint, ErrInvalidAPIServer
 		}

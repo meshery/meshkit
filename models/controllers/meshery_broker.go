@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -214,59 +215,53 @@ func (mb *mesheryBroker) GetEndpointForPort(portName string) (string, error) {
 	// operators named it "meshery-broker"; operator >= 1.0.2 names it
 	// "meshery-nats". Looking up only "meshery-broker" made the monitoring-port
 	// (and thus the connectivity) lookup fail against newer deployments.
-	var endpoint *utils.Endpoint
-	var err error
+	var lookupErrs []error
+	found := false
 	for _, name := range natsResourceNames {
-		endpoint, err = mesherykube.GetServiceEndpoint(context.TODO(), mb.kclient.KubeClient, &mesherykube.ServiceOptions{
+		endpoint, err := mesherykube.GetServiceEndpoint(context.TODO(), mb.kclient.KubeClient, &mesherykube.ServiceOptions{
 			Name:         name,
 			Namespace:    "meshery",
 			PortSelector: portName,
 		})
-		if err == nil {
-			break
+		if endpoint == nil {
+			lookupErrs = append(lookupErrs, err)
+			continue
 		}
-	}
-	if err != nil {
-		return "", ErrGetControllerEndpointForPort(err)
-	}
-
-	// Probe the broker the same way the data connection does (see
-	// GetBrokerEndpoint), so a status check can't report "not connected" while
-	// the data path is actually up. Candidates, in order of how Meshery is
-	// commonly deployed relative to the cluster:
-	//   1. internal            — Meshery running in-cluster
-	//   2. external            — Meshery out-of-cluster, broker exposed (NodePort/LB)
-	//   3. host.docker.internal— Meshery in Docker Desktop reaching the host
-	//   4. API server host     — reuse the kube API host with the broker port
-	// The former "external first, internal only" ordering both preferred the
-	// wrong endpoint in-cluster and gave up before trying the Docker/API-host
-	// fallbacks, which is the main source of false "not connected" reports.
-	candidates := []*utils.HostPort{endpoint.Internal, endpoint.External}
-
-	var port int32
-	if endpoint.External != nil && endpoint.External.Port != 0 {
-		port = endpoint.External.Port
-	} else if endpoint.Internal != nil {
-		port = endpoint.Internal.Port
-	}
-	if port != 0 {
-		candidates = append(candidates, &utils.HostPort{Address: "host.docker.internal", Port: port})
-		if u, perr := url.Parse(mb.kclient.RestConfig.Host); perr == nil && u.Hostname() != "" {
-			candidates = append(candidates, &utils.HostPort{Address: u.Hostname(), Port: port})
+		found = true
+		// Probe each discovered Service the same way the data connection does
+		// (see GetBrokerEndpoint), so a status check reflects the data path.
+		// Candidates follow common deployment locations, in order:
+		//   1. internal             - Meshery running in-cluster
+		//   2. external             - Meshery out-of-cluster, broker exposed (NodePort/LB)
+		//   3. host.docker.internal - Meshery in Docker Desktop reaching the host
+		//   4. API server host      - reuse the kube API host with the broker port
+		// This order prefers the in-cluster endpoint and tries Docker/API-host
+		// fallbacks before reporting that the broker is not connected.
+		candidates := []*utils.HostPort{endpoint.Internal, endpoint.External}
+		var port int32
+		if endpoint.External != nil && endpoint.External.Port != 0 {
+			port = endpoint.External.Port
+		} else if endpoint.Internal != nil {
+			port = endpoint.Internal.Port
 		}
-	}
-
-	for _, ep := range candidates {
-		if ep != nil && ep.Address != "" {
-			if utils.TcpCheck(ep, nil) {
+		if port != 0 {
+			candidates = append(candidates, &utils.HostPort{Address: "host.docker.internal", Port: port})
+			if u, perr := url.Parse(mb.kclient.RestConfig.Host); perr == nil && u.Hostname() != "" {
+				candidates = append(candidates, &utils.HostPort{Address: u.Hostname(), Port: port})
+			}
+		}
+		for _, ep := range candidates {
+			if ep != nil && ep.Address != "" && utils.TcpCheck(ep, nil) {
 				return ep.String(), nil
 			}
 		}
 	}
-
-	return "", ErrGetControllerEndpointForPort(
-		fmt.Errorf("no reachable endpoint (internal/external/host.docker.internal/api-host) for meshery-broker port %s", portName),
-	)
+	// Keep the lookup errors: a permissions or API failure on one name must not
+	// be hidden because the other name was found.
+	if found {
+		lookupErrs = append(lookupErrs, fmt.Errorf("no reachable endpoint (internal/external/host.docker.internal/api-host) for meshery-broker port %s", portName))
+	}
+	return "", ErrGetControllerEndpointForPort(errors.Join(lookupErrs...))
 }
 
 func getImageVersionOfContainer(container v1.PodTemplateSpec, containerName string) string {
