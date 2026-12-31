@@ -103,6 +103,8 @@ func TestGenerateDefsForCoreRegistrant_ComponentStatus(t *testing.T) {
 		{"unpublished model, no component status", "false", "", "ignored"},
 		{"unpublished model, enabled component", "false", "enabled", "ignored"},
 		{"unpublished model, ignored component", "false", "ignored", "ignored"},
+		{"blank publish setting, enabled component", "", "enabled", "ignored"},
+		{"published model, other component status", "true", "duplicate", "enabled"},
 	}
 
 	for _, tt := range tests {
@@ -128,7 +130,7 @@ func TestGenerateDefsForCoreRegistrant_ComponentStatus(t *testing.T) {
 			}
 
 			wantVolume := "enabled"
-			if tt.publishModel == "false" {
+			if tt.publishModel != "true" {
 				wantVolume = "ignored"
 			}
 			got := generatedComponentStatuses(t, path)
