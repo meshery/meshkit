@@ -86,6 +86,11 @@ webhooks:
         namespace: widgets
 `,
 		},
+		{
+			// Its "openapi" is the path of a schema, not an OpenAPI version.
+			name:   "a kustomization with an openapi schema",
+			object: "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nopenapi:\n  path: schema.json\n",
+		},
 	}
 
 	for _, tt := range tests {

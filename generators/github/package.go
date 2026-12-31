@@ -129,9 +129,10 @@ func (gp GitHubPackage) GenerateComponents(group string) ([]_component.Component
 
 // isKubernetesObject reports whether a decoded document is a Kubernetes object,
 // which names its apiVersion and kind, rather than an OpenAPI document, which
-// names its openapi version.
+// names its openapi version. An "openapi" field that is not a version, such as
+// the path of a Kustomization's schema, does not make a document OpenAPI.
 func isKubernetesObject(doc map[string]any) bool {
-	if _, ok := doc["openapi"]; ok {
+	if _, ok := doc["openapi"].(string); ok {
 		return false
 	}
 	apiVersion, _ := doc["apiVersion"].(string)
