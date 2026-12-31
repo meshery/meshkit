@@ -88,3 +88,13 @@ func TestCategoryFilter_Get_PropagatesCountError(t *testing.T) {
 		})
 	}
 }
+
+func TestCategoryFilter_Create_MissingOrNonStringName(t *testing.T) {
+	cf := &CategoryFilter{}
+	cf.Create(map[string]interface{}{})
+	assert.Empty(t, cf.Name)
+	cf.Create(map[string]interface{}{"name": 42})
+	assert.Empty(t, cf.Name)
+	cf.Create(map[string]interface{}{"name": "Observability"})
+	assert.Equal(t, category.CategoryDefinitionName("Observability"), cf.Name)
+}
