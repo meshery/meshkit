@@ -69,6 +69,30 @@ func TestFormatToReadableString(t *testing.T) {
 			input:          "",
 			expectedOutput: "",
 		},
+		{
+			input:          "EC2NodeClass",
+			expectedOutput: "EC2 Node Class",
+		},
+		{
+			input:          "EC2Ip",
+			expectedOutput: "EC2 Ip",
+		},
+		{
+			input:          "EC2IpAddress",
+			expectedOutput: "EC2 Ip Address",
+		},
+		{
+			input:          "S3Bucket",
+			expectedOutput: "S3 Bucket",
+		},
+		{
+			input:          "route53Record",
+			expectedOutput: "route53 Record",
+		},
+		{
+			input:          "K8sCluster",
+			expectedOutput: "K8s Cluster",
+		},
 	}
 	for _, tt := range testCases {
 		output := FormatToReadableString(tt.input)
