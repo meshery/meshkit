@@ -203,3 +203,204 @@ func TestRegisterEntityRollsBackWhenRegistryInsertFails(t *testing.T) {
 	require.NoError(t, db.Model(&Registry{}).Count(&registryCount).Error)
 	assert.Zero(t, registryCount, "registry should not contain a row")
 }
+
+func TestRegisterEntityCreatesAllRecordsSuccessfully(t *testing.T) {
+	db, err := database.New(database.Options{
+		Engine:   database.SQLITE,
+		Filename: ":memory:",
+	})
+	require.NoError(t, err)
+
+	rm, err := NewRegistryManager(&db)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		rm.Cleanup()
+		assert.NoError(t, db.DBClose())
+	})
+
+	host := connectionv1beta3.Connection{
+		Name:           "success-test-host",
+		Kind:           "success-test",
+		ConnectionType: "test",
+	}
+
+	modelDef := model.ModelDefinition{
+		SchemaVersion: v1beta1.ModelSchemaVersion,
+		Version:       "1.0.0",
+		Name:          "success-test-model",
+		DisplayName:   "Success Test Model",
+		Status:        model.Enabled,
+		Category: category.CategoryDefinition{
+			Name: "success-test-category",
+		},
+		Model: model.Model{
+			Version: "1.0.0",
+		},
+	}
+
+	registrantFailed, entityFailed, err := rm.RegisterEntity(host, &modelDef)
+
+	require.NoError(t, err)
+	assert.False(t, registrantFailed)
+	assert.False(t, entityFailed)
+
+	var registrantCount int64
+	require.NoError(t, db.Model(&connectionv1beta1.Connection{}).Count(&registrantCount).Error)
+	assert.Equal(t, int64(1), registrantCount)
+
+	var modelCount int64
+	require.NoError(t, db.Model(&model.ModelDefinition{}).Count(&modelCount).Error)
+	assert.Equal(t, int64(1), modelCount)
+
+	var categoryCount int64
+	require.NoError(t, db.Model(&category.CategoryDefinition{}).Count(&categoryCount).Error)
+	assert.Equal(t, int64(1), categoryCount)
+
+	var registryCount int64
+	require.NoError(t, db.Model(&Registry{}).Count(&registryCount).Error)
+	assert.Equal(t, int64(1), registryCount)
+}
+
+func TestRegisterEntityPreservesExistingRegistrantOnRollback(t *testing.T) {
+	db, err := database.New(database.Options{
+		Engine:   database.SQLITE,
+		Filename: ":memory:",
+	})
+	require.NoError(t, err)
+
+	rm, err := NewRegistryManager(&db)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		rm.Cleanup()
+		assert.NoError(t, db.DBClose())
+	})
+
+	hostID := uuid.Must(uuid.NewV4())
+	existingRegistrant := connectionv1beta1.Connection{
+		ID:   hostID,
+		Name: "existing-registrant",
+		Kind: "existing-test",
+		Type: "test",
+	}
+	require.NoError(t, db.Create(&existingRegistrant).Error)
+
+	require.NoError(t, db.Exec(`
+                CREATE TRIGGER fail_registry_insert
+                BEFORE INSERT ON registries
+                BEGIN
+                    SELECT RAISE(ABORT, 'forced registry insertion failure');
+                END;
+        `).Error)
+
+	host := connectionv1beta3.Connection{
+		ID:             hostID,
+		Name:           "existing-registrant",
+		Kind:           "existing-test",
+		ConnectionType: "test",
+	}
+
+	modelDef := model.ModelDefinition{
+		SchemaVersion: v1beta1.ModelSchemaVersion,
+		Version:       "1.0.0",
+		Name:          "existing-registrant-model",
+		DisplayName:   "Existing Registrant Model",
+		Status:        model.Enabled,
+		Category: category.CategoryDefinition{
+			Name: "existing-registrant-category",
+		},
+		Model: model.Model{
+			Version: "1.0.0",
+		},
+	}
+
+	registrantFailed, entityFailed, err := rm.RegisterEntity(host, &modelDef)
+
+	require.Error(t, err)
+	assert.False(t, registrantFailed)
+	assert.False(t, entityFailed)
+
+	var registrantCount int64
+	require.NoError(t, db.Model(&connectionv1beta1.Connection{}).
+		Where("id = ?", hostID).Count(&registrantCount).Error)
+	assert.Equal(t, int64(1), registrantCount, "existing registrant must survive rollback")
+
+	var modelCount int64
+	require.NoError(t, db.Model(&model.ModelDefinition{}).Count(&modelCount).Error)
+	assert.Zero(t, modelCount)
+
+	var categoryCount int64
+	require.NoError(t, db.Model(&category.CategoryDefinition{}).Count(&categoryCount).Error)
+	assert.Zero(t, categoryCount)
+
+	var registryCount int64
+	require.NoError(t, db.Model(&Registry{}).Count(&registryCount).Error)
+	assert.Zero(t, registryCount)
+}
+
+func TestRegisterEntityRollsBackRegistrantWhenEntityCreationFails(t *testing.T) {
+	db, err := database.New(database.Options{
+		Engine:   database.SQLITE,
+		Filename: ":memory:",
+	})
+	require.NoError(t, err)
+
+	rm, err := NewRegistryManager(&db)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		rm.Cleanup()
+		assert.NoError(t, db.DBClose())
+	})
+
+	require.NoError(t, db.Exec(`
+                CREATE TRIGGER fail_model_insert
+                BEFORE INSERT ON model_dbs
+                BEGIN
+                    SELECT RAISE(ABORT, 'forced model insertion failure');
+                END;
+        `).Error)
+
+	host := connectionv1beta3.Connection{
+		Name:           "entity-failure-host",
+		Kind:           "entity-failure-test",
+		ConnectionType: "test",
+	}
+
+	modelDef := model.ModelDefinition{
+		SchemaVersion: v1beta1.ModelSchemaVersion,
+		Version:       "1.0.0",
+		Name:          "entity-failure-model",
+		DisplayName:   "Entity Failure Model",
+		Status:        model.Enabled,
+		Category: category.CategoryDefinition{
+			Name: "entity-failure-category",
+		},
+		Model: model.Model{
+			Version: "1.0.0",
+		},
+	}
+
+	registrantFailed, entityFailed, err := rm.RegisterEntity(host, &modelDef)
+
+	require.Error(t, err)
+	assert.False(t, registrantFailed)
+	assert.True(t, entityFailed)
+
+	var registrantCount int64
+	require.NoError(t, db.Model(&connectionv1beta1.Connection{}).Count(&registrantCount).Error)
+	assert.Zero(t, registrantCount, "new registrant should be rolled back")
+
+	var modelCount int64
+	require.NoError(t, db.Model(&model.ModelDefinition{}).Count(&modelCount).Error)
+	assert.Zero(t, modelCount)
+
+	var categoryCount int64
+	require.NoError(t, db.Model(&category.CategoryDefinition{}).Count(&categoryCount).Error)
+	assert.Zero(t, categoryCount)
+
+	var registryCount int64
+	require.NoError(t, db.Model(&Registry{}).Count(&registryCount).Error)
+	assert.Zero(t, registryCount)
+}

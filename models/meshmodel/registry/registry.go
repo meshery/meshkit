@@ -132,7 +132,13 @@ func (rm *RegistryManager) RegisterEntity(h connectionv1beta3.Connection, en ent
 			DB:    tx,
 			Mutex: rm.db.Mutex,
 		}
-
+		// The registrant/host is exposed as a v1beta3 connection, but it is a live
+		// connection persisted in the `connections` table (the table joined by
+		// GetRegistrants and the component filter). The v1beta3 ConnectionDefinition
+		// helpers target `connection_definition_dbs`, require a parent host id, and
+		// generate a random id - none of which fit a registrant. We therefore adapt
+		// the host to the v1beta1 connection and reuse its idempotent, content-addressed
+		// Create so repeated registrations of the same host reuse a single registrant row.
 		registrant := RegistrantHostToV1beta1(h)
 		registrantID, err := registrant.Create(txDB)
 		if err != nil {
@@ -378,7 +384,7 @@ func (rm *RegistryManager) GetEntities(f entity.Filter) ([]entity.Entity, int64,
 // ## Ownership and Responsibility:
 //   - **RegistryManager (`rm`)**: Owns the logic for retrieving entities from the source when a cache miss occurs.
 //   - **Caller Ownership of Cache**: The caller is responsible for providing and managing the `cache` instance.
-//     This function does *not* handle cache eviction, expiration, or memory constraints—those concerns must be managed externally.
+//     This function does *not* handle cache eviction, expiration, or memory constraintsâ€”those concerns must be managed externally.
 //
 // ## Parameters:
 // - `f entity.Filter`: The filter criteria used to retrieve entities.
