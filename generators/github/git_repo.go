@@ -150,11 +150,14 @@ func (gr GitRepo) resolveVersion(owner, repo string) (string, error) {
 	return versions[len(versions)-1], nil
 }
 
-func fileInterceptor(w io.Writer, workDir string) walker.FileInterceptor {
+func fileInterceptor(w *bytes.Buffer, workDir string) walker.FileInterceptor {
 	return func(file walker.File) error {
 		unpackDir, err := os.MkdirTemp(workDir, "file-")
 		if err != nil {
 			return utils.ErrCreateDir(err, workDir)
+		}
+		if w.Len() > 0 && !bytes.HasSuffix(w.Bytes(), []byte("\n---\n")) {
+			w.WriteString("---\n")
 		}
 		return ProcessContent(w, unpackDir, file.Path)
 	}

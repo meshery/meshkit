@@ -312,6 +312,11 @@ Root discovery returns `ErrNoComponentsInArchive` if no document generates a com
 group filtering. CRD patches without a complete definition and empty OpenAPI schemas do not count.
 Chart directories are traversed entry by entry under the same clone checks as other directories.
 
+Explicit imports can load a whole chart from a directory or a file in that chart. When a
+directory interceptor is registered, the walker removes unresolved and external symlinks from
+the temporary clone before either interceptor runs. In a non-recursive Git walk, file and
+directory callbacks run sequentially so each can finish writing its documents to a shared stream.
+
 For both root discovery and explicit paths, the latest release tag takes precedence over
 the branch in the URL. Only `utils.ErrNoReleases` triggers a fallback to the specified branch
 or, if omitted, the repository's default branch. The package version is empty in that case.

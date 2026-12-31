@@ -400,23 +400,28 @@ func TestAutoDiscoverDocuments(t *testing.T) {
 				baseURL:              initTestCRDRepo(t, "example", "widgets", "main", tc.files, nil),
 				getLatestReleaseTags: func(string, string) ([]string, error) { return nil, utils.ErrNoReleases },
 			}
-			pkg, err := gr.GetContent()
-			if err != nil {
-				t.Fatal(err)
-			}
-			comps, err := pkg.GenerateComponents("")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, comp := range comps {
-				got = append(got, comp.Component.Kind)
-			}
-			slices.Sort(got)
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("got %v, want %v", got, tc.want)
-			}
+			assertRepoKinds(t, gr, tc.want)
 		})
+	}
+}
+
+func assertRepoKinds(t *testing.T, gr GitRepo, want []string) {
+	t.Helper()
+	pkg, err := gr.GetContent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	comps, err := pkg.GenerateComponents("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, comp := range comps {
+		got = append(got, comp.Component.Kind)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 
@@ -433,6 +438,48 @@ func TestAutoDiscoverSkipsExternalChartLink(t *testing.T) {
 	}
 	if pkg, err := gr.GetContent(); pkg != nil || err == nil || meshkiterrors.GetCode(err) != ErrNoComponentsInArchiveCode {
 		t.Fatalf("expected no components for external link, got %v", err)
+	}
+}
+
+func TestExplicitChartImports(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "outside.yaml")
+	if err := os.WriteFile(outside, []byte(widgetCRD), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gadget := strings.NewReplacer("widget", "gadget", "Widget", "Gadget").Replace(widgetCRD)
+	gear := strings.NewReplacer("widget", "gear", "Widget", "Gear").Replace(widgetCRD)
+	base := initTestCRDRepo(t, "example", "widgets", "main", map[string]string{
+		"charts/a/Chart.yaml":       widgetChart,
+		"charts/a/values.yaml":      "enabled: true\n",
+		"charts/a/crds/gadget.yaml": gadget,
+		"charts/b/Chart.yaml":       widgetChart,
+		"definitions/gear.yaml":     gear,
+		"charts/widget.yaml":        widgetCRD,
+		"plain/gadget.yaml":         gadget,
+	}, nil, [2]string{"charts/a/crds/external.yaml", outside},
+		[2]string{"charts/b/gear.yaml", "../../definitions/gear.yaml"},
+		[2]string{"plain/Chart.yaml", outside}, [2]string{"plain/Chart.yml", outside})
+
+	for _, tc := range []struct {
+		path      string
+		recursive bool
+		want      []string
+	}{
+		{"charts/a", true, []string{"Gadget"}},
+		{"charts/a/values.yaml", false, []string{"Gadget"}},
+		{"charts", false, []string{"Gadget", "Gear", "Widget"}},
+		{"plain", true, []string{"Gadget"}},
+		{"plain/gadget.yaml", false, []string{"Gadget"}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			gr := GitRepo{
+				URL:                  &url.URL{Scheme: "git", Host: "github.com", Path: "/example/widgets/main/" + tc.path},
+				Recursive:            tc.recursive,
+				baseURL:              base,
+				getLatestReleaseTags: func(string, string) ([]string, error) { return nil, utils.ErrNoReleases },
+			}
+			assertRepoKinds(t, gr, tc.want)
+		})
 	}
 }
 
