@@ -3,7 +3,7 @@ package registry
 import (
 	"testing"
 
-	"github.com/meshery/schemas/models/v1beta1/component"
+	"github.com/meshery/schemas/models/v1beta3/component"
 	_model "github.com/meshery/schemas/models/v1beta1/model"
 )
 
