@@ -540,7 +540,7 @@ func (m ModelCSVHelper) Cleanup() error {
 	return nil
 }
 func AssignDefaultsForCompDefs(componentDef *component.ComponentDefinition, modelDef *_model.ModelDefinition) {
-	if componentDef == nil || modelDef == nil || modelDef.Metadata == nil { return }
+	if componentDef == nil || modelDef == nil { return }
 	// Assign the status from the model to the component
 	compStatus := component.ComponentDefinitionStatus(modelDef.Status)
 	componentDef.Status = &compStatus
@@ -598,19 +598,19 @@ func AssignDefaultsForCompDefs(componentDef *component.ComponentDefinition, mode
 				switch field.Kind() {
 				case reflect.Pointer:
 					ptrType := field.Type().Elem()
-					val := reflect.New(ptrType).Elem()
+					val := reflect.New(ptrType).Elem(); assigned := false
 
 					if val.Kind() == reflect.String {
-						if s, ok := v.(string); ok { val.SetString(s) }
+						if s, ok := v.(string); ok { val.SetString(s); assigned = true }
 					} else if val.Kind() == reflect.Float32 {
-						if f, ok := v.(float64); ok { val.SetFloat(f) } else if n, ok := v.(int); ok { val.SetFloat(float64(n)) }
+						if f, ok := v.(float64); ok { val.SetFloat(f); assigned = true } else if n, ok := v.(int); ok { val.SetFloat(float64(n)); assigned = true }
 					} else if val.Kind() == reflect.Int {
-						if n, ok := v.(int); ok { val.SetInt(int64(n)) } else if f, ok := v.(float64); ok { val.SetInt(int64(f)) }
+						if n, ok := v.(int); ok { val.SetInt(int64(n)); assigned = true } else if f, ok := v.(float64); ok { val.SetInt(int64(f)); assigned = true }
 					} else {
-						if rv := reflect.ValueOf(v); rv.IsValid() && rv.Type().AssignableTo(val.Type()) { val.Set(rv) }
+						if rv := reflect.ValueOf(v); rv.IsValid() && rv.Type().AssignableTo(val.Type()) { val.Set(rv); assigned = true }
 					}
 
-					field.Set(val.Addr())
+					if assigned { field.Set(val.Addr()) }
 				case reflect.String:
 					if s, ok := v.(string); ok { field.SetString(s) }
 				case reflect.Float32:
