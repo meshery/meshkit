@@ -13,7 +13,8 @@ import (
 	"github.com/meshery/meshkit/cmd/errorutil/internal/config"
 )
 
-type analysisSummary struct {
+// AnalysisSummary holds the aggregated findings written to errorutil_analyze_summary.json.
+type AnalysisSummary struct {
 	MinCode              int                 `yaml:"min_code" json:"min_code"`                              // the smallest error code (an int)
 	MaxCode              int                 `yaml:"max_code" json:"max_code"`                              // the biggest error code (an int)
 	NextCode             int                 `yaml:"next_code" json:"next_code"`                            // the next error code to use, taken from ComponentInfo
@@ -25,10 +26,11 @@ type analysisSummary struct {
 	InvalidDefinitions   map[string][]string `yaml:"invalid_definitions" json:"invalid_definitions"`        // errors.NewV3 definitions errorutil cannot export, by error name, with the problems found
 }
 
-// SummarizeAnalysis summarizes the analysis and writes it to the specified output directory.
-func SummarizeAnalysis(componentInfo *component.Info, infoAll *InfoAll, outputDir string) error {
+// SummarizeAnalysis summarizes the analysis, writes errorutil_analyze_summary.json to the specified output
+// directory, and returns the summary for callers such as strict validation.
+func SummarizeAnalysis(componentInfo *component.Info, infoAll *InfoAll, outputDir string) (*AnalysisSummary, error) {
 	maxInt := int(^uint(0) >> 1)
-	summary := &analysisSummary{
+	summary := &AnalysisSummary{
 		MinCode:              maxInt,
 		MaxCode:              -maxInt - 1,
 		NextCode:             componentInfo.NextErrorCode,
@@ -83,11 +85,14 @@ func SummarizeAnalysis(componentInfo *component.Info, infoAll *InfoAll, outputDi
 	sort.Strings(summary.DeprecatedNewDefault)
 	jsn, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	fname := filepath.Join(outputDir, config.App+"_analyze_summary.json")
 	log.Infof("writing summary to %s", fname)
-	return os.WriteFile(fname, jsn, 0600)
+	if err := os.WriteFile(fname, jsn, 0600); err != nil {
+		return nil, err
+	}
+	return summary, nil
 }
 
 // InvalidDefinitions returns the errors.NewV3 definitions errorutil rejected, by error name, with the problems

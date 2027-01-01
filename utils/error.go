@@ -1,6 +1,7 @@
 package utils
 
 import (
+	stderrors "errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -15,6 +16,7 @@ var (
 	ErrUnmarshalTypeCode             = "meshkit-11162"
 	ErrUnmarshalUnsupportedTypeCode  = "meshkit-11163"
 	ErrUnmarshalUnsupportedValueCode = "meshkit-11164"
+	ErrExtractTypeCode               = "meshkit-11396"
 	ErrMarshalCode                   = "meshkit-11165"
 	ErrGetBoolCode                   = "meshkit-11166"
 	ErrInvalidProtocolCode           = "meshkit-11167"
@@ -72,7 +74,7 @@ func ErrInvalidConstructSchemaVersion(contruct string, version string, supported
 
 var (
 	ErrExtractType = errors.New(
-		ErrUnmarshalTypeCode,
+		ErrExtractTypeCode,
 		errors.Alert,
 		[]string{"Invalid extraction type"},
 		[]string{"The file type to be extracted is neither `tar.gz` nor `zip`."},
@@ -208,12 +210,36 @@ func ErrCompressToTarGZ(err error, path string) error {
 
 // ErrExtractTarXVZ is the error for unzipping the targz file
 func ErrExtractTarXZ(err error, path string) error {
+	if wrapped, ok := archiveExtractionContext(err, path); ok {
+		return wrapped
+	}
 	return errors.New(ErrExtractTarXZCode, errors.Alert, []string{fmt.Sprintf("Error while extracting file at %s", path)}, []string{err.Error()}, []string{"The gzip might be corrupt"}, []string{})
 }
 
 // ErrExtractZip is the error for unzipping the zip file
 func ErrExtractZip(err error, path string) error {
+	if wrapped, ok := archiveExtractionContext(err, path); ok {
+		return wrapped
+	}
 	return errors.New(ErrExtractZipCode, errors.Alert, []string{fmt.Sprintf("Error while extracting file at %s", path)}, []string{err.Error()}, []string{"The zip might be corrupt"}, []string{})
+}
+
+// archiveExtractionContext adds the destination context to an archive safety or
+// limit error while keeping that error's specific code, cause and remediation.
+// The returned error unwraps to the original error.
+func archiveExtractionContext(err error, path string) (error, bool) {
+	var inner *errors.Error
+	if !stderrors.As(err, &inner) || inner == nil {
+		return nil, false
+	}
+	switch inner.Code {
+	case ErrUnsafeArchivePathCode, ErrUnsafeArchiveEntryCode, ErrArchiveLimitExceededCode:
+	default:
+		return nil, false
+	}
+	outer := *inner
+	outer.ShortDescription = append([]string{fmt.Sprintf("Error while extracting file at %s", path)}, inner.ShortDescription...)
+	return outer.WithCause(err), true
 }
 
 func ErrReadDir(err error, dirPath string) error {
@@ -275,4 +301,30 @@ func ErrGoogleSheetSRV(err error) error {
 
 func ErrWritingIntoFile(err error, obj string) error {
 	return errors.New(ErrWritingIntoFileCode, errors.Alert, []string{fmt.Sprintf("failed to write into file %s", obj)}, []string{err.Error()}, []string{"Insufficient permissions to write into file", "file might be corrupted"}, []string{"check if sufficient permissions are givent to the file", "check if the file is corrupted"})
+}
+
+// Error codes for archive extraction hardening.
+const (
+	ErrUnsafeArchivePathCode    = "meshkit-11392"
+	ErrUnsafeArchiveEntryCode   = "meshkit-11393"
+	ErrArchiveLimitExceededCode = "meshkit-11394"
+)
+
+// ErrUnsafeArchivePath is returned when an archive entry name would resolve
+// outside the destination directory.
+func ErrUnsafeArchivePath(name, reason string) error {
+	return errors.New(ErrUnsafeArchivePathCode, errors.Alert, []string{fmt.Sprintf("Refusing to extract archive entry %q", name)}, []string{fmt.Sprintf("zip slip attempt: path %q is outside output directory: %s", name, reason)}, []string{"The archive entry name is absolute, uses a drive letter or UNC prefix, or contains a '..' component"}, []string{"Remove or rename the offending entry and recreate the archive"})
+}
+
+// ErrUnsafeArchiveEntry is returned when an archive entry is a symbolic link,
+// a hard link, a device, a FIFO or another special file, or when writing it
+// would pass through a symbolic link in the destination.
+func ErrUnsafeArchiveEntry(name, reason string) error {
+	return errors.New(ErrUnsafeArchiveEntryCode, errors.Alert, []string{fmt.Sprintf("Refusing to extract archive entry %q", name)}, []string{fmt.Sprintf("Archive entry %q was not extracted: %s", name, reason)}, []string{"The archive contains a link or special file, or the destination contains a symbolic link or conflicting file on the entry path"}, []string{"Remove links and special files from the archive, and extract into a directory that does not contain symbolic links or conflicting files"})
+}
+
+// ErrArchiveLimitExceeded is returned when extraction exceeds a configured
+// per-file size, total size or entry-count limit, or the fixed path-depth limit.
+func ErrArchiveLimitExceeded(name, reason string) error {
+	return errors.New(ErrArchiveLimitExceededCode, errors.Alert, []string{fmt.Sprintf("Archive extraction limit exceeded at entry %q", name)}, []string{reason}, []string{"The archive expands beyond the extraction limits"}, []string{"Use a smaller or less deeply nested archive, or raise a size or entry-count limit with the WithLimits variant of the extractor"})
 }

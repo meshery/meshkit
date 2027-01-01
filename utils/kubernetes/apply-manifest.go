@@ -2,7 +2,10 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 
 	v1 "k8s.io/api/core/v1"
@@ -14,9 +17,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer/yaml"
 	"k8s.io/cli-runtime/pkg/resource"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
+	"k8s.io/client-go/util/flowcontrol"
 )
 
 type ApplyOptions struct {
@@ -24,6 +29,14 @@ type ApplyOptions struct {
 	Update       bool
 	Delete       bool
 	IgnoreErrors bool
+	// ServerSideApply upserts named resources with an apply PATCH, regardless of Update.
+	ServerSideApply bool
+	// FieldManager identifies the SSA workflow and defaults to meshkit.
+	FieldManager string
+	// DryRun previews SSA and namespace writes without persistence.
+	DryRun bool
+	// ForceConflicts explicitly takes ownership of conflicting SSA fields.
+	ForceConflicts bool
 }
 
 // ApplyManifest applies, updates or deletes resources as specified in ApplyOptions.
@@ -36,6 +49,17 @@ type ApplyOptions struct {
 // An update that changes an immutable field returns the API server's error,
 // unless ApplyOptions.IgnoreErrors is set.
 func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) error {
+	return client.ApplyManifestContext(context.Background(), contents, recvOptions)
+}
+
+// ApplyManifestContext applies manifests with cancellation and optional server-side apply.
+func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte, recvOptions ApplyOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateApplyOptions(recvOptions); err != nil {
+		return err
+	}
 	manifests := splitManifests(contents)
 
 	// Number the documents that hold something to apply, so an error names the
@@ -51,14 +75,30 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 		restConfig = client.RestConfig
 	}
 
+	if ctx.Done() != nil {
+		restConfig.Wrap(func(rt http.RoundTripper) http.RoundTripper { return &manifestContextTransport{ctx: ctx, next: rt} })
+		if kubeClient != nil {
+			var err error
+			kubeClient, err = manifestClientWithContext(ctx, client.KubeClient)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	document := 0
 	cache := newManifestHelperCache(kubeClient, restConfig)
+	cache.ctx = ctx
 	ensuredNamespaces := make(map[string]struct{})
 
+	completedDocument := true
 	for _, manifest := range manifests {
 		if isEmptyDocument(manifest) {
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		completedDocument = false
 		document++
 
 		// create a fresh options var at each run
@@ -76,6 +116,9 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 
 		helper, err := cache.helperForObject(object)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return errors.Join(ctxErr, err)
+			}
 			if recvOptions.IgnoreErrors {
 				continue
 			}
@@ -100,10 +143,24 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 			}
 		}
 
+		if options.ServerSideApply {
+			if err = resolveSSAScope(helper, object, recvOptions.Namespace, &options); err != nil {
+				if options.IgnoreErrors {
+					continue
+				}
+				return fmt.Errorf("document %d: %w", document, err)
+			}
+		}
 		// Create namespace if it doesnt already exist (at most once per namespace in this ApplyManifest call)
 		if options.Namespace != "" && !options.Delete {
 			if _, ok := ensuredNamespaces[options.Namespace]; !ok {
-				if err = createNamespaceIfNotExist(context.TODO(), kubeClient, options.Namespace); err != nil {
+				ensureNamespace := createNamespaceIfNotExist
+				if options.DryRun {
+					ensureNamespace = func(ctx context.Context, k kubernetes.Interface, ns string) error {
+						return createNamespaceWithOptions(ctx, k, ns, true)
+					}
+				}
+				if err = ensureNamespace(ctx, kubeClient, options.Namespace); err != nil {
 					if recvOptions.IgnoreErrors {
 						continue
 					}
@@ -114,8 +171,20 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 			}
 		}
 
-		if options.Delete {
-			_, err = deleteObject(helper, options.Namespace, object)
+		if options.ServerSideApply {
+			applied, err := applyObjectContext(ctx, helper, options.Namespace, object, options)
+			if err != nil {
+				if options.IgnoreErrors {
+					continue
+				}
+				name, _ := meta.NewAccessor().Name(object)
+				return fmt.Errorf("document %d: %s %s/%s: %w", document, object.GetObjectKind().GroupVersionKind().Kind, options.Namespace, name, err)
+			}
+			if !options.DryRun && object.GetObjectKind().GroupVersionKind().GroupKind() == (schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}) {
+				cache.recordAppliedCRD(applied)
+			}
+		} else if options.Delete {
+			_, err = deleteObject(ctx, helper, options.Namespace, object)
 			if err != nil && !kubeerror.IsNotFound(err) {
 				if recvOptions.IgnoreErrors {
 					continue
@@ -124,20 +193,22 @@ func (client *Client) ApplyManifest(contents []byte, recvOptions ApplyOptions) e
 				return err
 			}
 		} else {
-			_, err = createObject(helper, options.Namespace, object, options.Update)
+			_, err = cache.createManifestObject(helper, options.Namespace, object, options.Update)
 			if err != nil && !kubeerror.IsAlreadyExists(err) {
 				if recvOptions.IgnoreErrors {
 					continue
 				}
 				return err
 			}
-			if object.GetObjectKind().GroupVersionKind().Kind == "CustomResourceDefinition" {
-				// A newly applied CRD may be referenced by subsequent documents in the same manifest.
-				cache.recordAppliedCRD(object)
-			}
 		}
+		completedDocument = true
 	}
 
+	// An ignored error on the final document must not hide cancellation.
+	// A completed final operation retains its result if cancellation arrives later.
+	if !completedDocument {
+		return ctx.Err()
+	}
 	return nil
 }
 
@@ -216,19 +287,24 @@ func GetObjectFromManifest(manifest string) (runtime.Object, *unstructured.Unstr
 // manifestHelperCache caches API discovery and per-GroupVersion REST clients
 // across all documents of a single ApplyManifest call.
 type manifestHelperCache struct {
-	kubeClientset kubernetes.Interface
-	restConfig    rest.Config
-	restMapper    meta.RESTMapper
-	restClients   map[schema.GroupVersion]rest.Interface
-	pendingCRDs   map[schema.GroupKind]struct{}
+	ctx               context.Context
+	kubeClientset     kubernetes.Interface
+	restConfig        rest.Config
+	restMapper        meta.RESTMapper
+	discoveryFailures map[schema.GroupVersion]error
+	restClients       map[schema.GroupVersion]rest.Interface
+	pendingCRDs       map[schema.GroupKind]map[string]struct{}
+	existingCRDs      map[schema.GroupKind]existingCRDRef
 }
 
 func newManifestHelperCache(kubeClientset kubernetes.Interface, restConfig rest.Config) *manifestHelperCache {
 	return &manifestHelperCache{
+		ctx:           context.Background(),
 		kubeClientset: kubeClientset,
 		restConfig:    restConfig,
 		restClients:   make(map[schema.GroupVersion]rest.Interface),
-		pendingCRDs:   make(map[schema.GroupKind]struct{}),
+		pendingCRDs:   make(map[schema.GroupKind]map[string]struct{}),
+		existingCRDs:  make(map[schema.GroupKind]existingCRDRef),
 	}
 }
 
@@ -240,7 +316,9 @@ func (c *manifestHelperCache) recordAppliedCRD(obj runtime.Object) {
 	group, _, _ := unstructured.NestedString(u.Object, "spec", "group")
 	kind, _, _ := unstructured.NestedString(u.Object, "spec", "names", "kind")
 	if group != "" && kind != "" {
-		c.pendingCRDs[schema.GroupKind{Group: group, Kind: kind}] = struct{}{}
+		gk := schema.GroupKind{Group: group, Kind: kind}
+		delete(c.existingCRDs, gk)
+		c.pendingCRDs[gk] = servedCRDVersions(u)
 	}
 }
 
@@ -248,9 +326,30 @@ func (c *manifestHelperCache) refreshMapper() error {
 	if c.kubeClientset == nil {
 		return fmt.Errorf("kubernetes client is not initialized")
 	}
-	groupResources, err := restmapper.GetAPIGroupResources(c.kubeClientset.Discovery())
-	if err != nil {
+	groups, resources, err := c.kubeClientset.Discovery().ServerGroupsAndResources()
+	if groups == nil || resources == nil {
 		return err
+	}
+	var partial *discovery.ErrGroupDiscoveryFailed
+	c.discoveryFailures = nil
+	if errors.As(err, &partial) {
+		c.discoveryFailures = partial.Groups
+	} else if err != nil {
+		return err
+	}
+	byVersion := make(map[string][]metav1.APIResource)
+	for _, resourceList := range resources {
+		byVersion[resourceList.GroupVersion] = resourceList.APIResources
+	}
+	groupResources := make([]*restmapper.APIGroupResources, 0, len(groups))
+	for _, group := range groups {
+		entry := &restmapper.APIGroupResources{Group: *group, VersionedResources: make(map[string][]metav1.APIResource)}
+		for _, version := range group.Versions {
+			if list, ok := byVersion[version.GroupVersion]; ok {
+				entry.VersionedResources[version.Version] = list
+			}
+		}
+		groupResources = append(groupResources, entry)
 	}
 	c.restMapper = restmapper.NewDiscoveryRESTMapper(groupResources)
 	return nil
@@ -267,22 +366,32 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 	gk := schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}
 	mapping, err := c.restMapper.RESTMapping(gk, gvk.Version)
 	if err != nil && meta.IsNoMatchError(err) {
-		if _, ok := c.pendingCRDs[gk]; ok {
-			if refreshErr := c.refreshMapper(); refreshErr != nil {
-				return nil, refreshErr
+		if _, ok := c.pendingCRDs[gk]; !ok {
+			if ref, pending := c.existingCRDs[gk]; pending {
+				if readErr := c.resolveExistingCRD(gk, ref); readErr != nil {
+					return nil, readErr
+				}
 			}
-			delete(c.pendingCRDs, gk)
-			mapping, err = c.restMapper.RESTMapping(gk, gvk.Version)
+		}
+		if _, served := c.pendingCRDs[gk][gvk.Version]; served {
+			// CRD writes return before establishment and discovery publication.
+			// Only retry kinds introduced by this manifest, and honor cancellation.
+			mapping, err = c.waitForCRDMapping(gvk)
 		}
 	}
 	if err != nil {
+		if meta.IsNoMatchError(err) {
+			if failure := c.discoveryFailures[gvk.GroupVersion()]; failure != nil {
+				return nil, failure
+			}
+		}
 		return nil, err
 	}
 
 	gv := mapping.GroupVersionKind.GroupVersion()
 	restClient, ok := c.restClients[gv]
 	if !ok {
-		restClient, err = newRestClient(c.restConfig, gv)
+		restClient, err = newRestClientContext(c.ctx, c.restConfig, gv)
 		if err != nil {
 			return nil, err
 		}
@@ -292,7 +401,25 @@ func (c *manifestHelperCache) helperForObject(obj runtime.Object) (*resource.Hel
 	return resource.NewHelper(restClient, mapping), nil
 }
 
-func newRestClient(restConfig rest.Config, gv schema.GroupVersion) (rest.Interface, error) {
+func newRestClientContext(ctx context.Context, restConfig rest.Config, gv schema.GroupVersion) (rest.Interface, error) {
+	if ctx.Done() != nil {
+		limiter := restConfig.RateLimiter
+		if limiter == nil {
+			qps, burst := restConfig.QPS, restConfig.Burst
+			if qps == 0 {
+				qps = rest.DefaultQPS
+			}
+			if burst == 0 {
+				burst = rest.DefaultBurst
+			}
+			if qps > 0 {
+				limiter = flowcontrol.NewTokenBucketRateLimiter(qps, burst)
+			}
+		}
+		if limiter != nil {
+			restConfig.RateLimiter = &manifestContextRateLimiter{RateLimiter: limiter, ctx: ctx}
+		}
+	}
 	restConfig.ContentConfig = resource.UnstructuredPlusDefaultContentConfig()
 	restConfig.GroupVersion = &gv
 	if len(gv.Group) == 0 {
@@ -304,7 +431,95 @@ func newRestClient(restConfig rest.Config, gv schema.GroupVersion) (rest.Interfa
 	return rest.RESTClientFor(&restConfig)
 }
 
-func createObject(restHelper *resource.Helper, namespace string, obj runtime.Object, update bool) (runtime.Object, error) {
+func getObjectContext(ctx context.Context, h *resource.Helper, namespace, name string) (runtime.Object, error) {
+	req := h.RESTClient.Get().
+		NamespaceIfScoped(namespace, h.NamespaceScoped).
+		Resource(h.Resource).
+		Name(name).
+		SubResource(h.Subresource)
+	return withTestBackoff(req).Do(ctx).Get()
+}
+
+func createResourceContext(ctx context.Context, h *resource.Helper, namespace string, modify bool, obj runtime.Object) (runtime.Object, error) {
+	options := &metav1.CreateOptions{}
+	if h.ServerDryRun {
+		options.DryRun = []string{metav1.DryRunAll}
+	}
+	if h.FieldManager != "" {
+		options.FieldManager = h.FieldManager
+	}
+	if h.FieldValidation != "" {
+		options.FieldValidation = h.FieldValidation
+	}
+	if modify {
+		accessor := meta.NewAccessor()
+		if version, err := accessor.ResourceVersion(obj); err == nil && version != "" {
+			if err := accessor.SetResourceVersion(obj, ""); err != nil {
+				return nil, err
+			}
+		}
+	}
+	req := h.RESTClient.Post().
+		NamespaceIfScoped(namespace, h.NamespaceScoped).
+		Resource(h.Resource).
+		VersionedParams(options, metav1.ParameterCodec).
+		Body(obj)
+	return withTestBackoff(req).Do(ctx).Get()
+}
+
+func replaceResourceContext(ctx context.Context, h *resource.Helper, namespace, name string, overwrite bool, obj runtime.Object) (runtime.Object, error) {
+	options := &metav1.UpdateOptions{}
+	if h.ServerDryRun {
+		options.DryRun = []string{metav1.DryRunAll}
+	}
+	if h.FieldManager != "" {
+		options.FieldManager = h.FieldManager
+	}
+	if h.FieldValidation != "" {
+		options.FieldValidation = h.FieldValidation
+	}
+	accessor := meta.NewAccessor()
+	if version, err := accessor.ResourceVersion(obj); err == nil && version == "" && overwrite {
+		// Retrieve the current version of the object to overwrite the server object.
+		serverObj, getErr := getObjectContext(ctx, h, namespace, name)
+		if getErr == nil {
+			serverVersion, rvErr := accessor.ResourceVersion(serverObj)
+			if rvErr != nil {
+				return nil, rvErr
+			}
+			if rvErr := accessor.SetResourceVersion(obj, serverVersion); rvErr != nil {
+				return nil, rvErr
+			}
+		} else if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, errors.Join(ctxErr, getErr)
+		}
+	}
+	req := h.RESTClient.Put().
+		NamespaceIfScoped(namespace, h.NamespaceScoped).
+		Resource(h.Resource).
+		Name(name).
+		SubResource(h.Subresource).
+		VersionedParams(options, metav1.ParameterCodec).
+		Body(obj)
+	return withTestBackoff(req).Do(ctx).Get()
+}
+
+func deleteObjectContext(ctx context.Context, h *resource.Helper, namespace, name string, options *metav1.DeleteOptions) (runtime.Object, error) {
+	if options == nil {
+		options = &metav1.DeleteOptions{}
+	}
+	if h.ServerDryRun {
+		options.DryRun = []string{metav1.DryRunAll}
+	}
+	req := h.RESTClient.Delete().
+		NamespaceIfScoped(namespace, h.NamespaceScoped).
+		Resource(h.Resource).
+		Name(name).
+		Body(options)
+	return withTestBackoff(req).Do(ctx).Get()
+}
+
+func createObject(ctx context.Context, restHelper *resource.Helper, namespace string, obj runtime.Object, update bool) (runtime.Object, error) {
 	name, err := meta.NewAccessor().Name(obj)
 	if err != nil {
 		return nil, err
@@ -313,13 +528,21 @@ func createObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 	var object runtime.Object
 	var er error
 
-	object, err = restHelper.Create(namespace, update, obj)
+	object, err = createResourceContext(ctx, restHelper, namespace, update, obj)
 	if err != nil {
-		if update && (kubeerror.IsAlreadyExists(err) || (kubeerror.IsInvalid(err) && jobExists(restHelper, namespace, name, obj))) {
-			if er = keepJobSelector(restHelper, namespace, name, obj); er != nil {
+		shouldReplace := update && kubeerror.IsAlreadyExists(err)
+		if update && !shouldReplace && kubeerror.IsInvalid(err) {
+			var existsErr error
+			shouldReplace, existsErr = canReplaceAfterInvalidCreate(ctx, restHelper, namespace, name, obj, err)
+			if existsErr != nil {
+				return nil, existsErr
+			}
+		}
+		if shouldReplace {
+			if er = keepJobSelector(ctx, restHelper, namespace, name, obj); er != nil {
 				return nil, er
 			}
-			object, er = replaceObject(restHelper, namespace, name, obj)
+			object, er = replaceObject(ctx, restHelper, namespace, name, obj)
 			if er != nil {
 				// A redeployed manifest leaves out the clusterIP the API server
 				// assigned, so this one is not a change the user asked for.
@@ -337,16 +560,72 @@ func createObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 	return object, nil
 }
 
-// jobExists reports whether obj is a Job that is already in the cluster. The API
-// server validates a Job's selector before it looks at the name, so a manifest
-// that repeats the live selector without the generated pod labels is refused as
-// invalid on create, not as already existing.
-func jobExists(restHelper *resource.Helper, namespace, name string, obj runtime.Object) bool {
-	if obj.GetObjectKind().GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
+// Kubernetes can reject a Job selector or a static Service IP before checking
+// whether the name is taken. Only replace an object we can confirm exists.
+func canReplaceAfterInvalidCreate(ctx context.Context, helper *resource.Helper, namespace, name string, obj runtime.Object, createErr error) (bool, error) {
+	kind := obj.GetObjectKind().GroupVersionKind().GroupKind()
+	isJob := kind == (schema.GroupKind{Group: "batch", Kind: "Job"})
+	if !isJob {
+		if kind != (schema.GroupKind{Kind: "Service"}) || name == "" {
+			return false, nil
+		}
+		if !isServiceIPAllocated(createErr) {
+			return false, nil
+		}
+	}
+
+	current, err := getObjectContext(ctx, helper, namespace, name)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, errors.Join(ctxErr, err)
+		}
+		return false, nil
+	}
+	if isJob {
+		return true, nil
+	}
+
+	desired, ok := obj.(*unstructured.Unstructured)
+	live, liveOK := current.(*unstructured.Unstructured)
+	if !ok || !liveOK || live.GetResourceVersion() == "" {
+		return false, nil
+	}
+	ip, _, _ := unstructured.NestedString(desired.Object, "spec", "clusterIP")
+	liveIP, _, _ := unstructured.NestedString(live.Object, "spec", "clusterIP")
+	if ip == "" || ip == v1.ClusterIPNone || ip != liveIP {
+		return false, nil
+	}
+	ips, specified, err := unstructured.NestedStringSlice(desired.Object, "spec", "clusterIPs")
+	if err != nil {
+		return false, nil
+	}
+	if specified {
+		liveIPs, found, err := unstructured.NestedStringSlice(live.Object, "spec", "clusterIPs")
+		if err != nil || !found || !slices.Equal(ips, liveIPs) {
+			return false, nil
+		}
+	}
+	// Update mode clears the manifest version before POST. Pin the PUT to
+	// the Service we just checked so a concurrent change causes a conflict.
+	desired.SetResourceVersion(live.GetResourceVersion())
+	return true, nil
+}
+
+// Kubernetes also uses FieldValueInvalid on spec.clusterIPs for malformed
+// IP lists. Only retry a single allocation conflict, never a mixed error.
+func isServiceIPAllocated(err error) bool {
+	var status kubeerror.APIStatus
+	if !errors.As(err, &status) {
 		return false
 	}
-	_, err := restHelper.Get(namespace, name)
-	return err == nil
+	details := status.Status().Details
+	if details == nil || len(details.Causes) != 1 {
+		return false
+	}
+	cause := details.Causes[0]
+	return cause.Type == metav1.CauseTypeFieldValueInvalid &&
+		(cause.Field == "spec.clusterIPs" || cause.Field == "spec.clusterIP") &&
+		strings.Contains(cause.Message, "provided IP is already allocated")
 }
 
 // keepJobSelector copies the selector and pod labels the API server generated
@@ -354,7 +633,7 @@ func jobExists(restHelper *resource.Helper, namespace, name string, obj runtime.
 // them, replacing a Job with an unchanged manifest is rejected as a change to
 // immutable fields. A selector or pod label set in the manifest is kept, and
 // only the generated labels it leaves out are copied.
-func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj runtime.Object) error {
+func keepJobSelector(ctx context.Context, restHelper *resource.Helper, namespace, name string, obj runtime.Object) error {
 	job, ok := obj.(*unstructured.Unstructured)
 	if !ok || job.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
 		return nil
@@ -369,7 +648,7 @@ func keepJobSelector(restHelper *resource.Helper, namespace, name string, obj ru
 	matchExpressions, _ := own["matchExpressions"].([]interface{})
 	hasOwnSelector := len(matchLabels)+len(matchExpressions) > 0
 
-	current, err := restHelper.Get(namespace, name)
+	current, err := getObjectContext(ctx, restHelper, namespace, name)
 	if err != nil {
 		return err
 	}
@@ -427,7 +706,7 @@ func dropNull(object map[string]interface{}, path ...string) {
 	}
 }
 
-func deleteObject(restHelper *resource.Helper, namespace string, obj runtime.Object) (runtime.Object, error) {
+func deleteObject(ctx context.Context, restHelper *resource.Helper, namespace string, obj runtime.Object) (runtime.Object, error) {
 	name, err := meta.NewAccessor().Name(obj)
 	if err != nil {
 		return nil, err
@@ -436,10 +715,14 @@ func deleteObject(restHelper *resource.Helper, namespace string, obj runtime.Obj
 	// Without a policy the API server deletes a Job or a ReplicationController but keeps its pods running.
 	background := metav1.DeletePropagationBackground
 
-	return restHelper.DeleteWithOptions(namespace, name, &metav1.DeleteOptions{PropagationPolicy: &background})
+	return deleteObjectContext(ctx, restHelper, namespace, name, &metav1.DeleteOptions{PropagationPolicy: &background})
 }
 
 func createNamespaceIfNotExist(ctx context.Context, kubeClientset kubernetes.Interface, namespace string) error {
+	return createNamespaceWithOptions(ctx, kubeClientset, namespace, false)
+}
+
+func createNamespaceWithOptions(ctx context.Context, kubeClientset kubernetes.Interface, namespace string, dryRun bool) error {
 	if namespace == "" {
 		return nil
 	}
@@ -448,7 +731,11 @@ func createNamespaceIfNotExist(ctx context.Context, kubeClientset kubernetes.Int
 	}
 
 	nsSpec := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
-	_, err := kubeClientset.CoreV1().Namespaces().Create(ctx, nsSpec, metav1.CreateOptions{})
+	opts := metav1.CreateOptions{}
+	if dryRun {
+		opts.DryRun = []string{metav1.DryRunAll}
+	}
+	_, err := kubeClientset.CoreV1().Namespaces().Create(ctx, nsSpec, opts)
 	if err == nil || kubeerror.IsAlreadyExists(err) {
 		return nil
 	}

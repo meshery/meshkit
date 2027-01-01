@@ -52,6 +52,7 @@ var (
 	tarHeaderForFile  = tar.FileInfoHeader
 	relativePath      = filepath.Rel
 	copyToTarWriter   = io.Copy
+	currentUser       = user.Current
 )
 
 // transforms the keys of a Map recursively with the given transform function
@@ -154,7 +155,14 @@ func DownloadFile(filepath string, url string) error {
 
 // GetHome returns the home path
 func GetHome() string {
-	usr, _ := user.Current()
+	usr, err := currentUser()
+	if err != nil || usr == nil {
+		// The user ID has no passwd entry, for example in a container started
+		// with an arbitrary one, so the home directory from the environment is
+		// all that is left to go by.
+		home, _ := os.UserHomeDir()
+		return home
+	}
 	return usr.HomeDir
 }
 

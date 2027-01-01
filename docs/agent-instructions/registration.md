@@ -46,7 +46,9 @@ holds that invariant; it fails against any schemas release without #1455.
 
 Registration code is intentionally permissive on input shape:
 
-- Directory import recursively unwraps nested zip/tar/OCI content.
+- Directory import recursively unwraps nested zip/tar/OCI content. Permissiveness does not
+  extend to unsafe or oversized archive entries; see `ExtractZipWithLimits` in
+  `utils/unarchive.go` (OCI layers skip symbolic links instead of rejecting them).
 - YAML is normalized to JSON before entity detection and unmarshal.
 - Registration accepts both legacy and canonical schema-version strings for models,
   components, and relationships where compatibility is required. Regression coverage
@@ -76,11 +78,13 @@ selected row, including the final row when filtering by model.
 
 Registry generation through `InvokeGenerationFromSheetWithOptions` (including
 the `InvokeGenerationFromSheet` wrapper) skips relationship parsing, generation,
-and source updates when both the local relationship CSV path and spreadsheet ID
-are empty. Model and component generation still proceeds. A supplied local
-relationship CSV takes precedence; otherwise, a supplied spreadsheet ID retains
-relationship-sheet processing. The local CSV cases are covered by
-`TestInvokeGenerationFromLocalCSVs` in `registry/model_generation_test.go`.
+and source updates when `GenerationOptions.SkipRelationships` is true, or when
+both the local relationship CSV path and spreadsheet ID are empty. Model and
+component generation still proceeds. When `SkipRelationships` is false, a
+supplied local relationship CSV takes precedence; otherwise, a supplied
+spreadsheet ID retains relationship-sheet processing. These cases are covered by
+`TestInvokeGenerationFromLocalCSVs` and `TestInvokeGenerationSkipRelationships`
+in `registry/model_generation_test.go`.
 
 ## Per-model timeout
 

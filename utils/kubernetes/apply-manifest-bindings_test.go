@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -144,12 +145,12 @@ func TestCreateObjectPreservesBindingOnReplace(t *testing.T) {
 					}
 				}))
 				defer server.Close()
-				client, err := newRestClient(rest.Config{Host: server.URL}, gv)
+				client, err := newRestClientContext(context.Background(), rest.Config{Host: server.URL}, gv)
 				if err != nil {
 					t.Fatal(err)
 				}
 				helper := resource.NewHelper(client, &meta.RESTMapping{Resource: gvr, Scope: meta.RESTScopeNamespace})
-				replaced, err := createObject(helper, "default", obj, true)
+				replaced, err := createObject(context.Background(), helper, "default", obj, true)
 				if err != nil {
 					t.Fatal(err)
 				}

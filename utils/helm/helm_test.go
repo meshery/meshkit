@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -429,5 +430,141 @@ metadata:
 	want := []string{"firsts.example.com", "seconds.example.com"}
 	if !slices.Equal(names, want) {
 		t.Errorf("got CRDs %v, want %v", names, want)
+	}
+}
+
+func TestLoadHelmChart_KeepsBracesInCRDsDir(t *testing.T) {
+	const crd = `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+spec:
+  versions:
+  - name: v1
+    schema:
+      openAPIV3Schema:
+        properties:
+          block:
+            description: |-
+              You can't include values wrapped in
+              double brackets {{}} or {{ssm:parameter-name}}
+              in a parameter value.
+            type: string
+          folded:
+            type: string
+            description: A query that uses {{ .window }} and is
+              rendered for each alert
+          choice:
+            default: '{{ .Name }}'
+            enum:
+            - '{{ .Name }}'
+            - plain
+            type: string
+`
+	wantBraces := map[string]any{
+		"block": map[string]any{
+			"description": "You can't include values wrapped in\ndouble brackets {{}} or {{ssm:parameter-name}}\nin a parameter value.",
+			"type":        "string",
+		},
+		"folded": map[string]any{
+			"description": "A query that uses {{ .window }} and is rendered for each alert",
+			"type":        "string",
+		},
+		"choice": map[string]any{
+			"default": "{{ .Name }}",
+			"enum":    []any{"{{ .Name }}", "plain"},
+			"type":    "string",
+		},
+	}
+
+	const templated = `{{- if .Values.crds.enabled }}
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+  annotations:
+    {{- toYaml .Values.annotations | nindent 4 }}
+spec:
+  versions:
+  - name: v1
+    schema:
+      openAPIV3Schema:
+        properties:
+          size:
+            type: integer
+{{- end }}
+`
+	wantTemplated := map[string]any{"size": map[string]any{"type": "integer"}}
+
+	tests := []struct {
+		name    string
+		file    string
+		content string
+		want    map[string]any
+	}{
+		{"chart crds", "crds/widget.yaml", crd, wantBraces},
+		{"nested directory in crds", "crds/v1/widget.yaml", crd, wantBraces},
+		{"subchart crds", "charts/sub/crds/widget.yaml", crd, wantBraces},
+		{"templates are still cleaned", "templates/widget.yaml", templated, wantTemplated},
+		{"templates/crds is still cleaned", "templates/crds/widget.yaml", templated, wantTemplated},
+		{"template in crds is still cleaned", "crds/widget.yaml", templated, wantTemplated},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{tt.file: tt.content}
+			if strings.HasPrefix(tt.file, "charts/sub/") {
+				files["charts/sub/Chart.yaml"] = "apiVersion: v2\nname: sub\nversion: 0.1.0\n"
+			}
+
+			var out bytes.Buffer
+			if err := LoadHelmChart(writeTestChart(t, files), &out, true, ""); err != nil {
+				t.Fatalf("LoadHelmChart() unexpected error: %v", err)
+			}
+
+			var got struct {
+				Spec struct {
+					Versions []struct {
+						Schema struct {
+							OpenAPIV3Schema struct {
+								Properties map[string]any `yaml:"properties"`
+							} `yaml:"openAPIV3Schema"`
+						} `yaml:"schema"`
+					} `yaml:"versions"`
+				} `yaml:"spec"`
+			}
+			if err := yaml.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatalf("output is not valid YAML: %v\n%s", err, out.String())
+			}
+			if len(got.Spec.Versions) != 1 {
+				t.Fatalf("got %d versions, want 1\noutput:\n%s", len(got.Spec.Versions), out.String())
+			}
+			if props := got.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties; !reflect.DeepEqual(props, tt.want) {
+				t.Errorf("properties = %#v\nwant %#v", props, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsInCRDsDir(t *testing.T) {
+	tests := []struct {
+		file string
+		want bool
+	}{
+		{"crds/a.yaml", true},
+		{"crds/v1/a.yaml", true},
+		{"charts/sub/crds/a.yaml", true},
+		{"charts/sub/charts/deep/crds/a.yaml", true},
+		{"templates/a.yaml", false},
+		{"templates/crds/a.yaml", false},
+		{"charts/sub/templates/crds/a.yaml", false},
+		{"charts/crds/templates/a.yaml", false},
+		{"crds.yaml", false},
+	}
+	for _, tt := range tests {
+		chart := filepath.Join("parent", "crds", "chart")
+		if got := isInCRDsDir(chart, filepath.Join(chart, filepath.FromSlash(tt.file))); got != tt.want {
+			t.Errorf("isInCRDsDir(%q) = %v, want %v", tt.file, got, tt.want)
+		}
 	}
 }

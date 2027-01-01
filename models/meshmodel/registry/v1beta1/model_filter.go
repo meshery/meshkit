@@ -24,7 +24,7 @@ type ModelFilter struct {
 	Sort        string //asc or desc. Default behavior is asc
 	Limit       int    //If 0 or unspecified then all records are returned and limit is not used
 	Offset      int
-	Annotations string //When this query parameter is "true", only models with the "isAnnotation" property set to true are returned. When  this query parameter is "false", all models except those considered to be annotation models are returned. Any other value of the query parameter results in both annoations as well as non-annotation models being returned.
+	Annotations string // "true" selects metadata.isAnnotation=true; "false" selects its boolean complement, including missing, null, and non-boolean values. Other values do not filter. Invalid metadata can still cause Get's JSON decoding to fail.
 
 	// When these are set to true, we also retrieve components/relationships associated with the model.
 	Components    bool
@@ -128,9 +128,9 @@ func (mf *ModelFilter) Get(db *database.Handler) ([]entity.Entity, int64, int, e
 	}
 	switch mf.Annotations {
 	case "true":
-		finder = finder.Where("model_dbs.metadata->>'isAnnotation' = true")
+		finder = finder.Where(annotationsWhereClause(db, "model_dbs", true))
 	case "false":
-		finder = finder.Where("model_dbs.metadata->>'isAnnotation' = false")
+		finder = finder.Where(annotationsWhereClause(db, "model_dbs", false))
 	}
 	if mf.Version != "" {
 		finder = finder.Where("model_dbs.model->>'version' = ?", mf.Version)

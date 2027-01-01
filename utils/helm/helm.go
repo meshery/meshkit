@@ -343,7 +343,12 @@ func LoadHelmChart(path string, w io.Writer, extractOnlyCrds bool, kubeVersion s
 			}
 
 			if isCRDFile(data) {
-				data = RemoveHelmPlaceholders(data)
+				// Helm installs the files of a crds/ directory as they are, so
+				// braces there are part of the CRD, for example of a description.
+				// One that only parses without its placeholders is still cleaned.
+				if !isInCRDsDir(path, filePath) || validateYAML(data) != nil {
+					data = RemoveHelmPlaceholders(data)
+				}
 				if err := validateYAML(data); err != nil {
 					logrus.Warnf("skipping CRD file %s: invalid YAML after removing Helm placeholders: %v", filePath, err)
 					return nil
@@ -361,6 +366,21 @@ func LoadHelmChart(path string, w io.Writer, extractOnlyCrds bool, kubeVersion s
 	}
 
 	return utils.CombineErrors(errs, "\n")
+}
+
+// isInCRDsDir reports whether filePath is in the crds/ directory of the chart
+// at chartPath or of one of its subcharts (charts/<name>/crds/). A directory
+// with that name anywhere else, such as templates/crds/, holds templates.
+func isInCRDsDir(chartPath, filePath string) bool {
+	rel, err := filepath.Rel(chartPath, filePath)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for len(parts) > 2 && parts[0] == "charts" {
+		parts = parts[2:]
+	}
+	return len(parts) > 1 && parts[0] == "crds"
 }
 
 // validateYAML reports whether every YAML document in data decodes into a
@@ -417,7 +437,8 @@ func isCRDFile(content []byte) bool {
 }
 
 // RemoveHelmPlaceholders - replaces helm templates placeholder with YAML compatible empty value
-// since these templates cause YAML parsing error
+// since these templates cause YAML parsing error. It works line by line and cannot tell a
+// template from text that contains braces, so only pass it files that Helm renders.
 // NOTE: this is a quick fix
 func RemoveHelmPlaceholders(data []byte) []byte {
 	content := string(data)

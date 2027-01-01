@@ -2,6 +2,8 @@ package converter
 
 import (
 	"bytes"
+	"slices"
+	"strings"
 
 	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/models/patterns"
@@ -40,11 +42,13 @@ func NewK8sManifestsFromPatternfile(patternFile *pattern.PatternFile) (string, e
 // CreateK8sResourceStructure builds the Kubernetes resource for a component. Its
 // name is the component's display name, and is left out only when that is empty
 // and a generateName is configured. From the configured metadata it keeps the
-// labels, annotations, namespace, generateName and finalizers.
+// labels, annotations, namespace, generateName and finalizers. Without a
+// configured namespace it uses "default", except for the cluster-scoped kinds of
+// Kubernetes itself, which have none.
 func CreateK8sResourceStructure(comp *component.ComponentDefinition) map[string]interface{} {
 	annotations := map[string]interface{}{}
 	labels := map[string]interface{}{}
-	namespace := "default"
+	namespace, namespaceConfigured := "default", false
 	generateName := ""
 	var finalizers interface{}
 
@@ -65,7 +69,9 @@ func CreateK8sResourceStructure(comp *component.ComponentDefinition) map[string]
 
 			_ns, ok := confMetadata["namespace"]
 			if ok {
-				namespace, _ = utils.Cast[string](_ns)
+				if configured, _ := utils.Cast[string](_ns); configured != "" {
+					namespace, namespaceConfigured = configured, true
+				}
 			}
 
 			generateName, _ = utils.Cast[string](confMetadata["generateName"])
@@ -79,6 +85,9 @@ func CreateK8sResourceStructure(comp *component.ComponentDefinition) map[string]
 		"annotations": annotations,
 		"labels":      labels,
 		"namespace":   namespace,
+	}
+	if !namespaceConfigured && isClusterScoped(comp.Component.Version, comp.Component.Kind) {
+		delete(metadata, "namespace")
 	}
 	if generateName != "" {
 		metadata["generateName"] = generateName
@@ -104,4 +113,39 @@ func CreateK8sResourceStructure(comp *component.ComponentDefinition) map[string]
 		component[k] = v
 	}
 	return component
+}
+
+// clusterScopedKinds are the cluster-scoped kinds that Kubernetes ships, by API
+// group. The list matches Kubernetes 1.38: the types marked genclient:nonNamespaced
+// in k8s.io/api v0.38.0, without the review requests, which are never stored, plus
+// CustomResourceDefinition and APIService. A component's IsNamespaced cannot be
+// used instead: false also means that the scope was never recorded, and a
+// namespaced resource must not lose its namespace. Custom cluster-scoped kinds
+// therefore still get "default".
+var clusterScopedKinds = map[string][]string{
+	"": {"ComponentStatus", "Namespace", "Node", "PersistentVolume"},
+	"admissionregistration.k8s.io": {
+		"MutatingAdmissionPolicy", "MutatingAdmissionPolicyBinding", "MutatingWebhookConfiguration",
+		"ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ValidatingWebhookConfiguration",
+	},
+	"apiextensions.k8s.io":         {"CustomResourceDefinition"},
+	"apiregistration.k8s.io":       {"APIService"},
+	"certificates.k8s.io":          {"CertificateSigningRequest", "ClusterTrustBundle"},
+	"flowcontrol.apiserver.k8s.io": {"FlowSchema", "PriorityLevelConfiguration"},
+	"networking.k8s.io":            {"IPAddress", "IngressClass", "ServiceCIDR"},
+	"internal.apiserver.k8s.io":    {"StorageVersion"},
+	"node.k8s.io":                  {"RuntimeClass"},
+	"storagemigration.k8s.io":      {"StorageVersionMigration"},
+	"rbac.authorization.k8s.io":    {"ClusterRole", "ClusterRoleBinding"},
+	"resource.k8s.io":              {"DeviceClass", "DeviceTaintRule", "ResourcePoolStatusRequest", "ResourceSlice"},
+	"scheduling.k8s.io":            {"PriorityClass"},
+	"storage.k8s.io":               {"CSIDriver", "CSINode", "StorageClass", "VolumeAttachment", "VolumeAttributesClass"},
+}
+
+func isClusterScoped(apiVersion, kind string) bool {
+	group, _, found := strings.Cut(apiVersion, "/")
+	if !found {
+		group = ""
+	}
+	return slices.Contains(clusterScopedKinds[group], kind)
 }
