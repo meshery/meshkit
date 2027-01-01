@@ -32,7 +32,11 @@ func (rf *RelationshipFilter) Create(m map[string]interface{}) {
 	if m == nil {
 		return
 	}
-	rf.Kind = m["kind"].(string)
+	kind, ok := m["kind"].(string)
+	if !ok {
+		return
+	}
+	rf.Kind = kind
 }
 
 func (rf *RelationshipFilter) GetById(db *database.Handler) (entity.Entity, error) {
