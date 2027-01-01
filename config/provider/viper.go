@@ -48,7 +48,7 @@ func NewViper(opts Options) (config.Handler, error) {
 			// Hack until viper issue #433 is fixed
 			er := v.WriteConfigAs(fmt.Sprintf("%s/%s.%s", opts.FilePath, opts.FileName, opts.FileType))
 			if er != nil {
-				return nil, config.ErrViper(err)
+				return nil, config.ErrViper(er)
 			}
 			_ = v.WriteConfig()
 		} else {
