@@ -541,7 +541,6 @@ func (m ModelCSVHelper) Cleanup() error {
 }
 func AssignDefaultsForCompDefs(componentDef *component.ComponentDefinition, modelDef *_model.ModelDefinition) {
 	if componentDef == nil || modelDef == nil || modelDef.Metadata == nil { return }
-	if componentDef == nil || modelDef == nil || modelDef.Metadata == nil { return }
 	// Assign the status from the model to the component
 	compStatus := component.ComponentDefinitionStatus(modelDef.Status)
 	componentDef.Status = &compStatus
