@@ -146,6 +146,9 @@ func (gr GitRepo) ExtractRepoDetailsFromSourceURL() (owner, repo, branch, root s
 	if len(parts) == 4 {
 		root = parts[3]
 	}
+	if root == "" && !strings.EqualFold(gr.URL.Hostname(), "github.com") {
+		return "", "", "", "", ErrInvalidGitHubSourceURL(errors.New("repository discovery requires github.com"))
+	}
 	return parts[0], strings.TrimSuffix(parts[1], ".git"), branch, root, nil
 }
 
@@ -189,6 +192,7 @@ func crdFileInterceptor(w io.Writer, workDir string) walker.FileInterceptor {
 			return err
 		}
 		if root != "" {
+			defer func() { _ = os.RemoveAll(root) }()
 			return convertArchive(w, root, true)
 		}
 		filtered, err := readCRDsAndOpenAPI([]byte(file.Content), true)

@@ -269,6 +269,21 @@ func TestExtractRepoDetailsFromSourceURL(t *testing.T) {
 			want:      details{"owner", "repo", "", ""},
 		},
 		{
+			name:      "non-GitHub root",
+			sourceURL: "git://gitlab.com/owner/repo",
+			wantErr:   true,
+		},
+		{
+			name:      "non-GitHub branch",
+			sourceURL: "git://gitlab.com/owner/repo.git/main/",
+			wantErr:   true,
+		},
+		{
+			name:      "explicit path retains existing host handling",
+			sourceURL: "git://gitlab.com/owner/repo/main/crds",
+			want:      details{"owner", "repo", "main", "crds"},
+		},
+		{
 			name:      "repository missing",
 			sourceURL: "git://github.com/owner",
 			wantErr:   true,

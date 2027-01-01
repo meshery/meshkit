@@ -197,9 +197,37 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 		"config/crd/bases/nested/gadget.yaml": strings.NewReplacer("widget", "gadget", "Widget", "Gadget").Replace(widgetCRD),
 	}
 
-	repoNoTags := initTestCRDRepo(t, "example", "widgets", "main", repoFiles, nil)
+	base := initTestCRDRepo(t, "example", "widgets", "main", repoFiles, []string{"v1.2.3"})
+	repoDir := filepath.Join(strings.TrimPrefix(base, "file://"), "example", "widgets")
+	r, err := git.PlainOpen(repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := r.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitKind := func(kind string) plumbing.Hash {
+		t.Helper()
+		content := strings.NewReplacer("widget", strings.ToLower(kind), "Widget", kind).Replace(widgetCRD)
+		if err := os.WriteFile(filepath.Join(repoDir, "cluster/crds/widget.yaml"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hash, err := w.Commit(kind, &git.CommitOptions{
+			All:    true,
+			Author: &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hash
+	}
+	preview := commitKind("Preview")
+	if err := r.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName("preview"), preview)); err != nil {
+		t.Fatal(err)
+	}
+	commitKind("Current")
 	repoMasterNoTags := initTestCRDRepo(t, "example", "widgets", "master", repoFiles, nil)
-	repoWithTags := initTestCRDRepo(t, "example", "widgets", "main", repoFiles, []string{"v1.2.3"})
 	emptyCRDRepo := initTestCRDRepo(t, "example", "empty", "main", map[string]string{
 		"README.md":              "# Empty\n",
 		"deploy/deployment.yaml": widgetDeployment,
@@ -214,66 +242,74 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 	}
 
 	tests := []struct {
-		name           string
-		rawURL         string
-		baseURL        string
-		recursive      bool
-		releaseTagsFn  func(string, string) ([]string, error)
-		wantComponents int
-		wantVersion    string
-		wantErr        bool
-		wantErrCode    string
+		name          string
+		rawURL        string
+		baseURL       string
+		recursive     bool
+		releaseTagsFn func(string, string) ([]string, error)
+		wantKinds     []string
+		wantVersion   string
+		wantErr       bool
+		wantErrCode   string
 	}{
 		{
-			name:           "https root URL without release tags falls back to main default branch",
-			rawURL:         "https://github.com/example/widgets",
-			baseURL:        repoNoTags,
-			releaseTagsFn:  noTagsFn,
-			wantComponents: 2,
+			name:          "https root URL without release tags falls back to main default branch",
+			rawURL:        "https://github.com/example/widgets",
+			baseURL:       base,
+			releaseTagsFn: noTagsFn,
+			wantKinds:     []string{"Current", "Gadget"},
 		},
 		{
-			name:           "https root URL without release tags falls back to master default branch",
-			rawURL:         "https://github.com/example/widgets",
-			baseURL:        repoMasterNoTags,
-			releaseTagsFn:  noTagsFn,
-			wantComponents: 2,
+			name:          "https root URL without release tags falls back to master default branch",
+			rawURL:        "https://github.com/example/widgets",
+			baseURL:       repoMasterNoTags,
+			releaseTagsFn: noTagsFn,
+			wantKinds:     []string{"Gadget", "Widget"},
 		},
 		{
-			name:           "https root URL with trailing slash",
-			rawURL:         "https://github.com/example/widgets/",
-			baseURL:        repoNoTags,
-			releaseTagsFn:  noTagsFn,
-			wantComponents: 2,
+			name:          "https root URL with trailing slash",
+			rawURL:        "https://github.com/example/widgets/",
+			baseURL:       base,
+			releaseTagsFn: noTagsFn,
+			wantKinds:     []string{"Current", "Gadget"},
 		},
 		{
-			name:           "git root URL with release tags uses latest tag",
-			rawURL:         "git://github.com/example/widgets",
-			baseURL:        repoWithTags,
-			releaseTagsFn:  withTagsFn,
-			wantComponents: 2,
-			wantVersion:    "v1.2.3",
+			name:          "git root URL with release tags uses latest tag",
+			rawURL:        "git://github.com/example/widgets",
+			baseURL:       base,
+			releaseTagsFn: withTagsFn,
+			wantKinds:     []string{"Gadget", "Widget"},
+			wantVersion:   "v1.2.3",
 		},
 		{
-			name:           "git branch without a path",
-			rawURL:         "git://github.com/example/widgets/main",
-			baseURL:        repoNoTags,
-			releaseTagsFn:  noTagsFn,
-			wantComponents: 2,
+			name:          "release tag takes precedence over the named branch",
+			rawURL:        "git://github.com/example/widgets/preview",
+			baseURL:       base,
+			releaseTagsFn: withTagsFn,
+			wantKinds:     []string{"Gadget", "Widget"},
+			wantVersion:   "v1.2.3",
 		},
 		{
-			name:           "explicit directory path still works",
-			rawURL:         "git://github.com/example/widgets/main/cluster/crds",
-			baseURL:        repoNoTags,
-			recursive:      true,
-			releaseTagsFn:  noTagsFn,
-			wantComponents: 1,
+			name:          "git branch without a path",
+			rawURL:        "git://github.com/example/widgets/preview",
+			baseURL:       base,
+			releaseTagsFn: noTagsFn,
+			wantKinds:     []string{"Gadget", "Preview"},
 		},
 		{
-			name:           "explicit file path still works",
-			rawURL:         "git://github.com/example/widgets/main/cluster/crds/widget.yaml",
-			baseURL:        repoNoTags,
-			releaseTagsFn:  noTagsFn,
-			wantComponents: 1,
+			name:          "explicit directory path still works",
+			rawURL:        "git://github.com/example/widgets/preview/cluster/crds",
+			baseURL:       base,
+			recursive:     true,
+			releaseTagsFn: noTagsFn,
+			wantKinds:     []string{"Preview"},
+		},
+		{
+			name:          "explicit file path still works",
+			rawURL:        "git://github.com/example/widgets/preview/cluster/crds/widget.yaml",
+			baseURL:       base,
+			releaseTagsFn: noTagsFn,
+			wantKinds:     []string{"Preview"},
 		},
 		{
 			name:          "repo containing no CRDs returns ErrNoComponentsInArchive",
@@ -286,7 +322,7 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 		{
 			name:          "invalid URL missing repo",
 			rawURL:        "https://github.com/example",
-			baseURL:       repoNoTags,
+			baseURL:       base,
 			releaseTagsFn: noTagsFn,
 			wantErr:       true,
 			wantErrCode:   ErrInvalidGitHubSourceURLCode,
@@ -294,7 +330,7 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 		{
 			name:          "invalid URL empty path",
 			rawURL:        "https://github.com/",
-			baseURL:       repoNoTags,
+			baseURL:       base,
 			releaseTagsFn: noTagsFn,
 			wantErr:       true,
 			wantErrCode:   ErrInvalidGitHubSourceURLCode,
@@ -335,15 +371,45 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GenerateComponents() error = %v", err)
 			}
+			var kinds []string
 			for _, comp := range comps {
+				kinds = append(kinds, comp.Component.Kind)
 				if comp.Model == nil || comp.Model.Version != pkg.GetVersion() {
 					t.Errorf("expected component model version %q, got %v", pkg.GetVersion(), comp.Model)
 				}
 			}
-			if len(comps) != tt.wantComponents {
-				t.Errorf("GenerateComponents() count = %d, want %d", len(comps), tt.wantComponents)
+			slices.Sort(kinds)
+			if !slices.Equal(kinds, tt.wantKinds) {
+				t.Errorf("GenerateComponents() kinds = %v, want %v", kinds, tt.wantKinds)
 			}
 		})
+	}
+}
+
+func TestAutoDiscoverCleansEachArchive(t *testing.T) {
+	workDir := t.TempDir()
+	source := t.TempDir()
+	intercept := crdFileInterceptor(io.Discard, workDir)
+	for _, tc := range []struct {
+		name    string
+		data    []byte
+		wantErr bool
+	}{
+		{"chart.tgz", chartArchive(t), false},
+		{"widget.zip", zipArchive(t, []tarFile{{"widget.yaml", widgetCRD}}), false},
+		{"empty.tgz", tarGz(t, []tarFile{{"service.yaml", widgetService}}), true},
+		{"broken.zip", []byte("PK\x03\x04truncated"), true},
+	} {
+		path := filepath.Join(source, tc.name)
+		if err := os.WriteFile(path, tc.data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := intercept(walkerFile(path)); (err != nil) != tc.wantErr {
+			t.Errorf("%s: error = %v, wantErr %v", tc.name, err, tc.wantErr)
+		}
+		if left := entries(t, workDir); len(left) != 0 {
+			t.Fatalf("%s left extraction directories %v", tc.name, left)
+		}
 	}
 }
 

@@ -309,10 +309,11 @@ in hand.
 `https://github.com/<owner>/<repo>`, `git://github.com/<owner>/<repo>`,
 or `git://github.com/<owner>/<repo>/<branch>[/<root>]`) into an imported model. Deeper HTTP(S)
 URLs remain direct downloads. Repository URLs with embedded usernames or passwords are rejected.
-When `<root>` is omitted, discovery walks recursively and filters
+When `<root>` is omitted, discovery requires the `github.com` host. It walks recursively and filters
 each YAML or JSON document to CRDs and OpenAPI, including files inside charts and archives.
 Discovery matches `.yaml`, `.yml` and `.json` case-insensitively, including inside ZIP and
-tar.gz archives. Each generated component needs a kind and version. CRDs also need a group
+tar.gz archives. Discovery removes each extraction directory before processing the next file.
+Each generated component needs a kind and version. CRDs also need a group
 and a nonempty component schema. OpenAPI components may use the empty core API group.
 Discovery skips unrelated documents and invalid components. It keeps documents with at
 least one usable component.

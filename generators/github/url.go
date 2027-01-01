@@ -102,6 +102,7 @@ func unpackArchive(downloadDirPath, downloadfilePath string) (string, error) {
 		return "", utils.ErrCreateDir(err, downloadDirPath)
 	}
 	if err := extract(unpackDirPath, downloadfilePath); err != nil {
+		_ = os.RemoveAll(unpackDirPath)
 		return "", err
 	}
 	return unpackDirPath, nil
