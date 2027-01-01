@@ -155,7 +155,7 @@ func TestExtractDomainFromURL(t *testing.T) {
 		{"https://github.com/user/repo", "github.com"},
 		{"https://foo-bar.com/path", "foo-bar.com"},
 		{"https://my-site.io", "my-site.io"},
-		{"https://my-site.example.com", "example.com"},
+		{"https://my-site.example.com", "example.com"}, 		{"https://www.example.co.uk/path", "example.co.uk"}, 		{"https://127.0.0.1:8080/path", "127.0.0.1"}, 		{"http://[::1]:8080/path", "::1"}, 		{"http://localhost:8080/path", "localhost"}, 		{"https://WWW.Example.COM/path", "example.com"}, 		{"www.example.com/path", "www.example.com/path"},
 	}
 	for _, tt := range tests {
 		got := ExtractDomainFromURL(tt.input)
