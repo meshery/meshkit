@@ -352,11 +352,16 @@ func TestAutoDiscoverRejectsUnusableDocuments(t *testing.T) {
 	const emptySchemaCRD = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nspec:\n  group: example.com\n  names:\n    kind: Widget\n  versions:\n    - name: v1\n"
 	const empty = `{"openapi":"3.0.0","info":{"title":"empty","version":"v1"},"paths":{},"components":{"schemas":{}}}`
 	for name, content := range map[string]string{
-		"patch.yaml":        patch,
-		"empty-schema.yaml": emptySchemaCRD,
-		"empty.json":        empty,
-		"patch.zip":         string(zipArchive(t, []tarFile{{"crds/patch.yaml", patch}})),
-		"empty.tgz":         string(tarGz(t, []tarFile{{"openapi.json", empty}})),
+		"blank-kind.yaml":            strings.Replace(widgetCRD, "kind: Widget", `kind: ""`, 1),
+		"blank-version.yml":          strings.Replace(widgetCRD, "name: v1", `name: ""`, 1),
+		"blank-group.yaml":           strings.Replace(widgetCRD, "group: example.com", `group: ""`, 1),
+		"blank-openapi-kind.json":    strings.Replace(gearOpenAPI, `"kind": "Gear"`, `"kind": ""`, 1),
+		"blank-openapi-version.json": strings.Replace(gearOpenAPI, `"kind": "Gear", "version": "v1"`, `"kind": "Gear", "version": ""`, 1),
+		"patch.yaml":                 patch,
+		"empty-schema.yaml":          emptySchemaCRD,
+		"empty.json":                 empty,
+		"patch.zip":                  string(zipArchive(t, []tarFile{{"crds/patch.yaml", patch}})),
+		"empty.tgz":                  string(tarGz(t, []tarFile{{"openapi.json", empty}})),
 	} {
 		t.Run(name, func(t *testing.T) {
 			gr := GitRepo{
@@ -402,6 +407,21 @@ spec:
 	if err != nil {
 		t.Fatal(err)
 	}
+	const mixedSchemas = `openapi: 3.0.0
+info: {title: mixed, version: v1}
+paths: {}
+components:
+  schemas:
+    Pod:
+      type: object
+      x-kubernetes-group-version-kind: [{group: "", kind: Pod, version: v1}]
+    NoVersion:
+      type: object
+      x-kubernetes-group-version-kind: [{group: example.com, kind: Broken, version: ""}]
+    NoKind:
+      type: object
+      x-kubernetes-group-version-kind: [{group: "", kind: "", version: v1}]
+`
 	chart := map[string]string{
 		"chart/Chart.yaml":             widgetChart,
 		"chart/crds/widget.json":       string(jsonCRD),
@@ -413,6 +433,10 @@ spec:
 		files map[string]string
 		want  []string
 	}{
+		{"mixed identities", map[string]string{
+			"mixed.yaml":  bundle(strings.Replace(widgetCRD, "group: example.com", `group: ""`, 1), gadget),
+			"schemas.zip": string(zipArchive(t, []tarFile{{"api/schemas.YmL", mixedSchemas}})),
+		}, []string{"Gadget", "Pod"}},
 		{"null version schema", map[string]string{"mixed.yaml": bundle(nullVersion, widgetCRD)}, []string{"Widget"}},
 		{"null validation schema", map[string]string{
 			"mixed.zip": string(zipArchive(t, []tarFile{{"mixed.yaml", bundle(nullValidation, widgetCRD)}})),
@@ -421,8 +445,8 @@ spec:
 		{"multiple", map[string]string{"both.yml": bundle(widgetCRD, gadget)}, []string{"Gadget", "Widget"}},
 		{"chart", chart, []string{"Gear", "Widget"}},
 		{"archives", map[string]string{
-			"mixed.zip": string(zipArchive(t, []tarFile{{"mixed.yaml", bundle(widgetDeployment, gadget)}})),
-			"chart.tgz": string(tarGz(t, []tarFile{{"Chart.yaml", widgetChart}, {"crds/widget.json", string(jsonCRD)}, {"openapi.yaml", gearOpenAPI}})),
+			"mixed.zip": string(zipArchive(t, []tarFile{{"mixed.YAML", bundle(widgetDeployment, gadget)}})),
+			"chart.tgz": string(tarGz(t, []tarFile{{"Chart.yaml", widgetChart}, {"crds/widget.JsOn", string(jsonCRD)}, {"openapi.yaml", gearOpenAPI}})),
 		}, []string{"Gadget", "Gear", "Widget"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

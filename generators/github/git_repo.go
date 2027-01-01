@@ -119,12 +119,13 @@ func (gr GitRepo) GetContent() (models.Package, error) {
 	}
 
 	return GitHubPackage{
-		Name:       gr.PackageName,
-		manifest:   manifest.Bytes(),
-		branch:     branch,
-		repository: repo,
-		SourceURL:  gr.URL.String(),
-		version:    version,
+		Name:         gr.PackageName,
+		manifest:     manifest.Bytes(),
+		autoDiscover: autoDiscover,
+		branch:       branch,
+		repository:   repo,
+		SourceURL:    gr.URL.String(),
+		version:      version,
 	}, nil
 }
 

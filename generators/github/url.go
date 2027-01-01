@@ -151,8 +151,14 @@ func convertArchive(w io.Writer, root string, discover bool) error {
 				return nil
 			}
 			next = filepath.SkipDir
-		} else if ext := filepath.Ext(path); filter && ext != ".yaml" && ext != ".yml" && ext != ".json" {
-			return nil
+		} else if filter {
+			ext := filepath.Ext(path)
+			if discover {
+				ext = strings.ToLower(ext)
+			}
+			if ext != ".yaml" && ext != ".yml" && ext != ".json" {
+				return nil
+			}
 		}
 
 		if filter {
@@ -255,17 +261,19 @@ func readCRDsAndOpenAPI(manifest []byte, discover bool) ([]byte, error) {
 		}
 		resource, err := yamlwrite.Marshal(doc, 2)
 		if err == nil && !isCRD {
-			components, genErr := component.GenerateFromOpenAPI(string(resource), GitHubPackage{})
+			components, genErr := GitHubPackage{autoDiscover: discover}.generateOpenAPI(string(resource))
 			if discover && genErr == nil && len(components) == 0 {
 				continue
 			}
 			err = genErr
 		} else if err == nil && discover {
 			comp, genErr := component.Generate(string(resource))
-			if genErr == nil && strings.TrimSpace(comp.Component.Schema) == "" {
+			err = genErr
+			if err == nil && !validIdentity(comp.Component, true) {
+				continue
+			}
+			if err == nil && strings.TrimSpace(comp.Component.Schema) == "" {
 				err = fmt.Errorf("generated component schema is empty")
-			} else {
-				err = genErr
 			}
 		}
 		if err != nil {

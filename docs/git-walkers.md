@@ -311,8 +311,10 @@ or `git://github.com/<owner>/<repo>/<branch>[/<root>]`) into an imported model. 
 URLs remain direct downloads. Repository URLs with embedded usernames or passwords are rejected.
 When `<root>` is omitted, discovery walks recursively and filters
 each YAML or JSON document to CRDs and OpenAPI, including files inside charts and archives.
-Discovery keeps CRDs that generate a nonempty component schema and OpenAPI documents that
-generate at least one component. If no document qualifies before group filtering, discovery
+Discovery matches `.yaml`, `.yml` and `.json` case-insensitively, including inside ZIP and
+tar.gz archives. Each generated component needs a kind and version. CRDs also need a group
+and a nonempty component schema. OpenAPI components may use the empty core API group.
+Discovery skips invalid components and keeps documents with at least one usable component. If no document qualifies before group filtering, discovery
 returns `ErrNoComponentsInArchive`.
 Chart directories are traversed entry by entry under the same clone checks as other directories.
 

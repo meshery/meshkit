@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 
 	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
@@ -21,11 +23,12 @@ type GitHubPackage struct {
 	Name string `yaml:"name" json:"name"`
 	// Keep the selected documents in memory so the download and extraction
 	// directories can be removed before component generation.
-	manifest   []byte
-	branch     string
-	repository string
-	version    string
-	SourceURL  string `yaml:"source_url" json:"sourceUrl"`
+	manifest     []byte
+	autoDiscover bool
+	branch       string
+	repository   string
+	version      string
+	SourceURL    string `yaml:"source_url" json:"sourceUrl"`
 }
 
 // GetVersion returns the normalized model version used for the registry
@@ -41,6 +44,27 @@ func (gp GitHubPackage) GetSourceURL() string {
 
 func (gp GitHubPackage) GetName() string {
 	return gp.Name
+}
+
+func validIdentity(c _component.Component, requireGroup bool) bool {
+	if strings.TrimSpace(c.Kind) == "" {
+		return false
+	}
+	group, version, grouped := strings.Cut(c.Version, "/")
+	if !grouped {
+		return !requireGroup && strings.TrimSpace(c.Version) != ""
+	}
+	return strings.TrimSpace(group) != "" && strings.TrimSpace(version) != "" && !strings.Contains(version, "/")
+}
+
+func (gp GitHubPackage) generateOpenAPI(resource string) ([]_component.ComponentDefinition, error) {
+	comps, err := component.GenerateFromOpenAPI(resource, gp)
+	if gp.autoDiscover {
+		comps = slices.DeleteFunc(comps, func(c _component.ComponentDefinition) bool {
+			return !validIdentity(c.Component, false)
+		})
+	}
+	return comps, err
 }
 
 func (gp GitHubPackage) GenerateComponents(group string) ([]_component.ComponentDefinition, error) {
@@ -81,7 +105,7 @@ func (gp GitHubPackage) GenerateComponents(group string) ([]_component.Component
 		isCrd := kubernetes.IsCRD(resource)
 		if !isCrd {
 
-			comps, err := component.GenerateFromOpenAPI(resource, gp)
+			comps, err := gp.generateOpenAPI(resource)
 			if err != nil {
 				errs = append(errs, component.ErrGetSchema(err))
 				continue
