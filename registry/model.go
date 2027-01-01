@@ -838,7 +838,6 @@ func InvokeGenerationFromSheet(wg *sync.WaitGroup, path string, modelsheetID, co
 func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, modelsheetID, componentSheetID int64, spreadsheeetID string, modelName string, modelCSVFilePath, componentCSVFilePath, spreadsheeetCred, relationshipCSVFilePath string, relationshipSheetID int64, srv *sheets.Service, opts GenerationOptions) error {
 	weightedSem := semaphore.NewWeighted(20)
 	url := GoogleSpreadSheetURL + spreadsheeetID
-	totalAvailableModels := 0
 	spreadsheeetChan := make(chan SpreadsheetData)
 
 	// Set default timeout if not specified
@@ -914,7 +913,6 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 			opts.ProgressCallback(model.Model, currentModelNum, totalModelsToProcess)
 		}
 
-		totalAvailableModels++
 		ctx := context.Background()
 
 		err := weightedSem.Acquire(ctx, 1)
@@ -1014,7 +1012,6 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 					return
 				}
 				if alreadyExist {
-					totalAvailableModels--
 					// If LatestVersionOnly is enabled and model already exists, skip it
 					if opts.LatestVersionOnly {
 						log.Info("Model already exists, skipping due to LatestVersionOnly option: ", model.Model)
