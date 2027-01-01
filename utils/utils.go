@@ -1167,6 +1167,10 @@ func TruncateErrorMessage(err error, wordLimit int) error {
 		return nil
 	}
 
+	if wordLimit <= 0 {
+		return err
+	}
+
 	words := strings.Fields(err.Error())
 	if len(words) > wordLimit {
 		words = words[:wordLimit]
