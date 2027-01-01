@@ -540,6 +540,8 @@ func (m ModelCSVHelper) Cleanup() error {
 	return nil
 }
 func AssignDefaultsForCompDefs(componentDef *component.ComponentDefinition, modelDef *_model.ModelDefinition) {
+	if componentDef == nil || modelDef == nil || modelDef.Metadata == nil { return }
+	if componentDef == nil || modelDef == nil || modelDef.Metadata == nil { return }
 	// Assign the status from the model to the component
 	compStatus := component.ComponentDefinitionStatus(modelDef.Status)
 	componentDef.Status = &compStatus
@@ -600,27 +602,27 @@ func AssignDefaultsForCompDefs(componentDef *component.ComponentDefinition, mode
 					val := reflect.New(ptrType).Elem()
 
 					if val.Kind() == reflect.String {
-						val.SetString(v.(string))
+						if s, ok := v.(string); ok { val.SetString(s) }
 					} else if val.Kind() == reflect.Float32 {
-						val.SetFloat(v.(float64))
+						if f, ok := v.(float64); ok { val.SetFloat(f) } else if n, ok := v.(int); ok { val.SetFloat(float64(n)) }
 					} else if val.Kind() == reflect.Int {
-						val.SetInt(int64(v.(int)))
+						if n, ok := v.(int); ok { val.SetInt(int64(n)) } else if f, ok := v.(float64); ok { val.SetInt(int64(f)) }
 					} else {
-						val.Set(reflect.ValueOf(v))
+						if rv := reflect.ValueOf(v); rv.IsValid() && rv.Type().AssignableTo(val.Type()) { val.Set(rv) }
 					}
 
 					field.Set(val.Addr())
 				case reflect.String:
-					field.SetString(v.(string))
+					if s, ok := v.(string); ok { field.SetString(s) }
 				case reflect.Float32:
-					field.SetFloat(v.(float64))
+					if f, ok := v.(float64); ok { field.SetFloat(f) } else if n, ok := v.(int); ok { field.SetFloat(float64(n)) }
 				case reflect.Int:
-					field.SetInt(int64(v.(int)))
+					if n, ok := v.(int); ok { field.SetInt(int64(n)) } else if f, ok := v.(float64); ok { field.SetInt(int64(f)) }
 				default:
-					field.Set(reflect.ValueOf(v))
+					if rv := reflect.ValueOf(v); rv.IsValid() && rv.Type().AssignableTo(field.Type()) { field.Set(rv) }
 				}
 			} else {
-				componentDef.Metadata.AdditionalProperties[k] = v
+				if componentDef.Metadata.AdditionalProperties == nil { componentDef.Metadata.AdditionalProperties = map[string]interface{}{} }; componentDef.Metadata.AdditionalProperties[k] = v
 			}
 		}
 	}
