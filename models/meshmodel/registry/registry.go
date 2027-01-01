@@ -85,7 +85,8 @@ type Registry struct {
 
 // RegistryManager instance will expose methods for registry operations & sits between the database level operations and user facing API handlers.
 type RegistryManager struct {
-	db *database.Handler //This database handler will be used to perform queries inside the database
+	registerMu sync.Mutex
+	db         *database.Handler //This database handler will be used to perform queries inside the database
 }
 
 // NewRegistryManager initializes the registry manager by creating appropriate tables.
@@ -124,6 +125,8 @@ func (rm *RegistryManager) Cleanup() {
 	)
 }
 func (rm *RegistryManager) RegisterEntity(h connectionv1beta3.Connection, en entity.Entity) (bool, bool, error) {
+	rm.registerMu.Lock()
+	defer rm.registerMu.Unlock()
 	registrantFailed := false
 	entityFailed := false
 

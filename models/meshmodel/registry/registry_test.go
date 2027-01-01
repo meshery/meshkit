@@ -2,6 +2,8 @@ package registry
 
 import (
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/gofrs/uuid"
@@ -399,4 +401,86 @@ func TestRegisterEntityRollsBackRegistrantWhenEntityCreationFails(t *testing.T) 
 	var registryCount int64
 	require.NoError(t, db.Model(&Registry{}).Count(&registryCount).Error)
 	assert.Zero(t, registryCount)
+}
+
+func TestRegisterEntityConcurrentCalls(t *testing.T) {
+	db, err := database.New(database.Options{
+		Engine:   database.SQLITE,
+		Filename: ":memory:",
+	})
+	require.NoError(t, err)
+
+	rm, err := NewRegistryManager(&db)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		rm.Cleanup()
+		assert.NoError(t, db.DBClose())
+	})
+
+	const workers = 8
+
+	start := make(chan struct{})
+	results := make(chan error, workers)
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+
+		go func(i int) {
+			defer wg.Done()
+
+			<-start
+
+			host := connectionv1beta3.Connection{
+				Name:           fmt.Sprintf("concurrent-host-%d", i),
+				Kind:           fmt.Sprintf("concurrent-kind-%d", i),
+				ConnectionType: "test",
+			}
+
+			modelDef := model.ModelDefinition{
+				SchemaVersion: v1beta1.ModelSchemaVersion,
+				Version:       "1.0.0",
+				Name:          fmt.Sprintf("concurrent-model-%d", i),
+				DisplayName:   fmt.Sprintf("Concurrent Model %d", i),
+				Status:        model.Enabled,
+				Category: category.CategoryDefinition{
+					Name: category.CategoryDefinitionName(fmt.Sprintf("concurrent-category-%d", i)),
+				},
+				Model: model.Model{
+					Version: "1.0.0",
+				},
+			}
+
+			registrantFailed, entityFailed, err := rm.RegisterEntity(host, &modelDef)
+
+			if err != nil {
+				results <- fmt.Errorf("worker %d: %w", i, err)
+				return
+			}
+
+			if registrantFailed || entityFailed {
+				results <- fmt.Errorf(
+					"worker %d: registrantFailed=%v, entityFailed=%v",
+					i, registrantFailed, entityFailed,
+				)
+				return
+			}
+
+			results <- nil
+		}(i)
+	}
+
+	close(start)
+	wg.Wait()
+	close(results)
+
+	for err := range results {
+		require.NoError(t, err)
+	}
+
+	var registryCount int64
+	require.NoError(t, db.Model(&Registry{}).Count(&registryCount).Error)
+	assert.Equal(t, int64(workers), registryCount)
 }
