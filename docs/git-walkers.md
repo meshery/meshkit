@@ -311,8 +311,9 @@ or `git://github.com/<owner>/<repo>/<branch>[/<root>]`) into an imported model. 
 URLs remain direct downloads. Repository URLs with embedded usernames or passwords are rejected.
 When `<root>` is omitted, discovery walks recursively and filters
 each YAML or JSON document to CRDs and OpenAPI, including files inside charts and archives.
-Root discovery returns `ErrNoComponentsInArchive` if no document generates a component before
-group filtering. CRD patches without a complete definition and empty OpenAPI schemas do not count.
+Discovery keeps CRDs that generate a nonempty component schema and OpenAPI documents that
+generate at least one component. If no document qualifies before group filtering, discovery
+returns `ErrNoComponentsInArchive`.
 Chart directories are traversed entry by entry under the same clone checks as other directories.
 
 Explicit imports can load a whole chart from a directory or a file in that chart.

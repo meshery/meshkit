@@ -36,8 +36,8 @@ type Git struct {
 	// explicitly set branch is turned into a ReferenceName, so callers that
 	// set neither Branch nor ReferenceName keep cloning the remote's default
 	// branch exactly as before.
-	branchSet    bool
-	token        string
+	branchSet         bool
+	token             string
 	apiBaseURL        string
 	useAPI            bool
 	timeout           time.Duration

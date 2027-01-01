@@ -206,8 +206,9 @@ func convertArchive(w io.Writer, root string, discover bool) error {
 var documentSeparator = regexp.MustCompile(`(?m)^---(?:[ \t\r]|$)`)
 
 // readCRDsAndOpenAPI returns the CRDs and the OpenAPI documents of a manifest.
-// GenerateComponents reads whatever is not a CRD as OpenAPI and fails the whole
-// package if it cannot, so any other document is left out.
+// GenerateComponents treats every non-CRD as OpenAPI, so unrelated documents
+// would produce conversion errors. Discovery also checks for usable output
+// here because an empty result can otherwise look like a successful import.
 //
 // An error is about what could not be read. The documents returned with it are
 // still good.
