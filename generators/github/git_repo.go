@@ -201,16 +201,10 @@ func crdFileInterceptor(w io.Writer, workDir string) walker.FileInterceptor {
 	}
 }
 
-// dirInterceptor converts every directory it is handed into Kubernetes manifests.
-//
-// A Helm chart must be processed once, as a directory. When the walk is
-// recursive, the walker would otherwise descend into the chart a second time and
-// hand Chart.yaml, values.yaml and every file under templates/ to the file
-// interceptor: each of them re-loads the same chart and duplicates its output,
-// and Go template syntax is not valid YAML, so it aborts the walk. Reporting the
-// processed chart directory with filepath.SkipDir stops that descent. The flag is
-// false for a non-recursive walk, where the walker never visits the chart's
-// contents anyway and filepath.SkipDir would be a misuse of the error channel.
+// dirInterceptor handles directories for explicit repository paths. After Helm
+// converts a chart, SkipDir prevents a recursive walk from loading the chart
+// again through its files. A non-recursive walk never descends into the chart
+// and would log SkipDir as an error.
 func dirInterceptor(w io.Writer, skipProcessedCharts bool) walker.DirInterceptor {
 	return func(d walker.Directory) error {
 		err := helm.ConvertToK8sManifest(d.Path, "", w)

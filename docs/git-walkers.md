@@ -108,10 +108,10 @@ assume `Chart.yaml` arrives before `values.yaml`.
 
 **The other three clones are not filtered by the classifier or the size cap.** A non-github.com
 host, a registered directory interceptor and a symlinked `Root` take the clone route on their own
-terms, not as a substitute for a Trees walk, so with neither `MaxDepth` nor `AllowedExtensions`
-set they behave exactly as they always have even when the caller enabled `UseGithubAPI()`: every
-file under `Root`, in the order it always arrived, with the usual oversize error logged and that
-one file skipped rather than filtered out silently.
+terms. With neither `MaxDepth` nor `AllowedExtensions` set, the walker considers every file
+within the requested depth and logs an error when it skips an oversized file below `Root`.
+In a non-recursive Git walk, file and directory callbacks run sequentially in filename order,
+so each can finish writing to a shared stream before the next callback starts.
 Opting in does change the file paths the interceptor is handed on any clone - see **Paths** below.
 
 Symlinks are followed on an unfiltered clone, with one
@@ -314,13 +314,12 @@ each YAML or JSON document to CRDs and OpenAPI, including files inside charts an
 Discovery matches `.yaml`, `.yml` and `.json` case-insensitively, including inside ZIP and
 tar.gz archives. Each generated component needs a kind and version. CRDs also need a group
 and a nonempty component schema. OpenAPI components may use the empty core API group.
-Discovery skips invalid components and keeps documents with at least one usable component. If no document qualifies before group filtering, discovery
-returns `ErrNoComponentsInArchive`.
+Discovery skips unrelated documents and invalid components. It keeps documents with at
+least one usable component.
+If no document qualifies before group filtering, discovery returns `ErrNoComponentsInArchive`.
 Chart directories are traversed entry by entry under the same clone checks as other directories.
 
 Explicit imports can load a whole chart from a directory or a file in that chart.
-In a non-recursive Git walk, file and
-directory callbacks run sequentially so each can finish writing its documents to a shared stream.
 
 For both root discovery and explicit paths, the latest release tag takes precedence over
 the branch in the URL. Only `utils.ErrNoReleases` triggers a fallback
@@ -346,12 +345,9 @@ Other release lookup errors stop the import.
     caller-supplied list - including an explicitly empty one, which keeps every file - takes
     precedence over that default.
 
-A file the file interceptor rejects while walking below the root, such as a `.yaml` that is not a
-mapping, is logged and skipped rather than ending the import: the walk carries on with the files
-after it. For explicit paths, a directory the directory interceptor cannot convert -
-a broken Helm chart sitting next to a valid one, say - is logged and its subtree skipped, so the
-valid charts and manifests are still imported. The same holds for a file that cannot be read -
-unreadable, oversized, or rejected by the interceptor: it is logged and skipped, so one bad entry
-never fails an import that has valid manifests beside it. The configured root is the exception: a
-root naming one exact file still fails if that file cannot be converted or read, since it is the
-only thing the caller asked for.
+Below the root, the walker logs file read and conversion errors and continues with the next
+file. During discovery, a malformed YAML document can still have usable siblings in the same
+file. The generator keeps those siblings. For explicit paths, the walker logs directory
+conversion errors and skips the affected subtree, so a broken Helm chart does not prevent
+other charts from loading. An import that names a single file fails if the walker cannot
+read or convert that file.
