@@ -277,13 +277,16 @@ func TestRegisterEntityPreservesExistingRegistrantOnRollback(t *testing.T) {
 		assert.NoError(t, db.DBClose())
 	})
 
-	hostID := uuid.Must(uuid.NewV4())
-	existingRegistrant := connectionv1beta1.Connection{
-		ID:   hostID,
-		Name: "existing-registrant",
-		Kind: "existing-test",
-		Type: "test",
+	host := connectionv1beta3.Connection{
+		ID:             uuid.Must(uuid.NewV4()),
+		Name:           "existing-registrant",
+		Kind:           "existing-test",
+		ConnectionType: "test",
 	}
+	existingRegistrant := RegistrantHostToV1beta1(host)
+	hostID, err := existingRegistrant.GenerateID()
+	require.NoError(t, err)
+	existingRegistrant.ID = hostID
 	require.NoError(t, db.Create(&existingRegistrant).Error)
 
 	require.NoError(t, db.Exec(`
@@ -293,13 +296,6 @@ func TestRegisterEntityPreservesExistingRegistrantOnRollback(t *testing.T) {
                     SELECT RAISE(ABORT, 'forced registry insertion failure');
                 END;
         `).Error)
-
-	host := connectionv1beta3.Connection{
-		ID:             hostID,
-		Name:           "existing-registrant",
-		Kind:           "existing-test",
-		ConnectionType: "test",
-	}
 
 	modelDef := model.ModelDefinition{
 		SchemaVersion: v1beta1.ModelSchemaVersion,

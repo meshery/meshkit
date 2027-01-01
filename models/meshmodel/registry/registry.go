@@ -384,7 +384,7 @@ func (rm *RegistryManager) GetEntities(f entity.Filter) ([]entity.Entity, int64,
 // ## Ownership and Responsibility:
 //   - **RegistryManager (`rm`)**: Owns the logic for retrieving entities from the source when a cache miss occurs.
 //   - **Caller Ownership of Cache**: The caller is responsible for providing and managing the `cache` instance.
-//     This function does *not* handle cache eviction, expiration, or memory constraintsâ€”those concerns must be managed externally.
+//     This function does *not* handle cache eviction, expiration, or memory constraints - those concerns must be managed externally.
 //
 // ## Parameters:
 // - `f entity.Filter`: The filter criteria used to retrieve entities.
