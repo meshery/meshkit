@@ -38,10 +38,11 @@ type Git struct {
 	// branch exactly as before.
 	branchSet    bool
 	token        string
-	apiBaseURL   string
-	useAPI       bool
-	timeout      time.Duration
-	progressHook ProgressHook
+	apiBaseURL        string
+	useAPI            bool
+	timeout           time.Duration
+	progressHook      ProgressHook
+	resolvedCommitSHA string
 }
 
 // NewGit returns a pointer to an instance of Git
@@ -263,6 +264,21 @@ func (g *Git) RegisterProgressHook(h ProgressHook) *Git {
 	return g
 }
 
+// ResolvedCommitSHA returns the resolved commit SHA from the last Walk or
+// WalkContext call, or an empty string if no commit was resolved.
+func (g *Git) ResolvedCommitSHA() string {
+	return g.resolvedCommitSHA
+}
+
+func (g *Git) recordClonedHead(repo *git.Repository) {
+	if repo == nil {
+		return
+	}
+	if headRef, err := repo.Head(); err == nil {
+		g.resolvedCommitSHA = headRef.Hash().String()
+	}
+}
+
 func (g *Git) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	if g.timeout <= 0 {
 		return context.WithCancel(ctx)
@@ -380,10 +396,11 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 
 	g.reportProgress(ProgressUpdate{Stage: ProgressStageClone, Message: fmt.Sprintf("cloning %s/%s", g.owner, g.repo)})
 
-	_, err = git.PlainCloneContext(ctx, clonePath, false, cloneOptions)
+	clonedRepo, err := git.PlainCloneContext(ctx, clonePath, false, cloneOptions)
 	if err != nil {
 		return ErrCloningRepo(err)
 	}
+	g.recordClonedHead(clonedRepo)
 
 	g.reportProgress(ProgressUpdate{Stage: ProgressStageClone, Message: "clone complete"})
 

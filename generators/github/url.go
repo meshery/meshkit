@@ -260,7 +260,12 @@ func readCRDsAndOpenAPI(manifest []byte, discover bool) ([]byte, error) {
 			}
 			err = genErr
 		} else if err == nil && discover {
-			_, err = component.Generate(string(resource))
+			comp, genErr := component.Generate(string(resource))
+			if genErr == nil && strings.TrimSpace(comp.Component.Schema) == "" {
+				err = fmt.Errorf("generated component schema is empty")
+			} else {
+				err = genErr
+			}
 		}
 		if err != nil {
 			unreadable = append(unreadable, err)

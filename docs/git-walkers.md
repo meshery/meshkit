@@ -320,8 +320,11 @@ In a non-recursive Git walk, file and
 directory callbacks run sequentially so each can finish writing its documents to a shared stream.
 
 For both root discovery and explicit paths, the latest release tag takes precedence over
-the branch in the URL. Only `utils.ErrNoReleases` triggers a fallback to the specified branch
-or, if omitted, the repository's default branch. Branch imports use `v0.0.0-dev` as the model version.
+the branch in the URL. Only `utils.ErrNoReleases` (or an empty release list) triggers a fallback
+to the specified branch or, if omitted, the repository's default branch. Branch imports derive
+their model version from the resolved commit SHA (`v0.0.0-g<12-char-sha>`, falling back to
+`v0.0.0-dev` if no commit SHA is available), so re-importing an advancing untagged branch writes
+to a distinct registry version directory instead of silently reusing stale components.
 This version names the registry directory and does not select a Git tag.
 Other release lookup errors stop the import.
 

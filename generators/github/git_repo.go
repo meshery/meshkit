@@ -106,6 +106,14 @@ func (gr GitRepo) GetContent() (models.Package, error) {
 	if err != nil {
 		return nil, walker.ErrCloningRepo(err)
 	}
+	if tag == "" {
+		if sha := gitWalker.ResolvedCommitSHA(); sha != "" {
+			if len(sha) > 12 {
+				sha = sha[:12]
+			}
+			version = "v0.0.0-g" + sha
+		}
+	}
 	if autoDiscover && manifest.Len() == 0 {
 		return nil, ErrNoComponentsInArchive()
 	}
@@ -152,6 +160,9 @@ func (gr GitRepo) resolveReleaseTag(owner, repo string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(versions) == 0 {
+		return "", nil
+	}
 	return versions[len(versions)-1], nil
 }
 
@@ -161,8 +172,13 @@ func fileInterceptor(w *bytes.Buffer, workDir string) walker.FileInterceptor {
 		if err != nil {
 			return utils.ErrCreateDir(err, workDir)
 		}
-		if w.Len() > 0 && !bytes.HasSuffix(w.Bytes(), []byte("\n---\n")) {
-			w.WriteString("---\n")
+		if w.Len() > 0 {
+			if !bytes.HasSuffix(w.Bytes(), []byte("\n")) {
+				w.WriteByte('\n')
+			}
+			if !bytes.HasSuffix(w.Bytes(), []byte("\n---\n")) && !bytes.Equal(w.Bytes(), []byte("---\n")) {
+				w.WriteString("---\n")
+			}
 		}
 		return ProcessContent(w, unpackDir, file.Path)
 	}

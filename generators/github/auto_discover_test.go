@@ -1,7 +1,9 @@
 package github
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,11 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	meshkiterrors "github.com/meshery/meshkit/errors"
 	"github.com/meshery/meshkit/utils"
+	"github.com/meshery/meshkit/utils/walker"
+	yamlv3 "go.yaml.in/yaml/v3"
 	"sigs.k8s.io/yaml"
 )
 
@@ -224,7 +229,6 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			rawURL:         "https://github.com/example/widgets",
 			baseURL:        repoNoTags,
 			releaseTagsFn:  noTagsFn,
-			wantVersion:    "v0.0.0-dev",
 			wantComponents: 2,
 		},
 		{
@@ -232,7 +236,6 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			rawURL:         "https://github.com/example/widgets",
 			baseURL:        repoMasterNoTags,
 			releaseTagsFn:  noTagsFn,
-			wantVersion:    "v0.0.0-dev",
 			wantComponents: 2,
 		},
 		{
@@ -240,7 +243,6 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			rawURL:         "https://github.com/example/widgets/",
 			baseURL:        repoNoTags,
 			releaseTagsFn:  noTagsFn,
-			wantVersion:    "v0.0.0-dev",
 			wantComponents: 2,
 		},
 		{
@@ -256,7 +258,6 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			rawURL:         "git://github.com/example/widgets/main",
 			baseURL:        repoNoTags,
 			releaseTagsFn:  noTagsFn,
-			wantVersion:    "v0.0.0-dev",
 			wantComponents: 2,
 		},
 		{
@@ -265,7 +266,6 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			baseURL:        repoNoTags,
 			recursive:      true,
 			releaseTagsFn:  noTagsFn,
-			wantVersion:    "v0.0.0-dev",
 			wantComponents: 1,
 		},
 		{
@@ -273,7 +273,6 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 			rawURL:         "git://github.com/example/widgets/main/cluster/crds/widget.yaml",
 			baseURL:        repoNoTags,
 			releaseTagsFn:  noTagsFn,
-			wantVersion:    "v0.0.0-dev",
 			wantComponents: 1,
 		},
 		{
@@ -325,16 +324,20 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 				}
 				return
 			}
-			if pkg.GetVersion() != tt.wantVersion {
-				t.Errorf("GetVersion() = %q, want %q", pkg.GetVersion(), tt.wantVersion)
+			if tt.wantVersion != "" {
+				if pkg.GetVersion() != tt.wantVersion {
+					t.Errorf("GetVersion() = %q, want %q", pkg.GetVersion(), tt.wantVersion)
+				}
+			} else if !strings.HasPrefix(pkg.GetVersion(), "v0.0.0-") || pkg.GetVersion() == "v0.0.0-dev" {
+				t.Errorf("GetVersion() = %q, want commit-derived v0.0.0-<sha> version", pkg.GetVersion())
 			}
 			comps, err := pkg.GenerateComponents("")
 			if err != nil {
 				t.Fatalf("GenerateComponents() error = %v", err)
 			}
 			for _, comp := range comps {
-				if comp.Model == nil || comp.Model.Version != tt.wantVersion {
-					t.Errorf("expected component model version %q", tt.wantVersion)
+				if comp.Model == nil || comp.Model.Version != pkg.GetVersion() {
+					t.Errorf("expected component model version %q, got %v", pkg.GetVersion(), comp.Model)
 				}
 			}
 			if len(comps) != tt.wantComponents {
@@ -346,12 +349,14 @@ func TestAutoDiscoverCRDsFromRepositoryRoot(t *testing.T) {
 
 func TestAutoDiscoverRejectsUnusableDocuments(t *testing.T) {
 	const patch = "kind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\n"
+	const emptySchemaCRD = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nspec:\n  group: example.com\n  names:\n    kind: Widget\n  versions:\n    - name: v1\n"
 	const empty = `{"openapi":"3.0.0","info":{"title":"empty","version":"v1"},"paths":{},"components":{"schemas":{}}}`
 	for name, content := range map[string]string{
-		"patch.yaml": patch,
-		"empty.json": empty,
-		"patch.zip":  string(zipArchive(t, []tarFile{{"crds/patch.yaml", patch}})),
-		"empty.tgz":  string(tarGz(t, []tarFile{{"openapi.json", empty}})),
+		"patch.yaml":        patch,
+		"empty-schema.yaml": emptySchemaCRD,
+		"empty.json":        empty,
+		"patch.zip":         string(zipArchive(t, []tarFile{{"crds/patch.yaml", patch}})),
+		"empty.tgz":         string(tarGz(t, []tarFile{{"openapi.json", empty}})),
 	} {
 		t.Run(name, func(t *testing.T) {
 			gr := GitRepo{
@@ -539,4 +544,136 @@ func TestAutoDiscoverLiveGitHubRoot(t *testing.T) {
 		t.Fatal("expected discovered CRD components from https://github.com/crossplane/crossplane, got 0")
 	}
 	t.Logf("Discovered %d components (version %q) from https://github.com/crossplane/crossplane", len(comps), pkg.GetVersion())
+}
+
+func TestAutoDiscoverEmptyReleaseSliceFallsBackToBranch(t *testing.T) {
+	base := initTestCRDRepo(t, "example", "widgets", "main", map[string]string{"crds/widget.yaml": widgetCRD}, nil)
+	gr := GitRepo{
+		URL:                  &url.URL{Scheme: "https", Host: "github.com", Path: "/example/widgets"},
+		baseURL:              base,
+		getLatestReleaseTags: func(string, string) ([]string, error) { return []string{}, nil },
+	}
+	pkg, err := gr.GetContent()
+	if err != nil {
+		t.Fatalf("GetContent() unexpected error: %v", err)
+	}
+	if !strings.HasPrefix(pkg.GetVersion(), "v0.0.0-g") {
+		t.Fatalf("GetVersion() = %q, want commit-derived v0.0.0-g* version", pkg.GetVersion())
+	}
+}
+
+func TestAutoDiscoverBranchFallbackVersionTracksCommit(t *testing.T) {
+	repoParent := t.TempDir()
+	repoDir := filepath.Join(repoParent, "example", "widgets")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r, err := git.PlainInitWithOptions(repoDir, &git.PlainInitOptions{
+		InitOptions: git.InitOptions{DefaultBranch: plumbing.NewBranchReferenceName("main")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := r.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndCommit := func(relPath, content, msg string) {
+		full := filepath.Join(repoDir, filepath.FromSlash(relPath))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Add("."); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Commit(msg, &git.CommitOptions{
+			Author: &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeAndCommit("crds/widget.yaml", widgetCRD, "commit 1")
+	baseURL := "file://" + filepath.ToSlash(repoParent)
+	gr := GitRepo{
+		URL:                  &url.URL{Scheme: "https", Host: "github.com", Path: "/example/widgets"},
+		baseURL:              baseURL,
+		getLatestReleaseTags: func(string, string) ([]string, error) { return nil, utils.ErrNoReleases },
+	}
+	pkg1, err := gr.GetContent()
+	if err != nil {
+		t.Fatalf("first GetContent(): %v", err)
+	}
+	pkg1Repeat, err := gr.GetContent()
+	if err != nil {
+		t.Fatalf("repeat GetContent(): %v", err)
+	}
+	if pkg1Repeat.GetVersion() != pkg1.GetVersion() {
+		t.Fatalf("repeated import of same commit changed version: %q vs %q", pkg1.GetVersion(), pkg1Repeat.GetVersion())
+	}
+
+	gadget := strings.NewReplacer("widget", "gadget", "Widget", "Gadget").Replace(widgetCRD)
+	writeAndCommit("crds/gadget.yaml", gadget, "commit 2")
+	pkg2, err := gr.GetContent()
+	if err != nil {
+		t.Fatalf("second GetContent(): %v", err)
+	}
+	if pkg1.GetVersion() == "" || pkg2.GetVersion() == "" {
+		t.Fatalf("expected non-empty fallback versions, got %q and %q", pkg1.GetVersion(), pkg2.GetVersion())
+	}
+	if pkg1.GetVersion() == pkg2.GetVersion() {
+		t.Fatalf("expected fallback version to change when branch advances, both were %q", pkg1.GetVersion())
+	}
+	for _, v := range []string{pkg1.GetVersion(), pkg2.GetVersion(), "v0.0.0-g012345678901"} {
+		if norm := utils.NormalizeVersion(v); norm != v {
+			t.Fatalf("NormalizeVersion(%q) = %q, want unchanged", v, norm)
+		}
+		if _, err := semver.NewVersion(v); err != nil {
+			t.Fatalf("semver.NewVersion(%q) unexpected error: %v", v, err)
+		}
+	}
+}
+
+func TestFileInterceptorNormalizesYAMLSeparators(t *testing.T) {
+	secondFile := filepath.Join(t.TempDir(), "second.yaml")
+	if err := os.WriteFile(secondFile, []byte("apiVersion: v1\nkind: Service\nmetadata:\n  name: svc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		initial string
+	}{
+		{"missing trailing newline", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm"},
+		{"bare separator without trailing newline", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n---"},
+		{"already terminated with separator", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n---\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			buf.WriteString(tc.initial)
+			if err := fileInterceptor(&buf, t.TempDir())(walker.File{Path: secondFile}); err != nil {
+				t.Fatalf("fileInterceptor: %v", err)
+			}
+			dec := yamlv3.NewDecoder(bytes.NewReader(buf.Bytes()))
+			var kinds []string
+			for {
+				var doc map[string]any
+				err := dec.Decode(&doc)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("invalid YAML stream (%v):\n%s", err, buf.String())
+				}
+				if k, _ := doc["kind"].(string); k != "" {
+					kinds = append(kinds, k)
+				}
+			}
+			if !slices.Equal(kinds, []string{"ConfigMap", "Service"}) {
+				t.Fatalf("decoded kinds = %v, want [ConfigMap Service]\nstream:\n%s", kinds, buf.String())
+			}
+		})
+	}
 }
