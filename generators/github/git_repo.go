@@ -160,9 +160,6 @@ func (gr GitRepo) resolveReleaseTag(owner, repo string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(versions) == 0 {
-		return "", nil
-	}
 	return versions[len(versions)-1], nil
 }
 

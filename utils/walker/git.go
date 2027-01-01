@@ -199,6 +199,7 @@ func (g *Git) Walk() error {
 // other case - a non-github.com host, a truncated tree, or the API path not
 // being enabled - walks a go-git clone exactly as Walk always has.
 func (g *Git) WalkContext(ctx context.Context) error {
+	g.resolvedCommitSHA = ""
 	ctx, cancel := g.withTimeout(ctx)
 	defer cancel()
 

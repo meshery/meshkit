@@ -359,6 +359,7 @@ func (g *Git) treeWalk(ctx context.Context) (walked bool, standingInForTrees boo
 		return false, false, err
 	}
 
+	g.resolvedCommitSHA = listing.CommitSHA
 	return true, false, nil
 }
 

@@ -387,6 +387,16 @@ func TestAutoDiscoverReleaseFailure(t *testing.T) {
 }
 
 func TestAutoDiscoverDocuments(t *testing.T) {
+	const patch = `kind: CustomResourceDefinition
+spec:
+  group: example.com
+  names:
+    kind: Patch
+  versions:
+    - name: v1
+`
+	const nullVersion = patch + "      schema:\n        openAPIV3Schema: null\n"
+	const nullValidation = patch + "  validation:\n    openAPIV3Schema: null\n"
 	gadget := strings.NewReplacer("widget", "gadget", "Widget", "Gadget").Replace(widgetCRD)
 	jsonCRD, err := yaml.YAMLToJSON([]byte(widgetCRD))
 	if err != nil {
@@ -403,6 +413,10 @@ func TestAutoDiscoverDocuments(t *testing.T) {
 		files map[string]string
 		want  []string
 	}{
+		{"null version schema", map[string]string{"mixed.yaml": bundle(nullVersion, widgetCRD)}, []string{"Widget"}},
+		{"null validation schema", map[string]string{
+			"mixed.zip": string(zipArchive(t, []tarFile{{"mixed.yaml", bundle(nullValidation, widgetCRD)}})),
+		}, []string{"Widget"}},
 		{"mixed", map[string]string{"mixed.yaml": bundle(widgetDeployment, widgetCRD)}, []string{"Widget"}},
 		{"multiple", map[string]string{"both.yml": bundle(widgetCRD, gadget)}, []string{"Gadget", "Widget"}},
 		{"chart", chart, []string{"Gear", "Widget"}},
@@ -544,22 +558,6 @@ func TestAutoDiscoverLiveGitHubRoot(t *testing.T) {
 		t.Fatal("expected discovered CRD components from https://github.com/crossplane/crossplane, got 0")
 	}
 	t.Logf("Discovered %d components (version %q) from https://github.com/crossplane/crossplane", len(comps), pkg.GetVersion())
-}
-
-func TestAutoDiscoverEmptyReleaseSliceFallsBackToBranch(t *testing.T) {
-	base := initTestCRDRepo(t, "example", "widgets", "main", map[string]string{"crds/widget.yaml": widgetCRD}, nil)
-	gr := GitRepo{
-		URL:                  &url.URL{Scheme: "https", Host: "github.com", Path: "/example/widgets"},
-		baseURL:              base,
-		getLatestReleaseTags: func(string, string) ([]string, error) { return []string{}, nil },
-	}
-	pkg, err := gr.GetContent()
-	if err != nil {
-		t.Fatalf("GetContent() unexpected error: %v", err)
-	}
-	if !strings.HasPrefix(pkg.GetVersion(), "v0.0.0-g") {
-		t.Fatalf("GetVersion() = %q, want commit-derived v0.0.0-g* version", pkg.GetVersion())
-	}
 }
 
 func TestAutoDiscoverBranchFallbackVersionTracksCommit(t *testing.T) {

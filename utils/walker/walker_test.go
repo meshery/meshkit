@@ -684,6 +684,34 @@ func TestGitRef(t *testing.T) {
 	}
 }
 
+func TestGitWalkClearsResolvedCommitOnMissingBranch(t *testing.T) {
+	baseDir := t.TempDir()
+	repoPath := filepath.Join(baseDir, "owner", "sample")
+	createCommittedRepo(t, repoPath, map[string]string{"app.yaml": "kind: ConfigMap"})
+	repo, err := git.PlainOpen(repoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := repo.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := NewGit().BaseURL(fileBaseURL(baseDir)).Owner("owner").Repo("sample").
+		RegisterFileInterceptor(func(File) error { return nil })
+	if err := g.Walk(); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.ResolvedCommitSHA(); got != head.Hash().String() {
+		t.Fatalf("ResolvedCommitSHA() = %q, want %s", got, head.Hash())
+	}
+	if err := g.Branch("missing").Walk(); err == nil {
+		t.Fatal("expected missing branch to fail")
+	}
+	if got := g.ResolvedCommitSHA(); got != "" {
+		t.Errorf("missing branch retained commit %q", got)
+	}
+}
+
 func TestGitWalkHonoursConfiguredBranch(t *testing.T) {
 	baseDir := t.TempDir()
 	repoPath := filepath.Join(baseDir, "owner", "sample")
