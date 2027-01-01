@@ -1,10 +1,12 @@
 package walker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -236,10 +238,17 @@ func (g *Github) walker(ctx context.Context, path string, isFile bool) error {
 		return fmt.Errorf("file not found")
 	}
 
-	if isFile {
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+
+	// A directory such as ".github" has an extension too: the API answers with
+	// a listing, not a file.
+	if isFile && !bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
 		respBody := GithubContentAPI{}
 
-		if err := json.NewDecoder(resp.Body).Decode(&respBody); err != nil {
+		if err := json.Unmarshal(body, &respBody); err != nil {
 			logrus.Error("[GithubWalker]: failed to decode API response", err)
 			return err
 		}
@@ -253,7 +262,7 @@ func (g *Github) walker(ctx context.Context, path string, isFile bool) error {
 
 	respBody := GithubDirectoryContentAPI{}
 
-	if err := json.NewDecoder(resp.Body).Decode(&respBody); err != nil {
+	if err := json.Unmarshal(body, &respBody); err != nil {
 		logrus.Error("[GithubWalker]: failed to decode API response", err)
 		return err
 	}

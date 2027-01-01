@@ -379,3 +379,34 @@ func TestGithubWalkSendsTheBranchAndPathIntact(t *testing.T) {
 		t.Errorf("expected the request target %q, got %q", want, targets[0])
 	}
 }
+
+// A directory with a dot in its name looks like a file to filepath.Ext, but the
+// API answers with a listing.
+func TestGithubWalkDirectoryWithDotInName(t *testing.T) {
+	for _, dir := range []string{".github", "charts/v1.2"} {
+		t.Run(dir, func(t *testing.T) {
+			child := dir + "/child.yaml"
+			stub := &githubContentsStub{
+				dirs:  map[string]GithubDirectoryContentAPI{dir: {{Name: "child.yaml", Path: child, Type: "file"}}},
+				files: map[string]GithubContentAPI{child: {Name: "child.yaml", Path: child, Type: "file"}},
+			}
+			var mu sync.Mutex
+			var got []string
+			err := contentsGithub(stub.server(t)).
+				Root(dir).
+				RegisterFileInterceptor(func(file GithubContentAPI) error {
+					mu.Lock()
+					defer mu.Unlock()
+					got = append(got, file.Path)
+					return nil
+				}).
+				Walk()
+			if err != nil {
+				t.Fatalf("Walk() returned error: %v", err)
+			}
+			if len(got) != 1 || got[0] != child {
+				t.Errorf("intercepted = %v, want [%s]", got, child)
+			}
+		})
+	}
+}
