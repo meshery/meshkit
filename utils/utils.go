@@ -499,7 +499,7 @@ func ExtractDomainFromURL(location string) string {
 	if err != nil {
 		return location
 	}
-	hostname := strings.TrimSuffix(parsedURL.Hostname(), ".")
+	hostname := strings.ToLower(strings.TrimSuffix(parsedURL.Hostname(), ".")); if hostname == "" { return location }
 	if net.ParseIP(hostname) != nil || !strings.Contains(hostname, ".") {
 		return hostname
 	}
