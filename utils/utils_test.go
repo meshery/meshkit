@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -50,6 +51,15 @@ var testMap3ExpectedOutput = map[string]interface{}{
 			},
 		},
 	},
+}
+
+func TestTruncateErrorMessageNonPositiveWordLimit(t *testing.T) {
+	err := errors.New("one two three")
+	for _, wordLimit := range []int{-1, 0} {
+		if got := TruncateErrorMessage(err, wordLimit); got != err {
+			t.Errorf("wordLimit %d: got %v, want original error %v", wordLimit, got, err)
+		}
+	}
 }
 
 func TestTransformMapKeys(t *testing.T) {
