@@ -110,7 +110,7 @@ assume `Chart.yaml` arrives before `values.yaml`.
 host, a registered directory interceptor and a symlinked `Root` take the clone route on their own
 terms. With neither `MaxDepth` nor `AllowedExtensions` set, the walker considers every file
 within the requested depth and logs an error when it skips an oversized file below `Root`.
-In a non-recursive Git walk, file and directory callbacks run sequentially in filename order,
+In a non-recursive clone walk, file and directory callbacks run sequentially in filename order,
 so each can finish writing to a shared stream before the next callback starts.
 Opting in does change the file paths the interceptor is handed on any clone - see **Paths** below.
 
@@ -305,10 +305,11 @@ in hand.
 
 ## Model generators built on the walker
 
-`generators/github` drives this walker to turn a GitHub repository SourceURL (such as
-`https://github.com/<owner>/<repo>`, `git://github.com/<owner>/<repo>`,
-or `git://github.com/<owner>/<repo>/<branch>[/<root>]`) into an imported model. Deeper HTTP(S)
-URLs remain direct downloads. Repository URLs with embedded usernames or passwords are rejected.
+`generators/github` accepts a repository root such as `https://github.com/crossplane/crossplane`
+over HTTP, HTTPS or Git. A trailing slash or `.git` suffix is optional. To specify a branch or
+path, use `git://github.com/<owner>/<repo>/<branch>[/<root>]`. Deeper HTTP(S) URLs remain
+direct downloads. Repository URLs with embedded usernames or passwords are rejected.
+
 When `<root>` is omitted, discovery requires the `github.com` host. It walks recursively and filters
 each YAML or JSON document to CRDs and OpenAPI, including files inside charts and archives.
 Discovery matches `.yaml`, `.yml` and `.json` case-insensitively, including inside ZIP and
@@ -339,12 +340,11 @@ Other release lookup errors stop the import.
     with it off an explicit directory is walked one level deep. Root discovery always recurses.
   - `MaxDepth` - how many directory levels below the root a recursive walk enters; `0`, the
     default, means no limit.
-  - `Extensions` - the suffixes a file must end with to be read, matched as `AllowedExtensions`
-    matches them above. Left `nil`, the generator walks the manifest extensions `.yaml`, `.yml`
-    and `.json` plus the archives its file interceptor unpacks, `.tgz`, `.tar.gz` and `.zip`, so a
-    `README.md`, a `.txt` note or a shell script never reaches `helm.ConvertToK8sManifest`. A
-    caller-supplied list - including an explicitly empty one, which keeps every file - takes
-    precedence over that default.
+  - `Extensions` filters files encountered during directory traversal using the
+    `AllowedExtensions` matching rules above. A `nil` list uses
+    [`github.DefaultManifestExtensions`](../generators/github/git_repo.go) for manifests
+    and archives. An explicitly empty list disables the suffix filter. An explicit file
+    bypasses this filter, and repository root discovery still checks document contents.
 
 Below the root, the walker logs file read and conversion errors and continues with the next
 file. During discovery, a malformed YAML document can still have usable siblings in the same
