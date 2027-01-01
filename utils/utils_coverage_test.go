@@ -616,12 +616,22 @@ func TestGetLatestReleaseTagsSortedCoverage(t *testing.T) {
 
 	t.Run("no releases", func(t *testing.T) {
 		withDefaultTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return httpResponse(http.StatusOK, &staticReadCloser{reader: strings.NewReader("<h2>There aren’t any releases here</h2>")}), nil
+		}))
+		tags, err := GetLatestReleaseTagsSorted("meshery", "meshkit")
+		if !stderrors.Is(err, ErrNoReleases) || meshkiterrors.GetCode(err) != ErrGettingLatestReleaseTagCode || len(tags) != 0 {
+			t.Fatalf("expected no releases error, got %v, %v", tags, err)
+		}
+	})
+
+	t.Run("unrecognized page", func(t *testing.T) {
+		withDefaultTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return httpResponse(http.StatusOK, &staticReadCloser{reader: strings.NewReader("<html></html>")}), nil
 		}))
 
 		_, err := GetLatestReleaseTagsSorted("meshery", "meshkit")
-		if err == nil {
-			t.Fatal("expected GetLatestReleaseTagsSorted to fail when no releases are present")
+		if err == nil || stderrors.Is(err, ErrNoReleases) {
+			t.Fatalf("expected an unrecognized page error, got %v", err)
 		}
 		if got := meshkiterrors.GetCode(err); got != ErrGettingLatestReleaseTagCode {
 			t.Fatalf("expected error code %q, got %q", ErrGettingLatestReleaseTagCode, got)

@@ -251,7 +251,8 @@ func ReadLocalFile(location string) (string, error) {
 // releaseTagLookupTimeout bounds a lookup whose context carries no deadline.
 const releaseTagLookupTimeout = 30 * time.Second
 
-// Gets the latest stable release tags from github for a given org name and repo name(in that org) in sorted order.
+// GetLatestReleaseTagsSorted returns sorted tags from the repository's GitHub releases page.
+// It returns ErrNoReleases only when GitHub explicitly reports that there are no releases.
 // It delegates to GetLatestReleaseTagsSortedContext with a background context, so it is also bound by the 30 second limit.
 func GetLatestReleaseTagsSorted(org string, repo string) ([]string, error) {
 	return GetLatestReleaseTagsSortedContext(context.Background(), org, repo)
@@ -290,7 +291,10 @@ func getReleaseTagsSorted(ctx context.Context, url string) ([]string, error) {
 	re := regexp.MustCompile("/releases/tag/(.*?)\"")
 	releases := re.FindAllString(string(body), -1)
 	if len(releases) == 0 {
-		return nil, ErrGettingLatestReleaseTag(errors.New("no release found in this repository"))
+		if regexp.MustCompile(`There aren(?:’|'|&#39;)t any releases here`).Match(body) {
+			return nil, ErrNoReleases
+		}
+		return nil, ErrGettingLatestReleaseTag(errors.New("unrecognized releases page"))
 	}
 	var versions []string
 	for _, rel := range releases {

@@ -463,7 +463,7 @@ func TestWalkContextUsesTreesPathAndFetchesSelectedBlobs(t *testing.T) {
 
 	intercepted := map[string]string{}
 	stages := []ProgressStage{}
-	err := apiGit(server).
+	g := apiGit(server).
 		UseGithubAPI().
 		Timeout(30 * time.Second).
 		RegisterProgressHook(func(update ProgressUpdate) {
@@ -472,10 +472,13 @@ func TestWalkContextUsesTreesPathAndFetchesSelectedBlobs(t *testing.T) {
 		RegisterFileInterceptor(func(file File) error {
 			intercepted[file.Path] = file.Content
 			return nil
-		}).
-		WalkContext(context.Background())
-	if err != nil {
+		})
+	if err := g.WalkContext(context.Background()); err != nil {
 		t.Fatalf("WalkContext() returned error: %v", err)
+	}
+
+	if got := g.ResolvedCommitSHA(); got != stub.commitSHA {
+		t.Errorf("ResolvedCommitSHA() = %q, want %q", got, stub.commitSHA)
 	}
 
 	if len(intercepted) != 1 || intercepted["Chart.yaml"] != "name: redis" {

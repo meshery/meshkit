@@ -20,8 +20,7 @@ type GitHubPackageManager struct {
 func (ghpm GitHubPackageManager) GetPackage() (models.Package, error) {
 	url, err := url.Parse(ghpm.SourceURL)
 	if err != nil {
-		err = walker.ErrCloningRepo(err)
-		return nil, err
+		return nil, walker.ErrCloningRepo(errors.New("invalid source URL"))
 	}
 	protocol := url.Scheme
 

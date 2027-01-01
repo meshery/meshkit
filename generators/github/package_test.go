@@ -244,13 +244,48 @@ func TestExtractRepoDetailsFromSourceURL(t *testing.T) {
 			want:      details{"owner", "repo", "main", "config/crd/widget.yaml"},
 		},
 		{
-			name:      "path missing",
+			name:      "tree branch",
+			sourceURL: "git://github.com/owner/repo/tree/config/crds",
+			want:      details{"owner", "repo", "tree", "config/crds"},
+		},
+		{
+			name:      "blob branch",
+			sourceURL: "git://github.com/owner/repo/blob/config/widget.yaml",
+			want:      details{"owner", "repo", "blob", "config/widget.yaml"},
+		},
+		{
+			name:      "releases branch",
+			sourceURL: "git://github.com/owner/repo/releases/tag/config",
+			want:      details{"owner", "repo", "releases", "tag/config"},
+		},
+		{
+			name:      "branch without path",
 			sourceURL: "git://github.com/owner/repo/main",
+			want:      details{"owner", "repo", "main", ""},
+		},
+		{
+			name:      "repository root URL",
+			sourceURL: "git://github.com/owner/repo",
+			want:      details{"owner", "repo", "", ""},
+		},
+		{
+			name:      "non-GitHub root",
+			sourceURL: "git://gitlab.com/owner/repo",
 			wantErr:   true,
 		},
 		{
-			name:      "branch and path missing",
-			sourceURL: "git://github.com/owner/repo",
+			name:      "non-GitHub branch",
+			sourceURL: "git://gitlab.com/owner/repo.git/main/",
+			wantErr:   true,
+		},
+		{
+			name:      "explicit path retains existing host handling",
+			sourceURL: "git://gitlab.com/owner/repo/main/crds",
+			want:      details{"owner", "repo", "main", "crds"},
+		},
+		{
+			name:      "repository missing",
+			sourceURL: "git://github.com/owner",
 			wantErr:   true,
 		},
 	}
@@ -262,7 +297,7 @@ func TestExtractRepoDetailsFromSourceURL(t *testing.T) {
 				t.Fatalf("parse %q: %v", tt.sourceURL, err)
 			}
 			var got details
-			got.owner, got.repo, got.branch, got.root, err = GitRepo{URL: sourceURL}.extractRepoDetailsFromSourceURL()
+			got.owner, got.repo, got.branch, got.root, err = GitRepo{URL: sourceURL}.ExtractRepoDetailsFromSourceURL()
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
 			}

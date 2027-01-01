@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-git/go-git/v5"
@@ -37,12 +36,13 @@ type Git struct {
 	// explicitly set branch is turned into a ReferenceName, so callers that
 	// set neither Branch nor ReferenceName keep cloning the remote's default
 	// branch exactly as before.
-	branchSet    bool
-	token        string
-	apiBaseURL   string
-	useAPI       bool
-	timeout      time.Duration
-	progressHook ProgressHook
+	branchSet         bool
+	token             string
+	apiBaseURL        string
+	useAPI            bool
+	timeout           time.Duration
+	progressHook      ProgressHook
+	resolvedCommitSHA string
 }
 
 // NewGit returns a pointer to an instance of Git
@@ -199,6 +199,7 @@ func (g *Git) Walk() error {
 // other case - a non-github.com host, a truncated tree, or the API path not
 // being enabled - walks a go-git clone exactly as Walk always has.
 func (g *Git) WalkContext(ctx context.Context) error {
+	g.resolvedCommitSHA = ""
 	ctx, cancel := g.withTimeout(ctx)
 	defer cancel()
 
@@ -262,6 +263,21 @@ func (g *Git) Timeout(d time.Duration) *Git {
 func (g *Git) RegisterProgressHook(h ProgressHook) *Git {
 	g.progressHook = h
 	return g
+}
+
+// ResolvedCommitSHA returns the resolved commit SHA from the last Walk or
+// WalkContext call, or an empty string if no commit was resolved.
+func (g *Git) ResolvedCommitSHA() string {
+	return g.resolvedCommitSHA
+}
+
+func (g *Git) recordClonedHead(repo *git.Repository) {
+	if repo == nil {
+		return
+	}
+	if headRef, err := repo.Head(); err == nil {
+		g.resolvedCommitSHA = headRef.Hash().String()
+	}
 }
 
 func (g *Git) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -360,11 +376,7 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 	if err != nil {
 		return ErrCloningRepo(err)
 	}
-	var wg sync.WaitGroup
-	defer func() {
-		wg.Wait()
-		_ = os.RemoveAll(clonePath)
-	}()
+	defer func() { _ = os.RemoveAll(clonePath) }()
 	cloneOptions := &git.CloneOptions{
 		URL:          fmt.Sprintf("%s/%s/%s", g.baseURL, g.owner, g.repo),
 		SingleBranch: true,
@@ -385,10 +397,11 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 
 	g.reportProgress(ProgressUpdate{Stage: ProgressStageClone, Message: fmt.Sprintf("cloning %s/%s", g.owner, g.repo)})
 
-	_, err = git.PlainCloneContext(ctx, clonePath, false, cloneOptions)
+	clonedRepo, err := git.PlainCloneContext(ctx, clonePath, false, cloneOptions)
 	if err != nil {
 		return ErrCloningRepo(err)
 	}
+	g.recordClonedHead(clonedRepo)
 
 	g.reportProgress(ProgressUpdate{Stage: ProgressStageClone, Message: "clone complete"})
 
@@ -410,6 +423,21 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 	// silently while the walk carries on.
 	if !resolvesInsideClone(clonePath, rootPath) {
 		return ErrRootNotFound(strings.Trim(g.root, "/"), g.apiRef())
+	}
+
+	if g.dirInterceptor != nil {
+		err := filepath.WalkDir(clonePath, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.Type()&os.ModeSymlink != 0 && !resolvesInsideClone(clonePath, path) {
+				return os.Remove(path)
+			}
+			return nil
+		})
+		if err != nil {
+			return ErrCloningRepo(err)
+		}
 	}
 
 	if !info.IsDir() {
@@ -520,13 +548,10 @@ func clonewalkContext(ctx context.Context, g *Git, standingInForTrees bool) erro
 	}
 
 	// If recurse mode is off, we only walk the root directory passed with g.root
-	return g.walkRootOnly(clonePath, standingInForTrees, &wg)
+	return g.walkRootOnly(clonePath, standingInForTrees)
 }
 
-// walkRootOnly reads the immediate entries of the configured root: a directory
-// goes to the interceptor in the background, and every allowed file is read.
-// It is the non-recursive half of clonewalkContext.
-func (g *Git) walkRootOnly(clonePath string, standingInForTrees bool, wg *sync.WaitGroup) error {
+func (g *Git) walkRootOnly(clonePath string, standingInForTrees bool) error {
 	entries, err := os.ReadDir(filepath.Join(clonePath, g.root))
 	if err != nil {
 		return err
@@ -542,22 +567,12 @@ func (g *Git) walkRootOnly(clonePath string, standingInForTrees bool, wg *sync.W
 
 	for _, f := range files {
 		fPath := filepath.Join(clonePath, g.root, f.Name())
-		if f.IsDir() && g.dirInterceptor != nil {
-			name := f.Name()
-			wg.Add(1)
-			go func(name string, path string, filename string) {
-				defer wg.Done()
-				err := g.dirInterceptor(Directory{
-					Name: filename,
-					Path: path,
-				})
-				if err != nil {
+		if f.IsDir() {
+			if g.dirInterceptor != nil {
+				if err := g.dirInterceptor(Directory{Name: f.Name(), Path: fPath}); err != nil {
 					fmt.Println(err.Error())
 				}
-			}(name, fPath, f.Name())
-			continue
-		}
-		if f.IsDir() {
+			}
 			continue
 		}
 		if !g.isAllowedFile(f.Name()) {

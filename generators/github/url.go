@@ -74,14 +74,24 @@ func (u URL) GetContent() (models.Package, error) {
 }
 
 func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error {
+	root, err := unpackArchive(downloadDirPath, downloadfilePath)
+	if err != nil {
+		return err
+	}
+	if root != "" {
+		return convertArchive(w, root, false)
+	}
+	return utils.ProcessContent(downloadfilePath, func(path string) error {
+		return helm.ConvertToK8sManifest(path, "", w)
+	})
+}
+
+func unpackArchive(downloadDirPath, downloadfilePath string) (string, error) {
 	extract := utils.ExtractTarGz
 	if utils.IsZip(downloadfilePath) || isEmptyZip(downloadfilePath) {
 		extract = utils.ExtractZip
 	} else if !utils.IsTarGz(downloadfilePath) {
-		// If it is not an archive/zip, then the file itself is to be processed.
-		return utils.ProcessContent(downloadfilePath, func(path string) error {
-			return helm.ConvertToK8sManifest(path, "", w)
-		})
+		return "", nil
 	}
 
 	// The download can be in downloadDirPath itself. Next to the unpacked files
@@ -89,12 +99,13 @@ func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error
 	// Helm rejects a chart with a file over 5 MiB.
 	unpackDirPath, err := os.MkdirTemp(downloadDirPath, "unpacked-")
 	if err != nil {
-		return utils.ErrCreateDir(err, downloadDirPath)
+		return "", utils.ErrCreateDir(err, downloadDirPath)
 	}
 	if err := extract(unpackDirPath, downloadfilePath); err != nil {
-		return err
+		_ = os.RemoveAll(unpackDirPath)
+		return "", err
 	}
-	return convertArchive(w, unpackDirPath)
+	return unpackDirPath, nil
 }
 
 // isEmptyZip reports whether the file is a zip without entries. Such a zip has
@@ -111,15 +122,14 @@ func isEmptyZip(path string) bool {
 	return err == nil && string(signature) == "PK\x05\x06"
 }
 
-// convertArchive converts the files at the top level of an unpacked archive,
-// every Helm chart, once and as a directory, and the YAML and JSON files in
-// folders. Of a file in a folder and of a chart in a folder below the top level,
-// only the CRDs and OpenAPI documents are kept.
+// convertArchive filters every level during root discovery. Walking chart
+// files individually keeps standalone OpenAPI documents and JSON CRDs visible.
+// For direct downloads and explicit paths, Helm converts each chart as a
+// directory. Only nested entries are filtered to CRDs and OpenAPI documents.
 //
-// A file in a folder, a chart in a folder below the top level, or a folder that
-// cannot be read is reported and skipped. Its error is returned only when the
-// archive gave no output at all. Nothing is written to w on an error.
-func convertArchive(w io.Writer, root string) error {
+// Read errors during filtering are reported and skipped so usable documents
+// survive. The first skipped error is returned only if the archive gave no output.
+func convertArchive(w io.Writer, root string, discover bool) error {
 	root = filepath.Clean(root)
 	var skippedErr error
 	skip := func(path string, err error) {
@@ -134,19 +144,25 @@ func convertArchive(w io.Writer, root string) error {
 			skip(path, utils.ErrReadDir(err, path))
 			return nil
 		}
-		nested := path != root && filepath.Dir(path) != root
+		filter := discover || (path != root && filepath.Dir(path) != root)
 		isChart := d.IsDir()
 		var next error
 		if isChart {
-			if !helm.IsHelmChart(path) {
+			if discover || !helm.IsHelmChart(path) {
 				return nil
 			}
 			next = filepath.SkipDir
-		} else if ext := filepath.Ext(path); nested && ext != ".yaml" && ext != ".yml" && ext != ".json" {
-			return nil
+		} else if filter {
+			ext := filepath.Ext(path)
+			if discover {
+				ext = strings.ToLower(ext)
+			}
+			if ext != ".yaml" && ext != ".yml" && ext != ".json" {
+				return nil
+			}
 		}
 
-		if nested {
+		if filter {
 			var content []byte
 			if isChart {
 				var output bytes.Buffer
@@ -156,7 +172,7 @@ func convertArchive(w io.Writer, root string) error {
 				err = utils.ErrReadFile(err, path)
 			}
 			if err == nil {
-				content, err = readCRDsAndOpenAPI(content)
+				content, err = readCRDsAndOpenAPI(content, discover)
 				manifest.Write(content)
 			}
 			if err != nil {
@@ -197,12 +213,13 @@ func convertArchive(w io.Writer, root string) error {
 var documentSeparator = regexp.MustCompile(`(?m)^---(?:[ \t\r]|$)`)
 
 // readCRDsAndOpenAPI returns the CRDs and the OpenAPI documents of a manifest.
-// GenerateComponents reads whatever is not a CRD as OpenAPI and fails the whole
-// package if it cannot, so any other document is left out.
+// GenerateComponents treats every non-CRD as OpenAPI, so unrelated documents
+// would produce conversion errors. Discovery also checks for usable output
+// here because an empty result can otherwise look like a successful import.
 //
 // An error is about what could not be read. The documents returned with it are
 // still good.
-func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
+func readCRDsAndOpenAPI(manifest []byte, discover bool) ([]byte, error) {
 	var documents bytes.Buffer
 	var unreadable []error
 	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
@@ -223,7 +240,7 @@ func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
 			start, line := 0, 1
 			for _, separator := range append(separators, []int{len(manifest)}) {
 				next := separator[0]
-				content, err := readCRDsAndOpenAPI(manifest[start:next])
+				content, err := readCRDsAndOpenAPI(manifest[start:next], discover)
 				documents.Write(content)
 				if err != nil {
 					unreadable = append(unreadable, fmt.Errorf("in the document that starts at line %d: %w", line, err))
@@ -245,7 +262,20 @@ func readCRDsAndOpenAPI(manifest []byte) ([]byte, error) {
 		}
 		resource, err := yamlwrite.Marshal(doc, 2)
 		if err == nil && !isCRD {
-			_, err = component.GenerateFromOpenAPI(string(resource), GitHubPackage{})
+			components, genErr := GitHubPackage{autoDiscover: discover}.generateOpenAPI(string(resource))
+			if discover && genErr == nil && len(components) == 0 {
+				continue
+			}
+			err = genErr
+		} else if err == nil && discover {
+			comp, genErr := component.Generate(string(resource))
+			err = genErr
+			if err == nil && !validIdentity(comp.Component, true) {
+				continue
+			}
+			if err == nil && strings.TrimSpace(comp.Component.Schema) == "" {
+				err = fmt.Errorf("generated component schema is empty")
+			}
 		}
 		if err != nil {
 			unreadable = append(unreadable, err)

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 
 	"github.com/meshery/meshkit/internal/yamlwrite"
 	"github.com/meshery/meshkit/utils"
@@ -19,19 +21,19 @@ import (
 
 type GitHubPackage struct {
 	Name string `yaml:"name" json:"name"`
-	// manifest holds every Kubernetes manifest found in the source, read
-	// while the package was fetched so no temporary file has to outlive it.
-	manifest   []byte
-	branch     string
-	repository string
-	version    string
-	SourceURL  string `yaml:"source_url" json:"sourceUrl"`
+	// Keep the selected documents in memory so the download and extraction
+	// directories can be removed before component generation.
+	manifest     []byte
+	autoDiscover bool
+	branch       string
+	repository   string
+	version      string
+	SourceURL    string `yaml:"source_url" json:"sourceUrl"`
 }
 
-// GetVersion returns the version the package's release tag or asset name
-// carries ("release-v1.7.6-rc1" -> "v1.7.6-rc1",
-// "..._v2.14.0.yaml" -> "v2.14.0"), which becomes the model version and the
-// name of its version directory.
+// GetVersion returns the normalized model version used for the registry
+// directory. See utils.NormalizeVersion for release tags and asset names
+// and docs/git-walkers.md for the branch fallback.
 func (gp GitHubPackage) GetVersion() string {
 	return utils.NormalizeVersion(gp.version)
 }
@@ -42,6 +44,27 @@ func (gp GitHubPackage) GetSourceURL() string {
 
 func (gp GitHubPackage) GetName() string {
 	return gp.Name
+}
+
+func validIdentity(c _component.Component, requireGroup bool) bool {
+	if strings.TrimSpace(c.Kind) == "" {
+		return false
+	}
+	group, version, grouped := strings.Cut(c.Version, "/")
+	if !grouped {
+		return !requireGroup && strings.TrimSpace(c.Version) != ""
+	}
+	return strings.TrimSpace(group) != "" && strings.TrimSpace(version) != "" && !strings.Contains(version, "/")
+}
+
+func (gp GitHubPackage) generateOpenAPI(resource string) ([]_component.ComponentDefinition, error) {
+	comps, err := component.GenerateFromOpenAPI(resource, gp)
+	if gp.autoDiscover {
+		comps = slices.DeleteFunc(comps, func(c _component.ComponentDefinition) bool {
+			return !validIdentity(c.Component, false)
+		})
+	}
+	return comps, err
 }
 
 func (gp GitHubPackage) GenerateComponents(group string) ([]_component.ComponentDefinition, error) {
@@ -82,7 +105,7 @@ func (gp GitHubPackage) GenerateComponents(group string) ([]_component.Component
 		isCrd := kubernetes.IsCRD(resource)
 		if !isCrd {
 
-			comps, err := component.GenerateFromOpenAPI(resource, gp)
+			comps, err := gp.generateOpenAPI(resource)
 			if err != nil {
 				errs = append(errs, component.ErrGetSchema(err))
 				continue

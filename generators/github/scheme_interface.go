@@ -2,6 +2,7 @@ package github
 
 import (
 	"net/url"
+	"strings"
 
 	"github.com/meshery/meshkit/generators/models"
 )
@@ -11,8 +12,8 @@ type DownloaderScheme interface {
 }
 
 func NewDownloaderForScheme(scheme string, url *url.URL, gp GitHubPackageManager) DownloaderScheme {
-	switch scheme {
-	case "git":
+	isHTTP := scheme == "http" || scheme == "https"
+	if scheme == "git" || (isHTTP && isGitHubRepoURL(url)) {
 		return GitRepo{
 			URL:         url,
 			PackageName: gp.PackageName,
@@ -20,13 +21,17 @@ func NewDownloaderForScheme(scheme string, url *url.URL, gp GitHubPackageManager
 			MaxDepth:    gp.MaxDepth,
 			Extensions:  gp.Extensions,
 		}
-	case "http":
-		fallthrough
-	case "https":
-		return URL{
-			URL:         url,
-			PackageName: gp.PackageName,
-		}
+	}
+	if isHTTP {
+		return URL{URL: url, PackageName: gp.PackageName}
 	}
 	return nil
+}
+
+func isGitHubRepoURL(u *url.URL) bool {
+	if u == nil || !strings.EqualFold(u.Hostname(), "github.com") {
+		return false
+	}
+	owner, repo, ok := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), "/"), "/")
+	return ok && owner != "" && repo != "" && !strings.Contains(repo, "/")
 }

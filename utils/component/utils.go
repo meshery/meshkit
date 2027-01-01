@@ -2,6 +2,7 @@ package component
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 
 	"cuelang.org/go/cue"
@@ -27,6 +28,9 @@ func getSchema(parsedCrd cue.Value, pathConf CuePathConfig) (string, error) {
 	err = json.Unmarshal(marshalledJson, &schema)
 	if err != nil {
 		return "", ErrGetSchema(err)
+	}
+	if schema == nil {
+		return "", ErrGetSchema(errors.New("openAPIV3Schema is null"))
 	}
 	resourceId, err := extractCueValueFromPath(parsedCrd, pathConf.IdentifierPath)
 	if err != nil {

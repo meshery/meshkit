@@ -108,17 +108,19 @@ assume `Chart.yaml` arrives before `values.yaml`.
 
 **The other three clones are not filtered by the classifier or the size cap.** A non-github.com
 host, a registered directory interceptor and a symlinked `Root` take the clone route on their own
-terms, not as a substitute for a Trees walk, so with neither `MaxDepth` nor `AllowedExtensions`
-set they behave exactly as they always have even when the caller enabled `UseGithubAPI()`: every
-file under `Root`, in the order it always arrived, with the usual oversize error logged and that
-one file skipped rather than filtered out silently.
+terms. With neither `MaxDepth` nor `AllowedExtensions` set, the walker considers every file
+within the requested depth and logs an error when it skips an oversized file below `Root`.
+In a non-recursive clone walk, file and directory callbacks run sequentially in filename order,
+so each can finish writing to a shared stream before the next callback starts.
 Opting in does change the file paths the interceptor is handed on any clone - see **Paths** below.
 
 Symlinks are followed on an unfiltered clone, with one
 limit - a link is read only while its target resolves inside the repository copy the walk made. A
 link whose target lands outside that copy, or that cannot be resolved at all, is passed over
-silently; the walk continues and nothing else changes. Targets are resolved with `lstat`/`readlink`
-alone, so a file that will not be read is never opened.
+silently. With a directory interceptor, the walker also removes these links from the temporary
+clone before either interceptor runs, so a callback reading a directory directly cannot follow
+them. A failure to scan the clone or remove a link stops the walk with `ErrCloningRepo`.
+Targets are resolved with `lstat`/`readlink` alone, so a file that will not be read is never opened.
 
 A symlink that points at a directory is not followed. In a recursive walk the link is reported,
 skipped, and the walk continues, so a committed directory link below the root cannot fail the
@@ -303,31 +305,50 @@ in hand.
 
 ## Model generators built on the walker
 
-`generators/github` drives this walker to turn a `git://github.com/<owner>/<repo>/<branch>/<root>`
-SourceURL into an imported model. Its traversal is part of the generator contract:
+`generators/github` accepts a repository root such as `https://github.com/crossplane/crossplane`
+over HTTP, HTTPS or Git. A trailing slash or `.git` suffix is optional. To specify a branch or
+path, use `git://github.com/<owner>/<repo>/<branch>[/<root>]`. Deeper HTTP(S) URLs remain
+direct downloads. Repository URLs with embedded usernames or passwords are rejected.
 
-- **`generators.NewGenerator` walks recursively.** Every `github` source it builds requests a
-  recursive walk, so the SourceURL imports everything below `<root>` rather than only the files
-  directly in it. Before this contract, `<root>` was walked one level deep.
+When `<root>` is omitted, discovery requires the `github.com` host. It walks recursively and filters
+each YAML or JSON document to CRDs and OpenAPI, including files inside charts and archives.
+Discovery matches `.yaml`, `.yml` and `.json` case-insensitively, including inside ZIP and
+tar.gz archives. Discovery removes each extraction directory before processing the next file.
+Each generated component needs a kind and version. CRDs also need a group
+and a nonempty component schema. OpenAPI components may use the empty core API group.
+Discovery skips unrelated documents and invalid components. It keeps documents with at
+least one usable component.
+If no document qualifies before group filtering, discovery returns `ErrNoComponentsInArchive`.
+Chart directories are traversed entry by entry under the same clone checks as other directories.
+
+Explicit imports can load a whole chart from a directory or a file in that chart.
+
+For both root discovery and explicit paths, the latest release tag takes precedence over
+the branch in the URL. Only `utils.ErrNoReleases` triggers a fallback
+to the specified branch or, if omitted, the repository's default branch. Branch imports derive
+their model version from the resolved commit SHA (`v0.0.0-g<12-char-sha>`, falling back to
+`v0.0.0-dev` if no commit SHA is available), so re-importing an advancing untagged branch writes
+to a distinct registry version directory instead of silently reusing stale components.
+This version names the registry directory and does not select a Git tag.
+Other release lookup errors stop the import.
+
+- **`generators.NewGenerator` walks repositories recursively.** For an explicit directory,
+  it scans the entire subtree below `<root>`. Direct HTTP(S) downloads bypass the walker.
 - **`generators.NewGeneratorWithOptions` exposes the walker's controls** through
   `GeneratorOptions`:
   - `Recursive` - walk the whole subtree below the source root. `NewGenerator` sets it to `true`;
-    with it off the root is still walked one level deep.
+    with it off an explicit directory is walked one level deep. Root discovery always recurses.
   - `MaxDepth` - how many directory levels below the root a recursive walk enters; `0`, the
     default, means no limit.
-  - `Extensions` - the suffixes a file must end with to be read, matched as `AllowedExtensions`
-    matches them above. Left `nil`, the generator walks the manifest extensions `.yaml`, `.yml`
-    and `.json` plus the archives its file interceptor unpacks, `.tgz`, `.tar.gz` and `.zip`, so a
-    `README.md`, a `.txt` note or a shell script never reaches `helm.ConvertToK8sManifest`. A
-    caller-supplied list - including an explicitly empty one, which keeps every file - takes
-    precedence over that default.
+  - `Extensions` filters files encountered during directory traversal using the
+    `AllowedExtensions` matching rules above. A `nil` list uses
+    [`github.DefaultManifestExtensions`](../generators/github/git_repo.go) for manifests
+    and archives. An explicitly empty list disables the suffix filter. An explicit file
+    bypasses this filter, and repository root discovery still checks document contents.
 
-A file the file interceptor rejects while walking below the root, such as a `.yaml` that is not a
-mapping, is logged and skipped rather than ending the import: the walk carries on with the files
-after it. The same rule holds one level up: a directory the directory interceptor cannot convert -
-a broken Helm chart sitting next to a valid one, say - is logged and its subtree skipped, so the
-valid charts and manifests are still imported. The same holds for a file that cannot be read -
-unreadable, oversized, or rejected by the interceptor: it is logged and skipped, so one bad entry
-never fails an import that has valid manifests beside it. The configured root is the exception: a
-root naming one exact file still fails if that file cannot be converted or read, since it is the
-only thing the caller asked for.
+Below the root, the walker logs file read and conversion errors and continues with the next
+file. During discovery, a malformed YAML document can still have usable siblings in the same
+file. The generator keeps those siblings. For explicit paths, the walker logs directory
+conversion errors and skips the affected subtree, so a broken Helm chart does not prevent
+other charts from loading. An import that names a single file fails if the walker cannot
+read or convert that file.
