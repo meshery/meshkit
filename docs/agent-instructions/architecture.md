@@ -172,6 +172,9 @@ Intentionally reusable across Meshery services and tools:
   anything already there (a stray `Chart.yaml`, other programs' symlinks) would be read
   as part of the package (meshery/meshery#10504). `generators/github/temp_dir_test.go`
   checks that generation leaves the temp root as it found it.
+- `helm.LoadHelmChart` removes template placeholders from a chart's CRD files before it parses
+  them, but keeps a file in `crds/` (also a subchart's) as it is when it is valid YAML: Helm
+  does not render that directory, so `{{ }}` there is text. `templates/crds/` holds templates.
 - In an archive, `generators/github` converts the files at the top level, each Helm chart once
   as a directory, and the YAML and JSON files in folders. Of a file in a folder, only the
   CRDs and OpenAPI documents are kept. A chart gives only the documents of its files that contain
