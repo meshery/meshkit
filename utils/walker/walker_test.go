@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -476,6 +477,48 @@ func TestGitWalkFilteredNonRecursive(t *testing.T) {
 	}
 	if _, ok := files["data.json"]; ok {
 		t.Error("did not expect data.json to be intercepted")
+	}
+}
+
+func TestGitWalkWithoutFileInterceptor(t *testing.T) {
+	baseDir := t.TempDir()
+	createCommittedRepo(t, filepath.Join(baseDir, "owner", "nofiles"), map[string]string{
+		"configs/app.yaml":       "yaml content",
+		"configs/nested/db.yaml": "yaml content",
+	})
+
+	for name, root := range map[string]string{
+		"root only": "configs",
+		"recursive": "configs/**",
+		"file root": "configs/app.yaml",
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGit().
+				BaseURL(fileBaseURL(baseDir)).
+				Owner("owner").
+				Repo("nofiles").
+				Root(root)
+
+			if err := g.Walk(); err != nil {
+				t.Fatalf("Walk() with no interceptors returned error: %v", err)
+			}
+
+			var mu sync.Mutex
+			var dirs []string
+			g.RegisterDirInterceptor(func(dir Directory) error {
+				mu.Lock()
+				defer mu.Unlock()
+				dirs = append(dirs, dir.Name)
+				return nil
+			})
+
+			if err := g.Walk(); err != nil {
+				t.Fatalf("Walk() with a directory interceptor returned error: %v", err)
+			}
+			if name != "file root" && !slices.Contains(dirs, "nested") {
+				t.Errorf("expected the nested directory to be intercepted, got %v", dirs)
+			}
+		})
 	}
 }
 
