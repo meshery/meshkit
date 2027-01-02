@@ -17,12 +17,20 @@ import (
 	"time"
 
 	"github.com/meshery/meshkit/generators/models"
+	"github.com/meshery/schemas/models/v1beta1/component"
+	_model "github.com/meshery/schemas/models/v1beta1/model"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/api/option"
 	"google.golang.org/api/sheets/v4"
 )
+
+func TestAssignDefaultsForCompDefsNil(t *testing.T) {
+	AssignDefaultsForCompDefs(nil, nil)
+	AssignDefaultsForCompDefs(nil, &_model.ModelDefinition{})
+	AssignDefaultsForCompDefs(&component.ComponentDefinition{}, nil)
+}
 
 func TestInvokeGenerationFromLocalCSVs(t *testing.T) {
 	const missingCSV = "missing-relationships.csv"
