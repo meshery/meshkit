@@ -86,6 +86,17 @@ spreadsheet ID retains relationship-sheet processing. These cases are covered by
 `TestInvokeGenerationFromLocalCSVs` and `TestInvokeGenerationSkipRelationships`
 in `registry/model_generation_test.go`.
 
+A row without a filename gets a generated one, which `UpdateRelationshipSheet` writes
+back to that row's cell in the `filename` column. The column is found by its header,
+ignoring case, not by a fixed position. If the sheet has no such column, or the update
+fails, `InvokeGenerationFromSheetWithOptions` logs the error but does not return it.
+
+`Parse` in `utils/csv` trims whitespace around header cells, for the Models and
+Components sheets too. Keep the trim in the parser: trimming only while locating the
+column leaves the filenames under a padded header read as blank, so they are regenerated
+and overwritten. `TestParseRelationshipsSheetKeepsFilenamesUnderPaddedHeader` in
+`registry/relationship_csv_test.go` covers this.
+
 ## Per-model timeout
 
 `GenerationOptions.ModelTimeout` bounds how long `InvokeGenerationFromSheetWithOptions`
