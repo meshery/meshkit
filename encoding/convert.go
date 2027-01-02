@@ -37,6 +37,10 @@ func ToYaml(data []byte) ([]byte, error) {
 		}
 
 		// Recursively set the style of nodes to block style for readable formatting.
+		if out.Content[0].Tag == "!!null" {
+			// Preserve an empty document as an explicit null instead of a blank line.
+			out.Content[0].Value = "null"
+		}
 		setBlockStyle(out.Content[0])
 
 		if err := enc.Encode(out.Content[0]); err != nil {
