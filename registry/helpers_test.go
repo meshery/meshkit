@@ -1,10 +1,13 @@
 package registry
 
 import (
+	"io"
 	"sync"
 	"testing"
 	"time"
 
+	log "github.com/sirupsen/logrus"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -154,4 +157,107 @@ func TestCloseLoggerWhenNoFilesOpen(t *testing.T) {
 	// After closing, files should still be nil
 	assert.Nil(t, logFile, "logFile should be nil after CloseLogger")
 	assert.Nil(t, errorLogFile, "errorLogFile should be nil after CloseLogger")
+}
+
+func isolateViper(t *testing.T) {
+	t.Helper()
+	prev := viper.AllSettings()
+	prevExts := append([]string(nil), viper.SupportedExts...)
+	viper.Reset()
+	t.Cleanup(func() {
+		viper.Reset()
+		viper.SupportedExts = prevExts
+		for k, val := range prev {
+			viper.Set(k, val)
+		}
+	})
+}
+
+func TestSetupLoggerLevels(t *testing.T) {
+	// These subtests mutate the global Viper instance, so they must not run in parallel.
+	t.Run("debugLevel true sets DebugLevel when LOG_LEVEL is unset", func(t *testing.T) {
+		isolateViper(t)
+		l := SetupLogger("setup-logger-debug-true", true, io.Discard)
+		assert.Equal(t, log.DebugLevel, l.GetLevel())
+	})
+
+	t.Run("debugLevel false defaults to InfoLevel when LOG_LEVEL is unset", func(t *testing.T) {
+		isolateViper(t)
+		l := SetupLogger("setup-logger-debug-false-default", false, io.Discard)
+		assert.Equal(t, log.InfoLevel, l.GetLevel())
+	})
+
+	t.Run("debugLevel false respects configured LOG_LEVEL", func(t *testing.T) {
+		isolateViper(t)
+		viper.Set("LOG_LEVEL", int(log.ErrorLevel))
+		l := SetupLogger("setup-logger-debug-false-env", false, io.Discard)
+		assert.Equal(t, log.ErrorLevel, l.GetLevel())
+	})
+
+	t.Run("debugLevel false respects explicit zero PanicLevel", func(t *testing.T) {
+		isolateViper(t)
+		viper.Set("LOG_LEVEL", int(log.PanicLevel))
+		l := SetupLogger("setup-logger-debug-false-panic", false, io.Discard)
+		assert.Equal(t, log.PanicLevel, l.GetLevel())
+	})
+
+	t.Run("debugLevel false respects string numeric LOG_LEVEL", func(t *testing.T) {
+		isolateViper(t)
+		viper.Set("LOG_LEVEL", " 2 ")
+		l := SetupLogger("setup-logger-debug-false-string", false, io.Discard)
+		assert.Equal(t, log.ErrorLevel, l.GetLevel())
+	})
+
+	t.Run("debugLevel false respects log.Level value", func(t *testing.T) {
+		isolateViper(t)
+		viper.Set("LOG_LEVEL", log.WarnLevel)
+		l := SetupLogger("setup-logger-debug-false-typed", false, io.Discard)
+		assert.Equal(t, log.WarnLevel, l.GetLevel())
+	})
+
+	t.Run("debugLevel true overrides configured LOG_LEVEL", func(t *testing.T) {
+		isolateViper(t)
+		viper.Set("LOG_LEVEL", int(log.ErrorLevel))
+		l := SetupLogger("setup-logger-debug-true-override", true, io.Discard)
+		assert.Equal(t, log.DebugLevel, l.GetLevel())
+	})
+
+	invalidLevels := []struct {
+		name  string
+		value interface{}
+	}{
+		{name: "negative int", value: -1},
+		{name: "above TraceLevel", value: 99},
+		{name: "out-of-range log.Level", value: log.Level(99)},
+		{name: "non-numeric string", value: "invalid"},
+		{name: "empty string", value: ""},
+		{name: "float", value: 2.5},
+		{name: "bool", value: false},
+	}
+
+	for _, tc := range invalidLevels {
+		t.Run("debugLevel false falls back to InfoLevel for invalid LOG_LEVEL: "+tc.name, func(t *testing.T) {
+			isolateViper(t)
+			viper.Set("LOG_LEVEL", tc.value)
+			l := SetupLogger("setup-logger-invalid-"+tc.name, false, io.Discard)
+			assert.Equal(t, log.InfoLevel, l.GetLevel())
+		})
+	}
+}
+
+func TestSetupLoggerLevelsRestoresExistingViperState(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	viper.Set("EXISTING_KEY", "original")
+
+	t.Run("subtest isolates and restores viper", func(t *testing.T) {
+		isolateViper(t)
+		assert.False(t, viper.IsSet("EXISTING_KEY"))
+		viper.Set("LOG_LEVEL", int(log.ErrorLevel))
+		l := SetupLogger("setup-logger-restore", false, io.Discard)
+		assert.Equal(t, log.ErrorLevel, l.GetLevel())
+	})
+
+	assert.Equal(t, "original", viper.GetString("EXISTING_KEY"))
+	assert.False(t, viper.IsSet("LOG_LEVEL"))
 }

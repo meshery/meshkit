@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -141,9 +142,13 @@ func GetIndexForRegisterCol(cols []string, shouldRegister string) int {
 
 // Initialize Meshkit Logger instance
 func SetupLogger(name string, debugLevel bool, output io.Writer) logger.Handler {
-	logLevel := viper.GetInt("LOG_LEVEL")
-	if !debugLevel {
+	logLevel := int(log.InfoLevel)
+	if debugLevel {
 		logLevel = int(log.DebugLevel)
+	} else if viper.IsSet("LOG_LEVEL") {
+		if parsed, ok := getValidatedLogLevel("LOG_LEVEL"); ok {
+			logLevel = parsed
+		}
 	}
 	logger, err := logger.New(name, logger.Options{
 		Format:   logger.TerminalLogFormat,
@@ -155,6 +160,25 @@ func SetupLogger(name string, debugLevel bool, output io.Writer) logger.Handler 
 		os.Exit(1)
 	}
 	return logger
+}
+
+// getValidatedLogLevel reads a configured log level from Viper and verifies it
+// parses cleanly and falls within logrus's valid [PanicLevel, TraceLevel] range.
+func getValidatedLogLevel(key string) (int, bool) {
+	if lvl, ok := viper.Get(key).(log.Level); ok {
+		if lvl > log.TraceLevel {
+			return 0, false
+		}
+		return int(lvl), true
+	}
+	level, err := strconv.Atoi(strings.TrimSpace(viper.GetString(key)))
+	if err != nil {
+		return 0, false
+	}
+	if level < int(log.PanicLevel) || level > int(log.TraceLevel) {
+		return 0, false
+	}
+	return level, true
 }
 
 // CloseLogger closes the log file handles opened by SetLogger.
