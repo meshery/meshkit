@@ -1,8 +1,6 @@
 package kubernetes
 
-import (
-	"helm.sh/helm/v3/pkg/chart/loader"
-)
+import "helm.sh/helm/v3/pkg/chart/loader"
 
 func GetManifestsFromHelm(url string) (string, error) {
 	chartLocation, err := fetchHelmChart(url, "")
