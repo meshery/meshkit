@@ -150,3 +150,40 @@ func TestMap_Scan_EmptyJSON(t *testing.T) {
 		t.Errorf("expected empty map, got %v", *m)
 	}
 }
+
+func TestMap_Scan_Nil(t *testing.T) {
+	tests := []struct {
+		name  string
+		input Map
+	}{
+		{"nil map", nil},
+		{"initialized map", Map{"old": "value"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := tt.input
+
+			if err := m.Scan(nil); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if m != nil {
+				t.Errorf("expected nil map after scanning SQL NULL, got %v", m)
+			}
+		})
+	}
+}
+
+func TestMap_Scan_TypedNilBytes(t *testing.T) {
+	m := Map{"old": "value"}
+	var src []byte = nil
+
+	if err := m.Scan(src); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if m != nil {
+		t.Errorf("expected nil map after scanning typed nil bytes, got %v", m)
+	}
+}
