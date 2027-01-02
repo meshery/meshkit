@@ -6,6 +6,20 @@ import (
     "github.com/meshery/schemas/models/v1beta3/component"
 )
 
+func TestUpdateCompDefinitionPreservesGenealogyOnEmptyMetadata(t *testing.T) {
+	comp := ComponentCSV{
+		Component:  "TestComponent",
+		Metadata:   `{"genealogy":""}`,
+		Registrant: "meshery",
+		Model:      "test-model",
+	}
+	compDef := &component.ComponentDefinition{}
+	compDef.Metadata.Genealogy = "existing"
+	err := comp.UpdateCompDefinition(compDef)
+	assert.NoError(t, err)
+	assert.Equal(t, "existing", compDef.Metadata.Genealogy)
+}
+
 func TestUpdateCompDefinitionWithDefaultCapabilities(t *testing.T) {
     tests := []struct {
         name                    string

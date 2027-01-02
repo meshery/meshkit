@@ -156,7 +156,7 @@ func (c *ComponentCSV) UpdateCompDefinition(compDef *component.ComponentDefiniti
 		switch key {
 		case "genealogy":
 			genealogy, err := utils.Cast[string](compMetadata[key])
-			if err == nil {
+			if err == nil && genealogy != "" {
 				compDef.Metadata.Genealogy = genealogy
 			}
 		case "isAnnotation":
