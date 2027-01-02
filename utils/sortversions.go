@@ -49,6 +49,11 @@ func (d dottedStrings) Swap(i, j int) {
 	d[i], d[j] = d[j], d[i]
 }
 func cleanup(s string) string {
+	// Ignore SemVer build metadata ("+...") so its digits or keywords
+	// (e.g. "+build45", "+stable", "+alpha") never affect version precedence.
+	if i := strings.IndexByte(s, '+'); i != -1 {
+		s = s[:i]
+	}
 	if strings.HasPrefix(s, "stable") {
 		s = strings.TrimPrefix(s, "stable")
 		s += "stable"
@@ -68,12 +73,14 @@ func cleanup(s string) string {
 
 // SortDottedStringsByDigits takes version-like dot separated digits in string format and returns them in sorted normalized form.
 // Takes [v1.4.3,0.9.3,v0.0.0]=> returns [v0.0.0,0.9.3,v1.4.3]
-// This function ignores all letters except for:
+// This function ignores SemVer build metadata ("+...") and all letters except for:
 // - numeric digits
 // - alpha, beta, rc, stable
-// For the same version, stable is preferred over edge
+// For the same version, stable is preferred over edge.
+// Equal-precedence tags (for example, tags differing only in build metadata)
+// preserve their original input order via stable sorting.
 func SortDottedStringsByDigits(s []string) []string {
 	s1 := dottedStrings(s)
-	sort.Sort(s1)
+	sort.Stable(s1)
 	return s1
 }
