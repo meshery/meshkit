@@ -1172,11 +1172,6 @@ func GenerateDefsForCoreRegistrant(model ModelCSV, ComponentCSVHelper *Component
 			version:    version,
 		})
 	}()
-	status := entity.Ignored
-	if isModelPublished {
-		status = entity.Enabled
-	}
-	_status := component.ComponentDefinitionStatus(status)
 	modelDirPath, compDirPath, err := createVersionedDirectoryForModelAndComp(version, model.Model, path)
 	if err != nil {
 		err = ErrGenerateModel(err, model.Model)
@@ -1208,7 +1203,12 @@ func GenerateDefsForCoreRegistrant(model ModelCSV, ComponentCSVHelper *Component
 					Log.Error(ErrUpdateComponent(err, modelName, comp.Component))
 					continue
 				}
-				componentDef.Status = &_status
+				// CreateComponentDefinition sets the status from the component's own row.
+				// Every component of an unpublished model is ignored, whatever its row says.
+				if !isModelPublished {
+					ignored := component.ComponentDefinitionStatus(entity.Ignored)
+					componentDef.Status = &ignored
+				}
 				componentDef.Model = meshmodel.ModelDefinitionToV1beta2(*modelDef)
 				alreadyExists, err = componentDef.WriteComponentDefinition(compDirPath, "json")
 				if err != nil {

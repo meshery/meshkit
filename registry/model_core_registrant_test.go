@@ -1,6 +1,9 @@
 package registry
 
 import (
+	"encoding/json"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,4 +82,90 @@ func TestGenerateDefsForCoreRegistrant_SourceURLWithVersion(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A component marked "ignored" in its own row stays ignored when its model is
+// published. An unpublished model makes all of its components ignored.
+func TestGenerateDefsForCoreRegistrant_ComponentStatus(t *testing.T) {
+	origLog := Log
+	Log = SetupLogger("registry-test", false, io.Discard)
+	defer func() { Log = origLog }()
+
+	tests := []struct {
+		name            string
+		publishModel    string
+		componentStatus string
+		want            string
+	}{
+		{"published model, no component status", "true", "", "enabled"},
+		{"published model, enabled component", "true", "enabled", "enabled"},
+		{"published model, ignored component", "true", "Ignored", "ignored"},
+		{"unpublished model, no component status", "false", "", "ignored"},
+		{"unpublished model, enabled component", "false", "enabled", "ignored"},
+		{"unpublished model, ignored component", "false", "ignored", "ignored"},
+		{"blank publish setting, enabled component", "", "enabled", "ignored"},
+		{"published model, other component status", "true", "duplicate", "enabled"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := t.TempDir()
+			model := ModelCSV{
+				Model:             "aws-ec2",
+				Registrant:        "meshery",
+				SourceURL:         "https://github.com/meshery/schemas/tree/definitions/aws-ec2/v1.2.3/components",
+				PublishToRegistry: tt.publishModel,
+			}
+			// The second component has no status of its own, so it shows that one
+			// component's status does not carry over to the next.
+			helper := &ComponentCSVHelper{Components: map[string]map[string][]ComponentCSV{
+				"meshery": {"aws-ec2": {
+					{Registrant: "meshery", Model: "aws-ec2", Component: "Instance", Version: "v1", Status: tt.componentStatus},
+					{Registrant: "meshery", Model: "aws-ec2", Component: "Volume", Version: "v1"},
+				}},
+			}}
+
+			if err := GenerateDefsForCoreRegistrant(model, helper, path, "aws-ec2"); err != nil {
+				t.Fatalf("GenerateDefsForCoreRegistrant() error = %v", err)
+			}
+
+			wantVolume := "enabled"
+			if tt.publishModel != "true" {
+				wantVolume = "ignored"
+			}
+			got := generatedComponentStatuses(t, path)
+			want := map[string]string{"Instance": tt.want, "Volume": wantVolume}
+			if !maps.Equal(got, want) {
+				t.Errorf("component statuses = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// generatedComponentStatuses returns the status of each component file written
+// under path, by component kind.
+func generatedComponentStatuses(t *testing.T, path string) map[string]string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(path, "*", "*", "*", "components", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	statuses := map[string]string{}
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var def struct {
+			Status    string `json:"status"`
+			Component struct {
+				Kind string `json:"kind"`
+			} `json:"component"`
+		}
+		if err := json.Unmarshal(content, &def); err != nil {
+			t.Fatal(err)
+		}
+		statuses[def.Component.Kind] = def.Status
+	}
+	return statuses
 }
