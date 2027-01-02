@@ -1,6 +1,7 @@
 package events
 
 import (
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -152,5 +153,27 @@ func TestEventStreamer_UnsubscribeConcurrent(t *testing.T) {
 
 	if got, ok := awaitDelivery(t, final, 200*time.Millisecond); !ok || got != "final" {
 		t.Fatalf("final subscriber did not receive: got=%v ok=%v", got, ok)
+	}
+}
+
+func TestEventStreamer_UnsubscribeReleasesPendingSends(t *testing.T) {
+	s := NewEventStreamer()
+	stalled := make(chan interface{})
+	s.Subscribe(stalled)
+	s.Subscribe(stalled)
+	before := runtime.NumGoroutine()
+
+	for i := 0; i < 100; i++ {
+		s.Publish(i)
+	}
+	s.Unsubscribe(stalled)
+
+	// Poll: released goroutines need a moment to exit.
+	deadline := time.Now().Add(2 * time.Second)
+	for runtime.NumGoroutine() > before {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d sends still blocked after Unsubscribe", runtime.NumGoroutine()-before)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
