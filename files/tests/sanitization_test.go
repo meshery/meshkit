@@ -365,3 +365,11 @@ func TestSanitizeFile_ValidIacExtensions_CompoundArchives(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizeFileUppercaseCompoundExtension(t *testing.T) {
+	data, err := os.ReadFile("./samples/valid.tar.gz")
+	assert.NoError(t, err)
+	result, err := files.SanitizeFile(data, "ARCHIVE.TAR.GZ", t.TempDir(), map[string]bool{".tar.gz": true})
+	assert.NoError(t, err)
+	assert.Equal(t, ".gz", result.FileExt)
+}
