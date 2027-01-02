@@ -37,6 +37,7 @@ func TestExtractCols(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewCSVParser() returned error: %v", err)
 		}
+		defer parser.Close()
 
 		cols, err := parser.ExtractCols(0)
 		if err != nil {
@@ -57,6 +58,7 @@ func TestExtractCols(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewCSVParser() returned error: %v", err)
 		}
+		defer parser.Close()
 
 		_, err = parser.ExtractCols(1)
 		if err == nil {
