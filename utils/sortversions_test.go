@@ -56,6 +56,25 @@ var testcases = []TestCases{
 		PassedArray:   []string{"v1.0.0-rc.2", "v1.0.0-rc.1", "v0.11.0-rc.1"},
 		ExpectedArray: []string{"v0.11.0-rc.1", "v1.0.0-rc.1", "v1.0.0-rc.2"},
 	},
+	{
+		// Regression test for #1554: build metadata digits must not affect precedence.
+		PassedArray:   []string{"v1.2.3+build45", "v1.2.4"},
+		ExpectedArray: []string{"v1.2.3+build45", "v1.2.4"},
+	},
+	{
+		PassedArray:   []string{"v1.2.4", "v1.2.3+build45"},
+		ExpectedArray: []string{"v1.2.3+build45", "v1.2.4"},
+	},
+	{
+		// Prerelease precedence stays intact while trailing build metadata is ignored.
+		PassedArray:   []string{"v1.2.3", "v1.2.3-rc.1+20130313144700"},
+		ExpectedArray: []string{"v1.2.3-rc.1+20130313144700", "v1.2.3"},
+	},
+	{
+		// Keywords or dots inside build metadata must not affect precedence.
+		PassedArray:   []string{"v1.2.3+stable", "v1.2.3+2013.03.13", "v1.2.4"},
+		ExpectedArray: []string{"v1.2.3+stable", "v1.2.3+2013.03.13", "v1.2.4"},
+	},
 }
 
 func TestSort(t *testing.T) {
