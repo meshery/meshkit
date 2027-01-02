@@ -220,12 +220,25 @@ func extractTarStream(path string, reader io.Reader, gzipped bool, limits Extrac
 	return nil
 }
 
+// typeGNUVolumeLabel is the entry that "tar --label" writes first. It names the
+// archive and holds no data. The archive/tar package has no constant for it.
+const typeGNUVolumeLabel = 'V'
+
 func extractTarEntry(ex *archiveExtractor, header *tar.Header, tarReader *tar.Reader) error {
 	mode := header.FileInfo().Mode()
 	switch header.Typeflag {
 	case tar.TypeDir:
 		return ex.writeDir(header.Name, mode)
 	case tar.TypeXGlobalHeader, tar.TypeXHeader:
+		return nil
+	case typeGNUVolumeLabel:
+		// The next header read would skip any data here without counting it
+		// against the limits. header.Size alone does not show that data: sparse
+		// PAX records can set it to 0 while the entry holds bytes. An empty entry
+		// is one whose first read ends at once.
+		if n, err := tarReader.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+			return ErrUnsafeArchiveEntry(header.Name, "a volume label entry must not carry data")
+		}
 		return nil
 	case tar.TypeReg, tar.TypeGNUSparse:
 		if header.Size > ex.limits.MaxFileSize {

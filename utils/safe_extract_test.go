@@ -85,14 +85,15 @@ func buildTarGz(t *testing.T, entries []tarSpec) string {
 		if mode == 0 {
 			mode = 0o644
 		}
+		holdsData := tf == tar.TypeReg || tf == typeGNUVolumeLabel
 		hdr := &tar.Header{Name: e.name, Mode: mode, Typeflag: tf, Linkname: e.linkname}
-		if tf == tar.TypeReg {
+		if holdsData {
 			hdr.Size = int64(len(e.body))
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			t.Fatal(err)
 		}
-		if tf == tar.TypeReg {
+		if holdsData {
 			if _, err := tw.Write([]byte(e.body)); err != nil {
 				t.Fatal(err)
 			}
@@ -504,6 +505,81 @@ func TestExtractTarSkipsGlobalHeader(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(dest, "ok.txt")); err != nil || string(got) != "ok" {
 		t.Fatalf("content = %q, err = %v", got, err)
+	}
+}
+
+// "tar --label" writes the archive's label as a first entry of type 'V'. It holds
+// no file, so it is skipped, and the files after it are extracted.
+func TestExtractTarSkipsGNUVolumeLabel(t *testing.T) {
+	dest := t.TempDir()
+	archive := buildTarGz(t, []tarSpec{
+		{name: "backup-label", typeflag: 'V'},
+		{name: "model.yaml", body: "kind: Model"},
+	})
+	if err := ExtractTarGz(dest, archive); err != nil {
+		t.Fatalf("a labelled archive was refused: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "backup-label")); !os.IsNotExist(err) {
+		t.Fatalf("the volume label was extracted as a file: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "model.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "kind: Model" {
+		t.Fatalf("model.yaml = %q", got)
+	}
+}
+
+// A real label is empty. One that claims data would be read past without being
+// counted against the extraction limits, so it is refused.
+func TestExtractTarRefusesVolumeLabelWithData(t *testing.T) {
+	archive := buildTarGz(t, []tarSpec{
+		{name: "backup-label", typeflag: 'V', body: "data"},
+		{name: "model.yaml", body: "kind: Model"},
+	})
+	err := ExtractTarGz(t.TempDir(), archive)
+	if err == nil || !strings.Contains(err.Error(), "must not carry data") {
+		t.Fatalf("want the label with data refused, got: %v", err)
+	}
+}
+
+// Sparse PAX records give the label a size of 0 while 512 bytes follow it.
+// tar.Writer does not write such records, so the blocks are laid out by hand.
+func TestExtractTarRefusesVolumeLabelWithHiddenData(t *testing.T) {
+	entry := func(name string, typeflag byte, body string) []byte {
+		block := make([]byte, 512)
+		copy(block[0:], name)
+		copy(block[100:], "0000644\x00")
+		copy(block[124:], fmt.Sprintf("%011o\x00", len(body)))
+		copy(block[148:], "        ")
+		block[156] = typeflag
+		copy(block[257:], "ustar\x0000")
+		sum := 0
+		for _, b := range block {
+			sum += int(b)
+		}
+		copy(block[148:], fmt.Sprintf("%06o\x00 ", sum))
+		data := make([]byte, (len(body)+511)/512*512)
+		copy(data, body)
+		return append(block, data...)
+	}
+	records := "12 size=512\n" +
+		"22 GNU.sparse.major=0\n" +
+		"22 GNU.sparse.minor=1\n" +
+		"26 GNU.sparse.numblocks=0\n" +
+		"25 GNU.sparse.realsize=0\n"
+	archive := entry("pax", tar.TypeXHeader, records)
+	archive = append(archive, entry("backup-label", typeGNUVolumeLabel, strings.Repeat("x", 512))...)
+	archive = append(archive, make([]byte, 1024)...)
+
+	header, err := tar.NewReader(bytes.NewReader(archive)).Next()
+	if err != nil || header.Typeflag != typeGNUVolumeLabel || header.Size != 0 {
+		t.Fatalf("the archive does not hold a label of size 0: header = %+v, err = %v", header, err)
+	}
+	err = ExtractTarStream(t.TempDir(), bytes.NewReader(archive), false, DefaultExtractLimits())
+	if err == nil || !strings.Contains(err.Error(), "must not carry data") {
+		t.Fatalf("want the label with hidden data refused, got: %v", err)
 	}
 }
 

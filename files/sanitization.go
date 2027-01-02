@@ -119,11 +119,13 @@ func GetFirstTopLevelDir(extractedPath string) (string, error) {
 	return extractedPath, nil
 }
 
-// SanitizeBundle extracts an archive and reports ext in FileExt, normalizing
-// .tar.gz to .gz and .tar.tgz to .tgz. Both .gz and .tgz indicate a gzip-compressed
-// tar stream even when fileName lacks the suffix. For .tar, the filename rules
-// of ExtractTar apply.
-func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (SanitizedFile, error) {
+// SanitizeBundle extracts an archive into a new directory under tempDir and reports ext in
+// FileExt, normalizing .tar.gz to .gz and .tar.tgz to .tgz. Both .gz and .tgz indicate a
+// gzip-compressed tar stream even when fileName lacks the suffix. For .tar, the filename
+// rules of ExtractTar apply. On success the caller owns the new directory (ExtractedContentPath
+// is inside it). On error SanitizeBundle removes the directory itself, because the caller is
+// not given its path.
+func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (_ SanitizedFile, err error) {
 	switch ext {
 	case ".tar.gz":
 		ext = ".gz"
@@ -136,6 +138,11 @@ func SanitizeBundle(data []byte, fileName string, ext string, tempDir string) (S
 	if err != nil {
 		return SanitizedFile{}, ErrFailedToExtractArchive(fileName, fmt.Errorf("Failed to create extraction directory %w", err))
 	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(outputDir)
+		}
+	}()
 
 	switch ext {
 
