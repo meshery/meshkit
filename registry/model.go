@@ -645,7 +645,7 @@ func GenerateComponentsFromPkg(pkg models.Package, compDirPath string, defVersio
 		comp.Model = meshmodel.ModelDefinitionToV1beta2(modelDef)
 
 		AssignDefaultsForCompDefs(&comp, &modelDef)
-		alreadyExists, err := comp.WriteComponentDefinition(compDirPath, "json")
+		alreadyExists, err := writeComponentDefinitionSafely(comp, compDirPath, "json")
 		if err != nil {
 			return 0, 0, err
 		}
@@ -679,15 +679,34 @@ func RateLimitArtifactHub() {
 	artifactHubCount++
 }
 func createVersionedDirectoryForModelAndComp(version, modelName, storeLocation string) (string, string, error) {
-	modelDirPath := filepath.Join(storeLocation, modelName, version, defVersion)
-	err := utils.CreateDirectory(modelDirPath)
+	modelDirPath, err := utils.SafeJoinComponents(storeLocation, modelName, version, defVersion)
 	if err != nil {
 		return "", "", err
 	}
+	if err := utils.CreateDirectory(modelDirPath); err != nil {
+		return "", "", err
+	}
 
-	compDirPath := filepath.Join(modelDirPath, "components")
+	compDirPath, err := utils.SafeJoinComponents(modelDirPath, "components")
+	if err != nil {
+		return "", "", err
+	}
 	err = utils.CreateDirectory(compDirPath)
 	return modelDirPath, compDirPath, err
+}
+
+// writeComponentDefinitionSafely validates comp.Component.Kind before calling
+// WriteComponentDefinition so a hostile kind cannot write outside compDirPath.
+func writeComponentDefinitionSafely(comp component.ComponentDefinition, compDirPath, fileType string) (bool, error) {
+	if comp.Component.Kind != "" {
+		if !utils.IsSafePathComponent(comp.Component.Kind) {
+			return false, utils.ErrUnsafeArchivePath(comp.Component.Kind, "unsafe component kind")
+		}
+		if _, err := utils.SafeJoinComponents(compDirPath, comp.Component.Kind+"."+fileType); err != nil {
+			return false, err
+		}
+	}
+	return comp.WriteComponentDefinition(compDirPath, fileType)
 }
 
 func writeModelDefToFileSystem(model *ModelCSV, version, modelDefPath string) (*_model.ModelDefinition, bool, error) {
@@ -1038,7 +1057,7 @@ func InvokeGenerationFromSheetWithOptions(wg *sync.WaitGroup, path string, model
 					comp.Model = meshmodel.ModelDefinitionToV1beta2(*modelDef)
 
 					AssignDefaultsForCompDefs(&comp, modelDef)
-					compAlreadyExist, writeErr := comp.WriteComponentDefinition(compDirPath, "json")
+					compAlreadyExist, writeErr := writeComponentDefinitionSafely(comp, compDirPath, "json")
 					if compAlreadyExist {
 						lengthOfComps--
 					}
@@ -1210,7 +1229,7 @@ func GenerateDefsForCoreRegistrant(model ModelCSV, ComponentCSVHelper *Component
 				}
 				componentDef.Status = &_status
 				componentDef.Model = meshmodel.ModelDefinitionToV1beta2(*modelDef)
-				alreadyExists, err = componentDef.WriteComponentDefinition(compDirPath, "json")
+				alreadyExists, err = writeComponentDefinitionSafely(componentDef, compDirPath, "json")
 				if err != nil {
 					err = ErrGenerateComponent(err, comp.Model, componentDef.DisplayName)
 					if LogError != nil {

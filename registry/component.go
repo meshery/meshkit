@@ -313,7 +313,11 @@ func (mch *ComponentCSVHelper) ParseComponentsSheet(modelName string) error {
 }
 
 func CreateComponentsMetadataAndCreateSVGsForMDXStyle(model ModelCSV, components []ComponentCSV, path, svgDir string) (string, error) {
-	err := os.MkdirAll(filepath.Join(path, svgDir), 0777)
+	svgBasePath, err := utils.SafeJoin(path, svgDir)
+	if err != nil {
+		return "", err
+	}
+	err = os.MkdirAll(svgBasePath, 0777)
 	if err != nil {
 		return "", err
 	}
@@ -333,30 +337,16 @@ func CreateComponentsMetadataAndCreateSVGsForMDXStyle(model ModelCSV, components
 		}
 
 		compName := utils.FormatName(manifests.FormatToReadableString(comp.Component))
+		if !utils.IsSafePathComponent(compName) {
+			return "", fmt.Errorf("unsafe component name %q for SVG write", compName)
+		}
 		colorIconDir := filepath.Join(svgDir, compName, "icons", "color")
 		whiteIconDir := filepath.Join(svgDir, compName, "icons", "white")
 
 		componentMetadata += fmt.Sprintf(componentTemplate, compName, fmt.Sprintf("%s/%s-color.svg", colorIconDir, compName), fmt.Sprintf("%s/%s-white.svg", whiteIconDir, compName), comp.Description)
 
-		// create color svg dir
-		err = os.MkdirAll(filepath.Join(path, colorIconDir), 0777)
-		if err != nil {
-			return "", err
-		}
-
-		// create white svg dir
-		err = os.MkdirAll(filepath.Join(path, whiteIconDir), 0777)
-		if err != nil {
-			return "", err
-		}
-
 		colorSVG, whiteSVG := getSVGForComponent(model, comp)
-		err = utils.WriteToFile(filepath.Join(path, colorIconDir, compName+"-color.svg"), colorSVG)
-		if err != nil {
-			return "", err
-		}
-		err = utils.WriteToFile(filepath.Join(path, whiteIconDir, compName+"-white.svg"), whiteSVG)
-		if err != nil {
+		if err := writeComponentSVGs(svgBasePath, compName, colorSVG, whiteSVG); err != nil {
 			return "", err
 		}
 	}
@@ -387,7 +377,8 @@ func CreateRelationshipsMetadata(model ModelCSV, relationships []RelationshipCSV
 }
 
 func CreateComponentsMetadataAndCreateSVGsForMDStyle(model ModelCSV, components []ComponentCSV, path, svgDir string) (string, error) {
-	err := os.MkdirAll(filepath.Join(path), 0777)
+	basePath := filepath.Clean(path)
+	err := os.MkdirAll(basePath, 0777)
 	if err != nil {
 		return "", err
 	}
@@ -400,35 +391,48 @@ func CreateComponentsMetadataAndCreateSVGsForMDStyle(model ModelCSV, components 
   description: %s`
 
 		compName := utils.FormatName(manifests.FormatToReadableString(comp.Component))
+		if !utils.IsSafePathComponent(compName) {
+			return "", fmt.Errorf("unsafe component name %q for SVG write", compName)
+		}
 		colorIconDir := filepath.Join(svgDir, compName, "icons", "color")
 		whiteIconDir := filepath.Join(svgDir, compName, "icons", "white")
 
 		componentMetadata += fmt.Sprintf(componentTemplate, compName, fmt.Sprintf("%s/%s-color.svg", colorIconDir, compName), fmt.Sprintf("%s/%s-white.svg", whiteIconDir, compName), comp.Description)
 
-		// create color svg dir
-		err = os.MkdirAll(filepath.Join(path, compName, "icons", "color"), 0777)
-		if err != nil {
-			return "", err
-		}
-
-		// create white svg dir
-		err = os.MkdirAll(filepath.Join(path, compName, "icons", "white"), 0777)
-		if err != nil {
-			return "", err
-		}
-
 		colorSVG, whiteSVG := getSVGForComponent(model, comp)
-		err = utils.WriteToFile(filepath.Join(path, compName, "icons", "color", compName+"-color.svg"), colorSVG)
-		if err != nil {
-			return "", err
-		}
-		err = utils.WriteToFile(filepath.Join(path, compName, "icons", "white", compName+"-white.svg"), whiteSVG)
-		if err != nil {
+		if err := writeComponentSVGs(basePath, compName, colorSVG, whiteSVG); err != nil {
 			return "", err
 		}
 	}
 
 	return componentMetadata, nil
+}
+
+func writeComponentSVGs(baseDir, compName, colorSVG, whiteSVG string) error {
+	for _, variant := range []struct {
+		dirName string
+		suffix  string
+		content string
+	}{
+		{dirName: "color", suffix: "-color.svg", content: colorSVG},
+		{dirName: "white", suffix: "-white.svg", content: whiteSVG},
+	} {
+		iconDir, err := utils.SafeJoinComponents(baseDir, compName, "icons", variant.dirName)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(iconDir, 0777); err != nil {
+			return err
+		}
+		iconPath, err := utils.SafeJoinComponents(iconDir, compName+variant.suffix)
+		if err != nil {
+			return err
+		}
+		if err := utils.WriteToFile(iconPath, variant.content); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m ComponentCSVHelper) Cleanup() error {

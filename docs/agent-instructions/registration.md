@@ -115,6 +115,13 @@ selected row, including the final row when filtering by model.
 Registration mutates asset references as part of ingestion: model and component SVG
 fields (color/white/complete SVGs) are written to the filesystem under the configured
 SVG base directory and the in-memory fields are replaced with file paths before
-persistence through `RegistryManager` (see `models/registration/svg_helper.go`). Code
-that inspects a `PackagingUnit` after registration sees file paths, not inline SVG
-content. Keep this in mind when adding fields that carry embedded assets.
+persistence through `RegistryManager` (see `models/registration/svg_helper.go`).
+`WriteAndReplaceSVGWithFileSystemPath` requires `dirname` and `filename` to be single
+safe path components (`utils.IsSafePathComponent` / `utils.SafeJoinComponents`)
+contained beneath `baseDir`; unsafe inputs are rejected without writing files and
+produce empty SVG paths (`models/registration/svg_helper_test.go`).
+Registry generation in `registry/` enforces the same single-component containment for
+versioned model/component directories, component definition filenames (`Kind`), and
+component icon writes (`registry/path_containment_test.go`). Code that inspects a
+`PackagingUnit` after registration sees file paths, not inline SVG content. Keep this
+in mind when adding fields that carry embedded assets.
