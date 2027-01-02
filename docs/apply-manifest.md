@@ -12,7 +12,8 @@ context remains active.
 For namespaced resources, create, update and delete use `ApplyOptions.Namespace`
 when it is nonempty. Otherwise, they use the namespace in the manifest.
 For example, setting `Namespace: "a"` and `Delete: true` deletes the resource
-in `a` even if the manifest specifies `default`.
+in `a` even if the manifest specifies `default`. Applying a cluster-scoped
+resource skips namespace creation.
 
 ## Server-Side Apply
 

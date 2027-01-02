@@ -128,7 +128,7 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 
 		// An explicit namespace takes precedence over the manifest namespace.
 		manifestNS, err := meta.NewAccessor().Namespace(object)
-		if err == nil && manifestNS != "" {
+		if helper.NamespaceScoped && err == nil && manifestNS != "" {
 			if options.Namespace != "" {
 				er := meta.NewAccessor().SetNamespace(object, options.Namespace)
 				if er != nil {
@@ -152,7 +152,7 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 			}
 		}
 		// Create namespace if it doesnt already exist (at most once per namespace in this ApplyManifest call)
-		if options.Namespace != "" && !options.Delete {
+		if helper.NamespaceScoped && options.Namespace != "" && !options.Delete {
 			if _, ok := ensuredNamespaces[options.Namespace]; !ok {
 				ensureNamespace := createNamespaceIfNotExist
 				if options.DryRun {
