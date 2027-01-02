@@ -114,6 +114,11 @@ func (rh *RegistrationHelper) register(pkg PackagingUnit) {
 	compModel := meshmodel.ModelDefinitionToV1beta2(model)
 	// 2. Register components
 	for _, comp := range pkg.Components {
+		if comp.Status == nil {
+			// status is optional in the component schema and defaults to enabled.
+			enabled := component.Enabled
+			comp.Status = &enabled
+		}
 		status := *comp.Status
 		if status == component.Ignored {
 			continue

@@ -94,3 +94,32 @@ func TestRegisterStoresOneModelRowForModelAndComponents(t *testing.T) {
 	assert.Equal(t, v1beta3.ModelSchemaVersion, string(cd.Model.SchemaVersion))
 	assert.Equal(t, "github", cd.Model.Registrant.Kind)
 }
+
+// A component definition may leave out its status, which defaults to enabled.
+// It is stored with that status, so the component filter returns it.
+func TestRegisterDefaultsMissingComponentStatusToEnabled(t *testing.T) {
+	db, err := database.New(database.Options{Engine: database.SQLITE, Filename: ":memory:"})
+	require.NoError(t, err)
+	rm, err := meshmodel.NewRegistryManager(&db)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		rm.Cleanup()
+		assert.NoError(t, db.DBClose())
+	})
+
+	pkg := identityTestPackage()
+	pkg.Components[0].Status = nil
+
+	errStore := &recordingErrStore{}
+	rh := NewRegistrationHelper(t.TempDir(), rm, errStore)
+	rh.register(pkg)
+	require.Empty(t, errStore.errs)
+
+	got, _, _, err := (&regv1beta1.ComponentFilter{Name: "Widget"}).Get(&db)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	cd, ok := got[0].(*component.ComponentDefinition)
+	require.True(t, ok)
+	require.NotNil(t, cd.Status)
+	assert.Equal(t, component.Enabled, *cd.Status)
+}
