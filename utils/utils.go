@@ -506,7 +506,7 @@ func IsInterfaceNil(val interface{}) bool {
 	}
 	value := reflect.ValueOf(val)
 	switch value.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice, reflect.UnsafePointer:
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice, reflect.UnsafePointer:
 		return value.IsNil()
 	default:
 		return false
