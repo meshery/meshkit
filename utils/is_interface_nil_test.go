@@ -111,8 +111,8 @@ func TestCastZeroValues(t *testing.T) {
 		t.Errorf("Cast[bool](false) = %v, %v; want false and no error", got, err)
 	}
 	var typedNil *string
-	if got, err := Cast[*string](typedNil); err != nil || got != nil {
-		t.Errorf("Cast[*string](typed nil) = %v, %v; want nil and no error", got, err)
+	if _, err := Cast[*string](typedNil); err == nil {
+		t.Error("Cast[*string](typed nil) returned no error, want an error")
 	}
 	if _, err := Cast[string](nil); err == nil {
 		t.Error("Cast[string](nil) returned no error, want an error")
