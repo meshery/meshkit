@@ -1,10 +1,13 @@
 package registry
 
 import (
+	"io"
 	"sync"
 	"testing"
 	"time"
 
+	log "github.com/sirupsen/logrus"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -154,4 +157,59 @@ func TestCloseLoggerWhenNoFilesOpen(t *testing.T) {
 	// After closing, files should still be nil
 	assert.Nil(t, logFile, "logFile should be nil after CloseLogger")
 	assert.Nil(t, errorLogFile, "errorLogFile should be nil after CloseLogger")
+}
+
+func TestSetupLogger(t *testing.T) {
+	restoreViper := func(t *testing.T) {
+		t.Helper()
+		prevSet := viper.IsSet("LOG_LEVEL")
+		prevVal := viper.Get("LOG_LEVEL")
+		t.Cleanup(func() {
+			if prevSet {
+				viper.Set("LOG_LEVEL", prevVal)
+				return
+			}
+			viper.Reset()
+		})
+	}
+
+	t.Run("debugLevel true sets DebugLevel even when LOG_LEVEL is unset", func(t *testing.T) {
+		restoreViper(t)
+		viper.Reset()
+
+		l := SetupLogger("test-debug-unset", true, io.Discard)
+		assert.Equal(t, log.DebugLevel, l.GetLevel())
+	})
+
+	t.Run("debugLevel true overrides configured LOG_LEVEL", func(t *testing.T) {
+		restoreViper(t)
+		viper.Set("LOG_LEVEL", int(log.ErrorLevel))
+
+		l := SetupLogger("test-debug-override", true, io.Discard)
+		assert.Equal(t, log.DebugLevel, l.GetLevel())
+	})
+
+	t.Run("debugLevel false respects configured LOG_LEVEL", func(t *testing.T) {
+		restoreViper(t)
+		viper.Set("LOG_LEVEL", int(log.ErrorLevel))
+
+		l := SetupLogger("test-configured-error", false, io.Discard)
+		assert.Equal(t, log.ErrorLevel, l.GetLevel())
+	})
+
+	t.Run("debugLevel false honors explicit LOG_LEVEL 0", func(t *testing.T) {
+		restoreViper(t)
+		viper.Set("LOG_LEVEL", int(log.PanicLevel))
+
+		l := SetupLogger("test-configured-panic", false, io.Discard)
+		assert.Equal(t, log.PanicLevel, l.GetLevel())
+	})
+
+	t.Run("debugLevel false defaults to InfoLevel when LOG_LEVEL is unset", func(t *testing.T) {
+		restoreViper(t)
+		viper.Reset()
+
+		l := SetupLogger("test-unset-default", false, io.Discard)
+		assert.Equal(t, log.InfoLevel, l.GetLevel())
+	})
 }

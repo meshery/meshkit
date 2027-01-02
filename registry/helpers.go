@@ -141,8 +141,11 @@ func GetIndexForRegisterCol(cols []string, shouldRegister string) int {
 
 // Initialize Meshkit Logger instance
 func SetupLogger(name string, debugLevel bool, output io.Writer) logger.Handler {
-	logLevel := viper.GetInt("LOG_LEVEL")
-	if !debugLevel {
+	logLevel := int(log.InfoLevel)
+	if viper.IsSet("LOG_LEVEL") {
+		logLevel = viper.GetInt("LOG_LEVEL")
+	}
+	if debugLevel {
 		logLevel = int(log.DebugLevel)
 	}
 	logger, err := logger.New(name, logger.Options{
