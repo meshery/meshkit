@@ -113,6 +113,15 @@ func TestSafeJoinComponents(t *testing.T) {
 			t.Errorf("SafeJoinComponents(%v) = %q, want error", bad, target)
 		}
 	}
+
+	outside := t.TempDir()
+	symlinkPath := filepath.Join(base, "linked-model")
+	if err := os.Symlink(outside, symlinkPath); err != nil {
+		t.Fatalf("os.Symlink: %v", err)
+	}
+	if target, err := SafeJoinComponents(base, "linked-model", "v1.0.0"); err == nil {
+		t.Errorf("SafeJoinComponents through symlink = %q, want error", target)
+	}
 }
 
 type tarSpec struct {

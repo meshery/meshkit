@@ -147,10 +147,57 @@ func SafeJoinComponents(baseDir string, components ...string) (string, error) {
 	if err != nil {
 		return "", ErrUnsafeArchivePath(target, fmt.Sprintf("cannot relate path to base directory: %v", err))
 	}
-	if rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	if !isContainedRel(rel) {
 		return "", ErrUnsafeArchivePath(target, "path resolves outside the base directory")
 	}
+
+	resolvedBase, err := resolveDeepestExisting(base)
+	if err != nil {
+		return "", ErrUnsafeArchivePath(base, fmt.Sprintf("cannot resolve base directory: %v", err))
+	}
+	resolvedTarget, err := resolveDeepestExisting(target)
+	if err != nil {
+		return "", ErrUnsafeArchivePath(target, fmt.Sprintf("cannot resolve target path: %v", err))
+	}
+	resolvedRel, err := filepath.Rel(resolvedBase, resolvedTarget)
+	if err != nil {
+		return "", ErrUnsafeArchivePath(target, fmt.Sprintf("cannot relate resolved path to base directory: %v", err))
+	}
+	if !isContainedRel(resolvedRel) {
+		return "", ErrUnsafeArchivePath(target, "path resolves via symlink outside the base directory")
+	}
 	return target, nil
+}
+
+func isContainedRel(rel string) bool {
+	return rel != "" && rel != "." && rel != ".." &&
+		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) &&
+		!filepath.IsAbs(rel)
+}
+
+// resolveDeepestExisting resolves symlinks on the deepest existing ancestor of p
+// and re-attaches any non-existent trailing path segments.
+func resolveDeepestExisting(p string) (string, error) {
+	cur := filepath.Clean(p)
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p), nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 // archiveExtractor writes archive entries beneath one destination directory.

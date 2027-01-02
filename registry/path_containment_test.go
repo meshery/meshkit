@@ -85,6 +85,24 @@ func TestWriteComponentDefinitionSafely_Containment(t *testing.T) {
 		_, err := os.Stat(filepath.Join(parent, "escaped.json"))
 		require.True(t, os.IsNotExist(err), "expected no file written outside compDir")
 	})
+
+	t.Run("empty component kind writes nothing and returns no error", func(t *testing.T) {
+		compDir := t.TempDir()
+		cd := component.ComponentDefinition{
+			SchemaVersion: v1beta3.ComponentSchemaVersion,
+			Version:       "v1.0.0",
+			Component: component.Component{
+				Kind:    "",
+				Version: "v1",
+			},
+		}
+		alreadyExists, err := writeComponentDefinitionSafely(cd, compDir, "json")
+		require.NoError(t, err)
+		require.False(t, alreadyExists)
+		entries, err := os.ReadDir(compDir)
+		require.NoError(t, err)
+		require.Empty(t, entries)
+	})
 }
 
 func TestCreateComponentsMetadataAndSVGs_Containment(t *testing.T) {

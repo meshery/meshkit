@@ -79,9 +79,11 @@ func writeSVGVariant(baseDir, dirname, filename, variant, svgContent string) (st
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = f.Close() }()
-
 	if _, err := f.WriteString(svgContent); err != nil {
+		_ = f.Close()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
 		return "", err
 	}
 	return getRelativePathForAPI(baseDir, filepath.Join(dirname, variant, filename+"-"+variant+".svg")), nil
