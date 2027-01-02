@@ -61,12 +61,7 @@ func createHelmChartContent(manifestContent, chartName, chartVersion string) (st
 	}
 
 	mesheryDir := filepath.Join(homeDir, ".meshery")
-	packageDir := filepath.Join(mesheryDir, "helm-packages")
 	tempDir := filepath.Join(mesheryDir, "tmp", "helm")
-
-	if err := os.MkdirAll(packageDir, 0755); err != nil {
-		return "", ErrCreateHelmChart(err, "creating package directory")
-	}
 
 	if err := os.MkdirAll(tempDir, 0755); err != nil {
 		return "", ErrCreateHelmChart(err, "creating temp directory")
@@ -124,7 +119,12 @@ func createHelmChartContent(manifestContent, chartName, chartVersion string) (st
 	}
 
 	packager := action.NewPackage()
-	packager.Destination = packageDir
+	// Package into this build directory, which is unique to this export and
+	// removed by the deferred cleanup above. A shared destination would make
+	// concurrent exports of the same chart name and version write, read and
+	// remove the same <name>-<version>.tgz, so one export could return another
+	// design chart.
+	packager.Destination = buildDir
 
 	packagedChartPath, err := packager.Run(chartSourcePath, nil)
 	if err != nil {
