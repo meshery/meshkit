@@ -81,6 +81,7 @@ func (mrh *RelationshipCSVHelper) ParseRelationshipsSheet(modelName string) erro
 	if err != nil {
 		return files.ErrFileRead(err)
 	}
+	defer func() { _ = csvReader.Close() }()
 
 	rowIndex := 3 //first 2 are headers
 	currentRow := rowIndex
