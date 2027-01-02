@@ -21,6 +21,7 @@ import (
 	connectionv1beta3 "github.com/meshery/schemas/models/v1beta3/connection"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -75,16 +76,54 @@ func (c *RegistryEntityCache) Set(f entity.Filter, value EntityCacheValue) {
 
 type Registry struct {
 	ID           core.Uuid
-	RegistrantID core.Uuid
-	Entity       core.Uuid
-	Type         entity.EntityType
+	RegistrantID core.Uuid         `gorm:"uniqueIndex:idx_registry_entity"`
+	Entity       core.Uuid         `gorm:"uniqueIndex:idx_registry_entity"`
+	Type         entity.EntityType `gorm:"uniqueIndex:idx_registry_entity"`
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 }
 
+
+ // removeDuplicateRegistryEntries keeps the oldest row for each registry link before
+ // AutoMigrate creates the composite unique index. This makes the index safe to add
+ // to databases that may already contain duplicates from earlier concurrent writes.
+func removeDuplicateRegistryEntries(db *gorm.DB) error {
+	if !db.Migrator().HasTable(&Registry{}) {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var entries []Registry
+		if err := tx.Order("created_at ASC").Order("id ASC").Find(&entries).Error; err != nil {
+			return err
+		}
+		type registryKey struct {
+			RegistrantID core.Uuid
+			Entity       core.Uuid
+			Type         entity.EntityType
+		}
+		seen := make(map[registryKey]struct{}, len(entries))
+		for _, entry := range entries {
+			key := registryKey{RegistrantID: entry.RegistrantID, Entity: entry.Entity, Type: entry.Type}
+			if _, exists := seen[key]; exists {
+				if err := tx.Delete(&Registry{}, "id = ?", entry.ID).Error; err != nil {
+					return err
+				}
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		return nil
+	})
+}
+
 // RegistryManager instance will expose methods for registry operations & sits between the database level operations and user facing API handlers.
 type RegistryManager struct {
-	db *database.Handler //This database handler will be used to perform queries inside the database
+	// registerMu serializes RegisterEntity calls made through this manager.
+	// It does not coordinate separate RegistryManager instances or other processes;
+	// cross-manager/process check-then-insert safety in the schemas Create helpers
+	// remains a separate concern for the meshery/schemas package.
+	registerMu sync.Mutex
+	db         *database.Handler //This database handler will be used to perform queries inside the database
 }
 
 // NewRegistryManager initializes the registry manager by creating appropriate tables.
@@ -92,6 +131,9 @@ type RegistryManager struct {
 func NewRegistryManager(db *database.Handler) (*RegistryManager, error) {
 	if db == nil {
 		return nil, fmt.Errorf("nil database handler")
+	}
+	if err := removeDuplicateRegistryEntries(db.DB); err != nil {
+		return nil, fmt.Errorf("remove duplicate registry entries before migration: %w", err)
 	}
 	rm := RegistryManager{
 		db: db,
@@ -123,39 +165,64 @@ func (rm *RegistryManager) Cleanup() {
 	)
 }
 func (rm *RegistryManager) RegisterEntity(h connectionv1beta3.Connection, en entity.Entity) (bool, bool, error) {
-	// The registrant/host is exposed as a v1beta3 connection, but it is a live
-	// connection persisted in the `connections` table (the table joined by
-	// GetRegistrants and the component filter). The v1beta3 ConnectionDefinition
-	// helpers target `connection_definition_dbs`, require a parent host id, and
-	// generate a random id - none of which fit a registrant. We therefore adapt
-	// the host to the v1beta1 connection and reuse its idempotent, content-addressed
-	// Create so repeated registrations of the same host reuse a single registrant row.
-	registrant := RegistrantHostToV1beta1(h)
-	registrantID, err := registrant.Create(rm.db)
+	rm.registerMu.Lock()
+	defer rm.registerMu.Unlock()
+	registrantFailed := false
+	entityFailed := false
+
+	err := rm.db.Transaction(func(tx *gorm.DB) error {
+		txDB := &database.Handler{
+			DB:    tx,
+			Mutex: rm.db.Mutex,
+		}
+		// The registrant/host is exposed as a v1beta3 connection, but it is a live
+		// connection persisted in the `connections` table (the table joined by
+		// GetRegistrants and the component filter). The v1beta3 ConnectionDefinition
+		// helpers target `connection_definition_dbs`, require a parent host id, and
+		// generate a random id - none of which fit a registrant. We therefore adapt
+		// the host to the v1beta1 connection and reuse its idempotent, content-addressed
+		// Create so repeated registrations of the same host reuse a single registrant row.
+		registrant := RegistrantHostToV1beta1(h)
+		registrantID, err := registrant.Create(txDB)
+		if err != nil {
+			registrantFailed = true
+			return err
+		}
+
+		entityID, err := en.Create(txDB, registrantID)
+		if err != nil {
+			entityFailed = true
+			return err
+		}
+
+		id, err := uuid.NewV4()
+		if err != nil {
+			return err
+		}
+
+		entry := Registry{
+			ID:           id,
+			RegistrantID: registrantID,
+			Entity:       entityID,
+			Type:         en.Type(),
+			CreatedAt:    time.Now(),
+			UpdatedAt:    time.Now(),
+		}
+
+		return tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{
+				{Name: "registrant_id"},
+				{Name: "entity"},
+				{Name: "type"},
+			},
+			DoNothing: true,
+		}).Create(&entry).Error
+	})
+
 	if err != nil {
-		return true, false, err
+		return registrantFailed, entityFailed, err
 	}
 
-	entityID, err := en.Create(rm.db, registrantID)
-	if err != nil {
-		return false, true, err
-	}
-	id, err := uuid.NewV4()
-	if err != nil {
-		return false, false, err
-	}
-	entry := Registry{
-		ID:           id,
-		RegistrantID: registrantID,
-		Entity:       entityID,
-		Type:         en.Type(),
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
-	}
-	err = rm.db.Create(&entry).Error
-	if err != nil {
-		return false, false, err
-	}
 	return false, false, nil
 }
 
@@ -367,7 +434,7 @@ func (rm *RegistryManager) GetEntities(f entity.Filter) ([]entity.Entity, int64,
 // ## Ownership and Responsibility:
 //   - **RegistryManager (`rm`)**: Owns the logic for retrieving entities from the source when a cache miss occurs.
 //   - **Caller Ownership of Cache**: The caller is responsible for providing and managing the `cache` instance.
-//     This function does *not* handle cache eviction, expiration, or memory constraints—those concerns must be managed externally.
+//     This function does *not* handle cache eviction, expiration, or memory constraints - those concerns must be managed externally.
 //
 // ## Parameters:
 // - `f entity.Filter`: The filter criteria used to retrieve entities.
