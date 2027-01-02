@@ -91,7 +91,9 @@ func (relationshipFilter *RelationshipFilter) Get(db *database.Handler) ([]entit
 	}
 
 	var count int64
-	finder.Count(&count)
+	if err := finder.Count(&count).Error; err != nil {
+		return nil, 0, 0, err
+	}
 
 	finder = finder.Offset(relationshipFilter.Offset)
 	if relationshipFilter.Limit != 0 {

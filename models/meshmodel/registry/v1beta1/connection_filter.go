@@ -99,7 +99,9 @@ func (cf *ConnectionFilter) Get(db *database.Handler) ([]entity.Entity, int64, i
 	}
 
 	var count int64
-	finder.Count(&count)
+	if err := finder.Count(&count).Error; err != nil {
+		return nil, 0, 0, err
+	}
 
 	finder = finder.Offset(cf.Offset)
 	if cf.Limit != 0 {
