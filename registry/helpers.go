@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -139,10 +140,20 @@ func GetIndexForRegisterCol(cols []string, shouldRegister string) int {
 	return shouldRegisterColIndex
 }
 
-// Initialize Meshkit Logger instance
+// SetupLogger initializes a Meshkit logger instance.
+// Log level precedence is: debugLevel=true (DebugLevel), then a valid
+// LOG_LEVEL in [PanicLevel, TraceLevel] (including explicit 0 and numeric
+// strings), and finally InfoLevel when LOG_LEVEL is unset, non-numeric, or
+// out of range.
 func SetupLogger(name string, debugLevel bool, output io.Writer) logger.Handler {
-	logLevel := viper.GetInt("LOG_LEVEL")
-	if !debugLevel {
+	logLevel := int(log.InfoLevel)
+	if viper.IsSet("LOG_LEVEL") {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(viper.GetString("LOG_LEVEL"))); err == nil &&
+			parsed >= int(log.PanicLevel) && parsed <= int(log.TraceLevel) {
+			logLevel = parsed
+		}
+	}
+	if debugLevel {
 		logLevel = int(log.DebugLevel)
 	}
 	logger, err := logger.New(name, logger.Options{
