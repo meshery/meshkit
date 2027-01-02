@@ -522,6 +522,21 @@ func TestGitWalkWithoutFileInterceptor(t *testing.T) {
 	}
 }
 
+func TestGitWalkRecursiveSymlinkedDirectoryWithoutFileInterceptor(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("committed symlinks are not checked out as links on Windows")
+	}
+	baseDir := t.TempDir()
+	repoPath := filepath.Join(baseDir, "owner", "linked")
+	createCommittedRepo(t, repoPath, map[string]string{"deploy/charts/app.yaml": "content"})
+	addCommittedSymlink(t, repoPath, "charts", "deploy/charts")
+
+	err := NewGit().BaseURL(fileBaseURL(baseDir)).Owner("owner").Repo("linked").Root("charts/**").Walk()
+	if err == nil || meshkiterrors.GetCode(err) != ErrCloningRepoCode {
+		t.Fatalf("expected a clone error for a recursive symlinked directory root, got %v", err)
+	}
+}
+
 func TestFileBaseURL(t *testing.T) {
 	// check that reserved characters like #, ?, and % are escaped properly
 	dirWithSpecialChars := filepath.Join(string(filepath.Separator)+"test", "dir#name", "sub?dir", "100%valid")

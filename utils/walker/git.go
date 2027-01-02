@@ -669,11 +669,6 @@ func (g *Git) readFile(f fs.FileInfo, clonePath, filePath string) error {
 	if f.Size() > g.maxFileSizeInBytes {
 		return ErrInvalidSizeFile(errors.New("File exceeding size limit"))
 	}
-	// A walk may register only a directory interceptor. Files then have nowhere
-	// to go and are skipped, as on the Trees route.
-	if g.fileInterceptor == nil {
-		return nil
-	}
 	filename, err := os.Open(filePath)
 	if err != nil {
 		return err
@@ -682,6 +677,9 @@ func (g *Git) readFile(f fs.FileInfo, clonePath, filePath string) error {
 	content, err := io.ReadAll(filename)
 	if err != nil {
 		return err
+	}
+	if g.fileInterceptor == nil {
+		return nil
 	}
 	err = g.fileInterceptor(File{
 		Name:    f.Name(),
