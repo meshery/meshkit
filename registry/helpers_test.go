@@ -5,8 +5,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meshery/schemas/models/v1beta1/model"
+	"github.com/meshery/schemas/models/v1beta3/component"
 	"github.com/stretchr/testify/assert"
 )
+
+func TestAssignDefaultsForCompDefs(t *testing.T) {
+	assert.NotPanics(t, func() { AssignDefaultsForCompDefs(nil, nil) })
+
+	existing := "#123456"
+	compDef := &component.ComponentDefinition{
+		Metadata: component.ComponentDefinition_Metadata{
+			Styles: &component.ComponentDefinition_Metadata_Styles{PrimaryColor: &existing},
+		},
+	}
+	modelDef := &model.ModelDefinition{
+		Metadata: &model.ModelDefinition_Metadata{
+			AdditionalProperties: map[string]any{"PrimaryColor": 42},
+		},
+	}
+	assert.NotPanics(t, func() { AssignDefaultsForCompDefs(compDef, modelDef) })
+	if assert.NotNil(t, compDef.Metadata.Styles.PrimaryColor) {
+		assert.Equal(t, existing, *compDef.Metadata.Styles.PrimaryColor)
+	}
+}
 
 func TestDefaultGenerationOptions(t *testing.T) {
 	opts := DefaultGenerationOptions()
