@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1589,17 +1590,26 @@ func TestKubernetesAndTimingCoverage(t *testing.T) {
 		t.Fatalf("expected ParseKubeStatusErr to include reason and cause details, got long=%v probable=%v remedy=%v", long, probable, remedy)
 	}
 
-	noCauseErr := &kubeerror.StatusError{
-		ErrStatus: v1.Status{
-			Status:  v1.StatusFailure,
-			Message: "service unavailable",
-			Reason:  v1.StatusReasonServiceUnavailable,
-			Code:    http.StatusServiceUnavailable,
-		},
-	}
-	_, long, probable, remedy = ParseKubeStatusErr(noCauseErr)
-	if len(long) != 1 || len(probable) != 2 || len(remedy) != 2 {
-		t.Fatalf("expected ParseKubeStatusErr to repeat reason guidance when no causes exist, got long=%v probable=%v remedy=%v", long, probable, remedy)
+	wantLong := []string{"[Status Code: 503] service unavailable"}
+	wantProbable := []string{"The service is currently unavailable"}
+	wantRemedy := []string{"The server is temporarily unable to handle requests. Try again later"}
+	for name, details := range map[string]*v1.StatusDetails{
+		"no details":             nil,
+		"details without causes": {Kind: "Pod"},
+	} {
+		noCauseErr := &kubeerror.StatusError{
+			ErrStatus: v1.Status{
+				Status:  v1.StatusFailure,
+				Message: "service unavailable",
+				Reason:  v1.StatusReasonServiceUnavailable,
+				Code:    http.StatusServiceUnavailable,
+				Details: details,
+			},
+		}
+		_, long, probable, remedy = ParseKubeStatusErr(noCauseErr)
+		if !slices.Equal(long, wantLong) || !slices.Equal(probable, wantProbable) || !slices.Equal(remedy, wantRemedy) {
+			t.Fatalf("%s: expected the reason guidance once, got long=%q probable=%q remedy=%q", name, long, probable, remedy)
+		}
 	}
 
 	var logBuffer bytes.Buffer
