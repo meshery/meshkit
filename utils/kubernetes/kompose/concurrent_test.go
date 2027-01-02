@@ -45,9 +45,8 @@ func TestConvertConcurrent(t *testing.T) {
 			}
 
 			want := map[string]string{
-				"Deployment":    name,
-				"Service":       name,
-				"NetworkPolicy": "meshery-default",
+				"Deployment": name,
+				"Service":    name,
 			}
 			got := make(map[string]string)
 			decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(result), 4096)

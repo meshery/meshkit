@@ -130,10 +130,9 @@ func Convert(dockerCompose DockerComposeFile) (result string, err error) {
 	}
 
 	ConvertOpt := client.ConvertOptions{
-		InputFiles:              []string{tempFilePath},
-		ToStdout:                false,
-		OutFile:                 resultFilePath,
-		GenerateNetworkPolicies: true,
+		InputFiles: []string{tempFilePath},
+		ToStdout:   false,
+		OutFile:    resultFilePath,
 	}
 
 	_, err = komposeClient.Convert(ConvertOpt)

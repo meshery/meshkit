@@ -1,6 +1,7 @@
 package kompose
 
 import (
+	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
@@ -55,5 +56,18 @@ func TestVersionCheck(t *testing.T) {
 				t.Errorf("versionCheck error = %v, want error %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// A NetworkPolicy from Kompose admits only the app's own pods, so it would
+// block the ports that the Compose file publishes.
+func TestConvertAddsNoNetworkPolicy(t *testing.T) {
+	emptyHome(t)
+	result, err := Convert(DockerComposeFile(webCompose))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(result, "kind: NetworkPolicy") || strings.Contains(result, "io.kompose.network/") {
+		t.Errorf("Convert restricted the network of the app:\n%s", result)
 	}
 }
