@@ -540,6 +540,9 @@ func (m ModelCSVHelper) Cleanup() error {
 	return nil
 }
 func AssignDefaultsForCompDefs(componentDef *component.ComponentDefinition, modelDef *_model.ModelDefinition) {
+	if componentDef == nil || modelDef == nil {
+		return
+	}
 	// Assign the status from the model to the component
 	compStatus := component.ComponentDefinitionStatus(modelDef.Status)
 	componentDef.Status = &compStatus
@@ -594,7 +597,29 @@ func AssignDefaultsForCompDefs(componentDef *component.ComponentDefinition, mode
 			if field := stylesValue.FieldByNameFunc(func(name string) bool {
 				return strings.EqualFold(k, name)
 			}); field.IsValid() && field.CanSet() {
-				switch field.Kind() {
+				targetType := field.Type()
+			if field.Kind() == reflect.Pointer {
+				targetType = targetType.Elem()
+			}
+			switch targetType.Kind() {
+			case reflect.String:
+				if _, ok := v.(string); !ok {
+					continue
+				}
+			case reflect.Float32:
+				if _, ok := v.(float64); !ok {
+					continue
+				}
+			case reflect.Int:
+				if _, ok := v.(int); !ok {
+					continue
+				}
+			default:
+				if !reflect.ValueOf(v).Type().AssignableTo(targetType) {
+					continue
+				}
+			}
+			switch field.Kind() {
 				case reflect.Pointer:
 					ptrType := field.Type().Elem()
 					val := reflect.New(ptrType).Elem()
