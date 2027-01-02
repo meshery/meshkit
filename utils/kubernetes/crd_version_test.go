@@ -71,6 +71,27 @@ func TestGetGVRForCustomResourcesUsesThePreferredVersion(t *testing.T) {
 			versions: `[{"name":"stable","served":true},{"name":"","served":true}]`,
 			want:     "stable",
 		},
+		{
+			// Azure Service Operator names its versions by date
+			name:     "newest date",
+			versions: `[{"name":"v1api20210401","served":true},{"name":"v1api20210401storage","served":true},{"name":"v1api20230101","served":true},{"name":"v1api20230101storage","served":true}]`,
+			want:     "v1api20230101",
+		},
+		{
+			name:     "stable date before a later preview",
+			versions: `[{"name":"v1api20220401","served":true},{"name":"v1api20240801preview","served":true}]`,
+			want:     "v1api20220401",
+		},
+		{
+			name:     "newest date is not served",
+			versions: `[{"name":"v1api20210401","served":true},{"name":"v1api20220401","served":true},{"name":"v1api20230101","served":false}]`,
+			want:     "v1api20220401",
+		},
+		{
+			name:     "newer date without the api prefix",
+			versions: `[{"name":"v1api20240901","served":true},{"name":"v20250601","served":true}]`,
+			want:     "v20250601",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

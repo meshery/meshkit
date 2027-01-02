@@ -4,9 +4,9 @@ import (
 	"context"
 
 	"github.com/meshery/meshkit/encoding"
+	"github.com/meshery/meshkit/internal/crdversion"
 	"github.com/meshery/meshkit/utils"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/rest"
 )
 
@@ -49,8 +49,8 @@ func GetAllCustomResourcesInCluster(ctx context.Context, client rest.Interface) 
 	return gvks, nil
 }
 
-// GetGVRForCustomResources returns the GroupVersionResource of a CRD in the
-// version Kubernetes prefers, see preferredVersion.
+// GetGVRForCustomResources returns the GroupVersionResource of a CRD in its
+// preferred version, see preferredVersion.
 func GetGVRForCustomResources(crd *CRDItem) *schema.GroupVersionResource {
 	return &schema.GroupVersionResource{
 		Group:    crd.Spec.Group,
@@ -59,20 +59,22 @@ func GetGVRForCustomResources(crd *CRDItem) *schema.GroupVersionResource {
 	}
 }
 
-// preferredVersion returns the served version with the highest Kubernetes
-// priority (v2, v1, v1beta2, v1beta1, v1alpha1), whatever the order of
-// spec.versions. component.Generate follows the same rule, so a resource found
-// through this version matches the component generated from the same CRD.
+// preferredVersion returns the served version with the highest priority,
+// whatever the order of spec.versions: v2, v1, v1beta2, v1beta1, v1alpha1, or
+// the newest stable date for versions named by date, such as Azure Service
+// Operator's. component.Generate ranks versions with the same
+// crdversion.Compare, so a resource found through this version matches the
+// component generated from the same CRD.
 //
 // The first version is used when none is served. As in Kubernetes, neither
-// "deprecated" nor "storage" changes the choice.
+// "deprecated" nor "storage: true" changes the choice.
 func preferredVersion(crd *CRDItem) string {
 	preferred := ""
 	for _, v := range crd.Spec.Versions {
 		if v.Name == "" || (v.Served != nil && !*v.Served) {
 			continue
 		}
-		if preferred == "" || version.CompareKubeAwareVersionStrings(v.Name, preferred) > 0 {
+		if preferred == "" || crdversion.Compare(v.Name, preferred) > 0 {
 			preferred = v.Name
 		}
 	}
