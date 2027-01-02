@@ -61,6 +61,10 @@ type Event struct {
 	// Severity A set of seven standard event levels.
 	Severity EventSeverity `db:"severity" json:"severity"`
 
+	// ShowInNotificationCenter controls notification eligibility. A nil value
+	// preserves the default for events recorded before this field existed.
+	ShowInNotificationCenter *bool `db:"show_in_notification_center" json:"showInNotificationCenter,omitempty" gorm:"column:show_in_notification_center"`
+
 	// Status Status for the event.
 	Status   EventStatus `db:"status" json:"status"`
 	SystemID SystemID    `db:"system_id" json:"systemId"`
@@ -116,6 +120,12 @@ type Event struct {
 	// ParentID is the W3C Trace Context parent-id of the sub-operation that
 	// emitted the event (16 lowercase hex).
 	ParentID *string `db:"parent_id" json:"parentId,omitempty" gorm:"column:parent_id"`
+}
+
+// ShouldShowInNotificationCenter reports whether the event is eligible for
+// notifications. A nil receiver or unset preference keeps the default visible.
+func (e *Event) ShouldShowInNotificationCenter() bool {
+	return e == nil || e.ShowInNotificationCenter == nil || *e.ShowInNotificationCenter
 }
 
 // EventSpecVersion is the schemas event construct's CloudEvents spec version.
