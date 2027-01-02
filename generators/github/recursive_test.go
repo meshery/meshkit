@@ -218,8 +218,8 @@ func TestRecursiveImportContinuesPastRejectedFiles(t *testing.T) {
 		Branch("master").
 		Root("/**").
 		AllowedExtensions([]string{".yaml", ".yml", ".json"}).
-		RegisterFileInterceptor(fileInterceptor(&manifest, workDir)).
-		RegisterDirInterceptor(dirInterceptor(&manifest, true))
+		RegisterFileInterceptor(fileInterceptor(newManifestSink(&manifest), workDir)).
+		RegisterDirInterceptor(dirInterceptor(newManifestSink(&manifest), true))
 
 	if err := walkerInst.Walk(); err != nil {
 		t.Fatalf("Recursive import failed on files the interceptor rejected: %v", err)
@@ -287,8 +287,8 @@ func TestRecursiveImportContinuesPastRejectedDirectories(t *testing.T) {
 		Branch("master").
 		Root("/**").
 		AllowedExtensions([]string{".yaml", ".yml", ".json"}).
-		RegisterFileInterceptor(fileInterceptor(&manifest, workDir)).
-		RegisterDirInterceptor(dirInterceptor(&manifest, true))
+		RegisterFileInterceptor(fileInterceptor(newManifestSink(&manifest), workDir)).
+		RegisterDirInterceptor(dirInterceptor(newManifestSink(&manifest), true))
 
 	if err := walkerInst.Walk(); err != nil {
 		t.Fatalf("Recursive import failed on a directory the interceptor rejected: %v", err)
@@ -354,8 +354,8 @@ func TestRecursiveImportUnpacksDefaultArchiveInput(t *testing.T) {
 		Branch("master").
 		Root("/**").
 		AllowedExtensions([]string{".yaml", ".yml", ".json", ".tgz", ".tar.gz", ".zip"}).
-		RegisterFileInterceptor(fileInterceptor(&manifest, workDir)).
-		RegisterDirInterceptor(dirInterceptor(&manifest, true))
+		RegisterFileInterceptor(fileInterceptor(newManifestSink(&manifest), workDir)).
+		RegisterDirInterceptor(dirInterceptor(newManifestSink(&manifest), true))
 
 	if err := walkerInst.Walk(); err != nil {
 		t.Fatalf("Recursive import failed on a chart archive: %v", err)
@@ -391,7 +391,7 @@ func TestDirInterceptorSkipsProcessedHelmChartWhenRecursive(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			interceptor := dirInterceptor(io.Discard, tt.recursive)
+			interceptor := dirInterceptor(newManifestSink(io.Discard), tt.recursive)
 			err := interceptor(walker.Directory{Name: filepath.Base(tt.path), Path: tt.path})
 			if tt.wantSkip {
 				if !errors.Is(err, filepath.SkipDir) {

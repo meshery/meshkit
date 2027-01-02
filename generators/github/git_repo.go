@@ -2,12 +2,14 @@ package github
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/meshery/meshkit/generators/models"
 	"github.com/meshery/meshkit/utils"
@@ -51,14 +53,15 @@ func (gr GitRepo) GetContent() (models.Package, error) {
 	defer func() { _ = os.RemoveAll(workDir) }()
 
 	var manifest bytes.Buffer
+	sink := newManifestSink(&manifest)
 	gw := gitWalker.
 		Owner(owner).
 		Repo(repo).
 		Branch(branch).
 		MaxDepth(gr.MaxDepth).
 		AllowedExtensions(gr.Extensions).
-		RegisterFileInterceptor(fileInterceptor(&manifest, workDir)).
-		RegisterDirInterceptor(dirInterceptor(&manifest, gr.Recursive))
+		RegisterFileInterceptor(fileInterceptor(sink, workDir)).
+		RegisterDirInterceptor(dirInterceptor(sink, gr.Recursive))
 
 	effectiveRoot := root
 	if gr.Recursive {
@@ -108,13 +111,62 @@ func (gr GitRepo) ExtractRepoDetailsFromSourceURL() (owner, repo, branch, root s
 	return gr.extractRepoDetailsFromSourceURL()
 }
 
-func fileInterceptor(w io.Writer, workDir string) walker.FileInterceptor {
+// manifestSink collects the manifests the walk's interceptors produce into
+// one writer.
+//
+// In its default, non-recursive mode the git walker calls the directory
+// interceptor from one goroutine per directory under the root, while the
+// file interceptor runs on the walk's own goroutine, so several interceptors
+// can be converting at once. A conversion writes each chart in several Write
+// calls, and the writer (a bytes.Buffer) is not safe for concurrent use, so
+// writing to it directly lets the manifests of different directories
+// interleave. Each interceptor therefore converts into a buffer of its own
+// and appends it to the shared writer whole, under the lock.
+type manifestSink struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func newManifestSink(w io.Writer) *manifestSink {
+	return &manifestSink{w: w}
+}
+
+// collect runs convert against a private buffer and then appends whatever it
+// wrote to the shared writer in one piece.
+//
+// Output written before convert fails is still appended, as it was when
+// interceptors wrote to the shared writer directly. In non-recursive mode the
+// walker only logs an interceptor's error and the walk still succeeds, so this
+// is what keeps the valid manifests of a source that also holds a broken one:
+// an archive with one malformed YAML file still yields the CRDs from its other
+// files. The conversions write whole YAML documents, each set off by a "---"
+// separator, and the private buffer cannot fail a write, so what is appended
+// always ends on a document boundary.
+//
+// If both convert and the append fail, both errors are returned.
+func (s *manifestSink) collect(convert func(io.Writer) error) error {
+	var buf bytes.Buffer
+	err := convert(&buf)
+	if buf.Len() > 0 {
+		s.mu.Lock()
+		_, werr := s.w.Write(buf.Bytes())
+		s.mu.Unlock()
+		if werr != nil {
+			err = errors.Join(err, werr)
+		}
+	}
+	return err
+}
+
+func fileInterceptor(sink *manifestSink, workDir string) walker.FileInterceptor {
 	return func(file walker.File) error {
 		unpackDir, err := os.MkdirTemp(workDir, "file-")
 		if err != nil {
 			return utils.ErrCreateDir(err, workDir)
 		}
-		return ProcessContent(w, unpackDir, file.Path)
+		return sink.collect(func(w io.Writer) error {
+			return ProcessContent(w, unpackDir, file.Path)
+		})
 	}
 }
 
@@ -128,9 +180,14 @@ func fileInterceptor(w io.Writer, workDir string) walker.FileInterceptor {
 // processed chart directory with filepath.SkipDir stops that descent. The flag is
 // false for a non-recursive walk, where the walker never visits the chart's
 // contents anyway and filepath.SkipDir would be a misuse of the error channel.
-func dirInterceptor(w io.Writer, skipProcessedCharts bool) walker.DirInterceptor {
+//
+// The conversion goes through sink, so a chart's output reaches the shared
+// manifest whole even when several directories are converted at once.
+func dirInterceptor(sink *manifestSink, skipProcessedCharts bool) walker.DirInterceptor {
 	return func(d walker.Directory) error {
-		err := helm.ConvertToK8sManifest(d.Path, "", w)
+		err := sink.collect(func(w io.Writer) error {
+			return helm.ConvertToK8sManifest(d.Path, "", w)
+		})
 		if err != nil {
 			return err
 		}
