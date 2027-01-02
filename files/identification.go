@@ -263,6 +263,7 @@ func ParseFileAsKubernetesManifest(file SanitizedFile) ([]runtime.Object, error)
 				return nil, fmt.Errorf("Failed to decode YAML into Kubernetes object \n %v", utils.TruncateErrorMessage(err, 20))
 			}
 			objects = append(objects, unstructuredObj)
+			continue
 		}
 
 		objects = append(objects, obj)
