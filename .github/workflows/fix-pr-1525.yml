@@ -1,0 +1,45 @@
+name: fix-pr-1525
+on:
+  push:
+    paths: ['.github/workflows/fix-pr-1525.yml']
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eux
+          git config user.name 'Habeeb Babasulaiman'
+          git config user.email '132364308+FreemanBoss@users.noreply.github.com'
+          git remote add upstream https://github.com/meshery/meshkit.git
+          git fetch upstream master
+          BASE=$(git merge-base HEAD upstream/master)
+          git reset --soft "$BASE"
+          rm .github/workflows/fix-pr-1525.yml
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('utils/utils.go'); s=p.read_text()
+          s=s.replace('; if hostname == "" { return location }', '\n\tif hostname == "" {\n\t\treturn location\n\t}')
+          p.write_text(s)
+          p=pathlib.Path('utils/utils_test.go'); s=p.read_text()
+          s=s.replace('"example.com"}, {', '"example.com"},\n\t\t{')
+          p.write_text(s)
+          PY
+          gofmt -w utils/utils.go utils/utils_test.go
+          test -z "$(gofmt -l utils/utils.go utils/utils_test.go)"
+          go test ./utils/ -run TestExtractDomainFromURL -count=1
+          git add -A; git diff --cached --stat
+          git commit -s -m '[utils] Fix ExtractDomainFromURL for public suffixes, IPs and localhost'
+          git rebase upstream/master
+          go test ./utils/ -run TestExtractDomainFromURL -count=1
+          git log --format='%H %an <%ae>%n%B' -1
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:patch-3
