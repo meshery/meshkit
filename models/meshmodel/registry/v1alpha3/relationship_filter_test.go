@@ -35,20 +35,28 @@ func TestRelationshipFilterUsesTheStatusOfTheRelationship(t *testing.T) {
 		}).Error)
 		prefix := string(modelStatus) + " model, "
 		add(modelID, prefix+"no status", nil)
-		for _, status := range []relationship.RelationshipDefinitionStatus{"", "enabled", "disabled", "ignored"} {
+		for _, status := range []relationship.RelationshipDefinitionStatus{
+			"", relationship.Enabled, relationship.Approved, relationship.Ignored, relationship.Pending, relationship.Deleted,
+			// Not in the schema, but azure-documentdb v2.14.0 ships a relationship with this status.
+			"disabled",
+		} {
 			add(modelID, prefix+"status "+string(status), &status)
 		}
 	}
 
+	enabled := []string{"enabled model, no status", "enabled model, status ", "enabled model, status enabled", "enabled model, status approved"}
 	for _, tt := range []struct {
 		status string
 		want   []string
 	}{
-		{"", []string{"enabled model, no status", "enabled model, status ", "enabled model, status enabled"}},
-		{"enabled", []string{"enabled model, no status", "enabled model, status ", "enabled model, status enabled"}},
-		{"disabled", []string{"enabled model, status disabled"}},
+		{"", enabled},
+		{"enabled", enabled},
+		{"approved", []string{"enabled model, status approved"}},
 		{"ignored", []string{"enabled model, status ignored"}},
-		{"pending", []string{}},
+		{"pending", []string{"enabled model, status pending"}},
+		{"deleted", []string{"enabled model, status deleted"}},
+		{"disabled", []string{"enabled model, status disabled"}},
+		{"unknown", []string{}},
 	} {
 		t.Run("status "+tt.status, func(t *testing.T) {
 			entities, count, _, err := (&RelationshipFilter{Status: tt.status}).Get(&db)
