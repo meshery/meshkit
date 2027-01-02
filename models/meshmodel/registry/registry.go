@@ -76,11 +76,44 @@ func (c *RegistryEntityCache) Set(f entity.Filter, value EntityCacheValue) {
 
 type Registry struct {
 	ID           core.Uuid
-	RegistrantID core.Uuid
-	Entity       core.Uuid
-	Type         entity.EntityType
+	RegistrantID core.Uuid         `gorm:"uniqueIndex:idx_registry_entity"`
+	Entity       core.Uuid         `gorm:"uniqueIndex:idx_registry_entity"`
+	Type         entity.EntityType `gorm:"uniqueIndex:idx_registry_entity"`
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+
+ // removeDuplicateRegistryEntries keeps the oldest row for each registry link before
+ // AutoMigrate creates the composite unique index. This makes the index safe to add
+ // to databases that may already contain duplicates from earlier concurrent writes.
+func removeDuplicateRegistryEntries(db *gorm.DB) error {
+	if !db.Migrator().HasTable(&Registry{}) {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var entries []Registry
+		if err := tx.Order("created_at ASC").Order("id ASC").Find(&entries).Error; err != nil {
+			return err
+		}
+		type registryKey struct {
+			RegistrantID core.Uuid
+			Entity       core.Uuid
+			Type         entity.EntityType
+		}
+		seen := make(map[registryKey]struct{}, len(entries))
+		for _, entry := range entries {
+			key := registryKey{RegistrantID: entry.RegistrantID, Entity: entry.Entity, Type: entry.Type}
+			if _, exists := seen[key]; exists {
+				if err := tx.Delete(&Registry{}, "id = ?", entry.ID).Error; err != nil {
+					return err
+				}
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		return nil
+	})
 }
 
 // RegistryManager instance will expose methods for registry operations & sits between the database level operations and user facing API handlers.
@@ -94,6 +127,9 @@ type RegistryManager struct {
 func NewRegistryManager(db *database.Handler) (*RegistryManager, error) {
 	if db == nil {
 		return nil, fmt.Errorf("nil database handler")
+	}
+	if err := removeDuplicateRegistryEntries(db.DB); err != nil {
+		return nil, fmt.Errorf("remove duplicate registry entries before migration: %w", err)
 	}
 	rm := RegistryManager{
 		db: db,
@@ -169,7 +205,14 @@ func (rm *RegistryManager) RegisterEntity(h connectionv1beta3.Connection, en ent
 			UpdatedAt:    time.Now(),
 		}
 
-		return tx.Create(&entry).Error
+		return tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{
+				{Name: "registrant_id"},
+				{Name: "entity"},
+				{Name: "type"},
+			},
+			DoNothing: true,
+		}).Create(&entry).Error
 	})
 
 	if err != nil {

@@ -484,3 +484,46 @@ func TestRegisterEntityConcurrentCalls(t *testing.T) {
 	require.NoError(t, db.Model(&Registry{}).Count(&registryCount).Error)
 	assert.Equal(t, int64(workers), registryCount)
 }
+
+
+func TestNewRegistryManagerDeduplicatesExistingRegistryRows(t *testing.T) {
+	db, err := database.New(database.Options{
+		Engine:   database.SQLITE,
+		Filename: ":memory:",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.DBClose()) })
+
+	registrantID := uuid.Must(uuid.NewV4())
+	entityID := uuid.Must(uuid.NewV4())
+	firstID := uuid.Must(uuid.NewV4())
+	secondID := uuid.Must(uuid.NewV4())
+
+	require.NoError(t, db.Exec(`
+		CREATE TABLE registries (
+			id text PRIMARY KEY,
+			registrant_id text NOT NULL,
+			entity text NOT NULL,
+			type text NOT NULL,
+			created_at datetime,
+			updated_at datetime
+		)
+	`).Error)
+	require.NoError(t, db.Exec(`
+		INSERT INTO registries (id, registrant_id, entity, type, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)
+	`,
+		firstID.String(), registrantID.String(), entityID.String(), string(entity.Model), "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z",
+		secondID.String(), registrantID.String(), entityID.String(), string(entity.Model), "2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z",
+	).Error)
+
+	rm, err := NewRegistryManager(&db)
+	require.NoError(t, err)
+	t.Cleanup(rm.Cleanup)
+
+	var rows []Registry
+	require.NoError(t, db.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	assert.Equal(t, firstID, rows[0].ID)
+	assert.True(t, db.Migrator().HasIndex(&Registry{}, "idx_registry_entity"))
+}
