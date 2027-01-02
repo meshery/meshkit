@@ -126,10 +126,10 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 			return err
 		}
 
-		// Default to namespace from the UI. If no namespace is passed, use the namespace used in the manifest.
-		val, err := meta.NewAccessor().Namespace(object)
-		if err == nil && len(val) > 1 {
-			if len(options.Namespace) > 1 {
+		// An explicit namespace takes precedence over the manifest namespace.
+		manifestNS, err := meta.NewAccessor().Namespace(object)
+		if err == nil && manifestNS != "" {
+			if options.Namespace != "" {
 				er := meta.NewAccessor().SetNamespace(object, options.Namespace)
 				if er != nil {
 					if recvOptions.IgnoreErrors {
@@ -139,7 +139,7 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 					return er
 				}
 			} else {
-				options.Namespace = val
+				options.Namespace = manifestNS
 			}
 		}
 

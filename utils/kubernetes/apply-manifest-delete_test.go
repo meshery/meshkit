@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -80,28 +81,45 @@ func TestApplyManifestDeletesTheDependentsOfAnObject(t *testing.T) {
 // namespace was removed would leave an empty namespace behind. Applying one
 // still has to, because the API server refuses resources in a missing namespace.
 func TestApplyManifestCreatesTheNamespaceOnlyWhenApplying(t *testing.T) {
-	const configMap = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: team-a\n"
+	const configMap = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: %s\n"
 
 	tests := map[string]struct {
+		manifestNS    string
 		namespaces    []string // in the cluster beforehand
 		options       ApplyOptions
 		wantCreated   []string
 		wantConfigMap string // the ConfigMap request that must be made
 	}{
 		"delete from a missing namespace": {
+			manifestNS:    "team-a",
 			options:       ApplyOptions{Delete: true},
 			wantConfigMap: "DELETE /api/v1/namespaces/team-a/configmaps/settings",
 		},
 		"delete from a missing namespace set in the options": {
+			manifestNS:    "team-a",
 			options:       ApplyOptions{Delete: true, Namespace: "team-b"},
 			wantConfigMap: "DELETE /api/v1/namespaces/team-b/configmaps/settings",
 		},
+		"delete with a single-character namespace override": {
+			manifestNS:    "default",
+			namespaces:    []string{"default", "a"},
+			options:       ApplyOptions{Delete: true, Namespace: "a"},
+			wantConfigMap: "DELETE /api/v1/namespaces/a/configmaps/settings",
+		},
+		"delete using a single-character manifest namespace": {
+			manifestNS:    "a",
+			namespaces:    []string{"a"},
+			options:       ApplyOptions{Delete: true},
+			wantConfigMap: "DELETE /api/v1/namespaces/a/configmaps/settings",
+		},
 		"delete from an existing namespace": {
+			manifestNS:    "team-a",
 			namespaces:    []string{"team-a"},
 			options:       ApplyOptions{Delete: true},
 			wantConfigMap: "DELETE /api/v1/namespaces/team-a/configmaps/settings",
 		},
 		"apply to a missing namespace": {
+			manifestNS:    "team-a",
 			wantCreated:   []string{"team-a"},
 			wantConfigMap: "POST /api/v1/namespaces/team-a/configmaps",
 		},
@@ -173,7 +191,8 @@ func TestApplyManifestCreatesTheNamespaceOnlyWhenApplying(t *testing.T) {
 			}
 
 			client := &Client{RestConfig: config, KubeClient: clientset}
-			if err := client.ApplyManifest([]byte(configMap), tt.options); err != nil {
+			manifest := fmt.Appendf(nil, configMap, tt.manifestNS)
+			if err := client.ApplyManifest(manifest, tt.options); err != nil {
 				t.Errorf("ApplyManifest() = %v, want nil", err)
 			}
 
