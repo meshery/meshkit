@@ -40,6 +40,7 @@ func (mf *ModelFilter) Create(m map[string]interface{}) {
 	if m == nil {
 		return
 	}
+	mf.Name = ""
 	name, ok := m["name"].(string)
 	if !ok {
 		return
