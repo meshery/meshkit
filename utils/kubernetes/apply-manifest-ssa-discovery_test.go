@@ -164,7 +164,7 @@ func testSSARefreshAfterCRD(t *testing.T, cancelDiscovery bool, partial bool, mo
 	}))
 	t.Cleanup(server.Close)
 
-	restConfig := rest.Config{Host: server.URL}
+	restConfig := rest.Config{Host: server.URL, QPS: -1}
 	kubeClient, err := kubernetes.NewForConfig(&restConfig)
 	if err != nil {
 		t.Fatalf("building clientset: %v", err)
