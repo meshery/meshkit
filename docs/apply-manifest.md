@@ -12,8 +12,9 @@ context remains active.
 For namespaced resources, create, update and delete use `ApplyOptions.Namespace`
 when it is nonempty. Otherwise, they use the namespace in the manifest.
 For example, setting `Namespace: "a"` and `Delete: true` deletes the resource
-in `a` even if the manifest specifies `default`. Applying a cluster-scoped
-resource skips namespace creation.
+in `a` even if the manifest specifies `default`. For creates and updates, MeshKit
+attempts to create the namespace if it is missing. Deletes and operations
+on cluster-scoped resources skip namespace creation.
 
 ## Server-Side Apply
 

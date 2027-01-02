@@ -40,10 +40,7 @@ type ApplyOptions struct {
 }
 
 // ApplyManifest applies, updates or deletes resources as specified in ApplyOptions.
-// The namespace specified in ApplyOptions is used, if no namespace is specified then
-// the namespace from manifest is used.
-// If the namespace does not exist, it is created when the credentials allow it,
-// unless ApplyOptions.Delete is set.
+// See docs/apply-manifest.md for namespace selection and creation rules.
 // Credentials that cannot create namespaces are still allowed through, and the
 // resource operation reports whether they can act inside the namespace.
 // An update that changes an immutable field returns the API server's error,
