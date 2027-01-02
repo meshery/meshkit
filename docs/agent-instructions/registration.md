@@ -116,5 +116,12 @@ Registration mutates asset references as part of ingestion: model and component 
 fields (color/white/complete SVGs) are written to the filesystem under the configured
 SVG base directory and the in-memory fields are replaced with file paths before
 persistence through `RegistryManager` (see `models/registration/svg_helper.go`). Code
-that inspects a `PackagingUnit` after registration sees file paths, not inline SVG
-content. Keep this in mind when adding fields that carry embedded assets.
+that inspects a `PackagingUnit` after registration should expect file paths rather than
+inline SVG content. Keep this in mind when adding fields that carry embedded assets.
+
+The directory and file names come from model and component names in the imported
+package, so SVG writes are confined: each name must be a single path segment, and each
+target must resolve, including through symlinks, inside the SVG base directory. A write
+that fails either check is skipped and reported on stdout, and registration continues.
+The skipped variant and any after it get an empty path. That empty value replaces the
+inline SVG, except for a model's `SvgComplete`, which keeps its inline content.
