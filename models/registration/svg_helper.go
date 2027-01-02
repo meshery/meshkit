@@ -11,6 +11,11 @@ import (
 
 var UISVGPaths = make([]string, 1)
 
+// WriteAndReplaceSVGWithFileSystemPath writes non-empty model or component SVG
+// variants beneath baseDir/<dirname>/<variant>/<filename>-<variant>.svg and
+// returns their API paths. It validates dirname and filename as single safe
+// path components contained under baseDir, returning empty paths on unsafe
+// inputs without writing files.
 func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string, baseDir, dirname, filename string, isModel bool) (svgColorPath, svgWhitePath, svgCompletePath string) {
 	filename = strings.ToLower(filename)
 	if !utils.IsSafePathComponent(dirname) || !utils.IsSafePathComponent(filename) {
