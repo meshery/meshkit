@@ -332,7 +332,8 @@ func (e *EventStreamer) Unsubscribe(ch chan interface{})
 `EventStreamer` is a thin, lock-protected fan-out. `Subscribe` appends a
 caller-owned channel to a slice. `Publish` holds a mutex while spawning one goroutine per subscriber to
 send the event. `Unsubscribe` removes every occurrence of the channel
-from the slice and cancels its pending sends.
+from the slice and releases its pending sends; a pending send may still
+deliver if the channel is ready.
 
 The semantics that matter for callers:
 
@@ -340,7 +341,7 @@ The semantics that matter for callers:
   fully detached after a single `Unsubscribe`. Callers that want
   "unsubscribe exactly one logical subscription" must track counts
   themselves.
-- **Subscribe must complete before Publish to be guaranteed delivery.**
+- **Subscribe before Publish to be eligible for delivery.**
   The fan-out is best-effort — if a publish runs while you are still
   inside `go Subscribe(ch)`, your channel is not yet registered and
   loses the message. Subscribe synchronously to close the race; this is
@@ -612,7 +613,7 @@ A correctly behaved subscriber/producer pair satisfies:
 | Panic: send on closed channel | Channel closed while a `Publish` sender goroutine was mid-flight | Don't close subscriber channels handed to `EventStreamer` while senders may still run |
 | SSE clients hung after `Ctrl-C` on the publisher | A subscriber buffer filled and pinned the per-publish goroutines | Increase buffer or actively drain inside the subscriber loop |
 | GraphQL subscription stops delivering after one event | `eventsChan` send blocked because the consumer stopped reading; surrounding goroutine wedged on the unbuffered output | Make the GraphQL output channel buffered or read promptly |
-| `EventsBuffer.Publish` blocking the producer | Should not happen — `Publish` is non-blocking. If it does, you're calling `Subscribe` on an unbuffered channel | Always buffer the channel passed to `Subscribe` |
+| `EventsBuffer.Publish` blocking the producer | `Publish` waits for the subscriber-list mutex, not for channel sends | Investigate contention around subscription operations |
 | Events visible in DB but never on the live stream | Producer published *before* persist, then process exited | Always persist first, publish second |
 
 ---
