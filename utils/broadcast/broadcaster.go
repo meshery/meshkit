@@ -43,13 +43,17 @@ type broadcaster struct {
 // The Broadcaster interface describes the main entry points to
 // broadcasters.
 type Broadcaster interface {
-	// Register a new channel to receive broadcasts
+	// Register a new channel to receive broadcasts. Delivery is best effort: a
+	// message is dropped for a channel that can't take it right away, so use a
+	// channel with enough buffer for the bursts you expect.
 	Register(chan<- BroadcastMessage)
 	// Unregister a channel so that it no longer receives broadcasts.
 	Unregister(chan<- BroadcastMessage)
 	// Shut this broadcaster down.
 	Close() error
-	// Submit a new object to all subscribers
+	// Submit a new object to all subscribers. Delivery is best effort: a
+	// subscriber whose channel is full, or unbuffered and not being read, misses
+	// the message.
 	Submit(BroadcastMessage)
 }
 
@@ -57,8 +61,7 @@ func (b *broadcaster) broadcast(m BroadcastMessage) {
 	for ch := range b.outputs {
 		select {
 		case ch <- m:
-		case <-b.done:
-			return
+		default:
 		}
 	}
 }
