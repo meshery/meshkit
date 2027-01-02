@@ -24,7 +24,7 @@ type RelationshipFilter struct {
 	Sort             string //asc or desc. Default behavior is asc
 	Limit            int    //If 0 or  unspecified then all records are returned and limit is not used
 	Offset           int
-	Status           string
+	Status           string // Status of the relationship itself. The default, "enabled", includes "approved". Relationships of a model that is not enabled are never returned.
 }
 
 // Create the filter from map[string]interface{}
@@ -56,7 +56,15 @@ func (relationshipFilter *RelationshipFilter) Get(db *database.Handler) ([]entit
 		status = relationshipFilter.Status
 	}
 
-	finder = finder.Where("model_dbs.status = ?", status)
+	statuses := []string{status}
+	if status == string(relationship.Enabled) {
+		// Generated relationships keep the status of the sheet, which can be "approved".
+		statuses = append(statuses, string(relationship.Approved))
+	}
+
+	// A relationship can be stored without a status, which counts as enabled.
+	finder = finder.Where("model_dbs.status = ?", "enabled").
+		Where("COALESCE(NULLIF(relationship_definition_dbs.status, ''), 'enabled') IN ?", statuses)
 
 	if relationshipFilter.Kind != "" {
 		if relationshipFilter.Greedy {
