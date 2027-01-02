@@ -1,10 +1,9 @@
 package encoding
 
 import (
-	"errors"
 	"testing"
 
-	meshkiterrors "github.com/meshery/meshkit/errors"
+	"github.com/meshery/meshkit/errors"
 )
 
 func TestToYaml_MultiDocument(t *testing.T) {
@@ -60,12 +59,8 @@ func TestToYaml_InvalidSecondDocument(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for invalid second document, got nil")
 	}
-	var meshErr *meshkiterrors.Error
-	if !errors.As(err, &meshErr) {
-		t.Fatalf("expected meshkit error, got %T: %v", err, err)
-	}
-	if meshErr.Code != ErrYamlNodeInvalidFormatCode {
-		t.Errorf("error code = %q, want %q", meshErr.Code, ErrYamlNodeInvalidFormatCode)
+	if code := errors.GetCode(err); code != ErrDecodeYamlCode {
+		t.Errorf("error code = %q, want %q", code, ErrDecodeYamlCode)
 	}
 }
 
