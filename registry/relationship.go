@@ -2,8 +2,11 @@ package registry
 
 import (
 	"bytes"
+	stdcsv "encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -70,7 +73,43 @@ func NewRelationshipCSVHelper(sheetURL, spreadsheetName string, spreadsheetID in
 		Relationships:  []RelationshipCSV{},
 	}, nil
 }
+
+// isHeaderOnlyRelationshipsCSV reports whether the file holds only the
+// relationships header row. The single record must carry the leading
+// relationships columns (Model, Version, kind, type, subType), not just
+// "kind": a lone data row whose Model value happens to be "kind" would
+// otherwise pass. A data row without a header keeps the parser error
+// behavior instead of silently parsing to zero relationships. Read
+// failures other than EOF report false for the same reason.
+func isHeaderOnlyRelationshipsCSV(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+
+	reader := stdcsv.NewReader(file)
+	header, err := reader.Read()
+	if err != nil {
+		return false
+	}
+	for _, column := range []string{"Model", "Version", "kind", "type", "subType"} {
+		if utils.FindIndexInSlice(column, header) == -1 {
+			return false
+		}
+	}
+	_, err = reader.Read()
+	return errors.Is(err, io.EOF)
+}
+
 func (mrh *RelationshipCSVHelper) ParseRelationshipsSheet(modelName string) error {
+	if isHeaderOnlyRelationshipsCSV(mrh.CSVPath) {
+		// A header-only relationships file (exported before any
+		// relationship exists) has no data rows and no second header
+		// row for the parser to read columns from. It parses to zero
+		// relationships instead of failing generation.
+		return nil
+	}
 	// Each row must be consumed before the parser can signal completion.
 	ch := make(chan RelationshipCSV)
 	errorChan := make(chan error, 1)
