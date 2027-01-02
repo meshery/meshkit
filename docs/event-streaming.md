@@ -347,8 +347,8 @@ The semantics that matter for callers:
   why `listenForCoreEvents` no longer wraps the call in a goroutine.
 - **Publish does not block the caller.** It returns as soon as it has
   spawned the per-subscriber sender goroutines. Those goroutines may
-  still be mid-send when `Publish` returns; that is what makes
-  `Unsubscribe` cancels sends still waiting on the channel — see
+  still be mid-send when `Publish` returns. `Unsubscribe` releases sends
+  still waiting on the channel — see
   [Lifecycle and invariants](#lifecycle-and-invariants).
 - **Subscribers must drain.** Each subscriber channel is buffered to
   whatever the subscriber chose at allocation. If the buffer fills, the

@@ -21,8 +21,9 @@ func NewEventStreamer() *EventStreamer {
 	}
 }
 
-// Publish sends i to every subscriber without blocking the caller. A send that
-// is still waiting when its channel is unsubscribed is dropped.
+// Publish sends i to every subscriber without blocking the caller. Sends still
+// waiting when their channel is unsubscribed are released, but may still
+// deliver if the channel is ready.
 func (e *EventStreamer) Publish(i interface{}) {
 	e.clmx.Lock()
 	defer e.clmx.Unlock()
