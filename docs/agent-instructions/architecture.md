@@ -16,7 +16,15 @@ The structured error pipeline spans several packages:
   (`NewV3` adds nested causes and remediations, see [errors.md](errors.md)).
 - Package-local `error.go` files define concrete errors for each package/component.
 - `logger/` enriches log output with MeshKit error metadata such as code, severity,
-  cause, and remediation.
+  cause, and remediation. `Logger.Error` logs MeshKit errors graded `errors.None`
+  at `WarnLevel` on the error output. Plain Go errors, unset severity, and all
+  other grades stay at `ErrorLevel`. `errors.LookupSeverity` distinguishes a
+  MeshKit `None` from the fallback that `errors.GetSeverity` returns for plain errors.
+  For joined errors, `LookupSeverity` returns the `ErrorV2` grade whenever one is
+  present, regardless of join order. Because a `None`-graded error logs at
+  `WarnLevel`, consumers whose `LogLevel` is `ErrorLevel` filter it out entirely.
+  That is intended: `None` marks a routine condition, not an error to surface in
+  error-only log streams.
 - `cmd/errorutil` scans the repository, analyzes those definitions, updates placeholder
   codes using `helpers/component_info.json`, and writes export/analysis artifacts under
   `helpers/`. The `error-codes-updater` GitHub workflow runs it on CI and publishes the

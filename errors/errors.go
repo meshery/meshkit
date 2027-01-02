@@ -215,17 +215,26 @@ func GetCode(err error) string {
 	return strings.Join(NoneString[:], "")
 }
 
+// GetSeverity returns the MeshKit severity or None for other errors.
 func GetSeverity(err error) Severity {
+	severity, _ := LookupSeverity(err)
+	return severity
+}
+
+// LookupSeverity returns the severity and whether err contains a MeshKit error.
+// It returns (None, true) for a MeshKit error graded None and (None, false)
+// when no MeshKit error is present.
+func LookupSeverity(err error) (Severity, bool) {
 	var errV2 *ErrorV2
 	if stderrors.As(err, &errV2) && errV2 != nil {
-		return errV2.Severity
+		return errV2.Severity, true
 	}
 
 	var errV1 *Error
 	if stderrors.As(err, &errV1) && errV1 != nil {
-		return errV1.Severity
+		return errV1.Severity, true
 	}
-	return None
+	return None, false
 }
 
 func GetSDescription(err error) string {

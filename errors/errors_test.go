@@ -8,6 +8,31 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestLookupSeverity(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want Severity
+		ok   bool
+	}{
+		{"graded None", &Error{Severity: None}, None, true},
+		{"wrapped V2", fmt.Errorf("wrapped: %w", &ErrorV2{Severity: Alert}), Alert, true},
+		{"joined V1 None and V2 Critical", stderrors.Join(&Error{Severity: None}, &ErrorV2{Severity: Critical}), Critical, true},
+		{"joined V1 Alert and V2 None", stderrors.Join(&Error{Severity: Alert}, &ErrorV2{Severity: None}), None, true},
+		{"zero value", &Error{}, Emergency, true},
+		{"plain", stderrors.New("plain"), None, false},
+		{"nil", nil, None, false},
+		{"typed nil", (*ErrorV2)(nil), None, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			severity, ok := LookupSeverity(tt.err)
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.want, severity)
+			assert.Equal(t, tt.want, GetSeverity(tt.err))
+		})
+	}
+}
+
 func TestGettersSupportErrorV2(t *testing.T) {
 	err := NewV2(
 		"meshkit-99999",
