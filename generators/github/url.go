@@ -116,14 +116,23 @@ func isEmptyZip(path string) bool {
 // folders. Of a file in a folder and of a chart in a folder below the top level,
 // only the CRDs and OpenAPI documents are kept.
 //
-// A file in a folder, a chart in a folder below the top level, or a folder that
-// cannot be read is reported and skipped. Its error is returned only when the
-// archive gave no output at all. Nothing is written to w on an error.
+// An entry that cannot be converted is reported and skipped, at the top level (a
+// README, a LICENSE, a file that is not valid YAML) as in a folder, and so is a
+// folder that cannot be read. Nothing of a skipped entry is written. The first
+// such error is returned only when the archive gave no output at all. Nothing
+// is written to w on an error.
 func convertArchive(w io.Writer, root string) error {
 	root = filepath.Clean(root)
 	var skippedErr error
 	skip := func(path string, err error) {
-		fmt.Printf("skipped archive entry %q: %s\n", strings.TrimPrefix(path, root+string(filepath.Separator)), err)
+		// The path in the archive says which entry it was: the directory the
+		// archive was unpacked into does not outlive the import. A chart at the
+		// root of the archive is ".".
+		name, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			name = path
+		}
+		fmt.Printf("skipped archive entry %q: %s\n", name, err)
 		if skippedErr == nil {
 			skippedErr = err
 		}
@@ -165,13 +174,17 @@ func convertArchive(w io.Writer, root string) error {
 			return next
 		}
 
-		start := manifest.Len()
-		if err := helm.ConvertToK8sManifest(path, "", &manifest); err != nil {
-			return err
+		// Each entry is converted into a buffer of its own, so that nothing of
+		// an entry that cannot be read gets into the manifest.
+		var entry bytes.Buffer
+		if err := helm.ConvertToK8sManifest(path, "", &entry); err != nil {
+			skip(path, err)
+			return next
 		}
+		manifest.Write(entry.Bytes())
 		// A file written to w after a chart, from this archive or later in a
 		// repository walk, must start a new document.
-		if isChart && manifest.Len() > start {
+		if isChart && entry.Len() > 0 {
 			manifest.WriteString("---\n")
 		}
 		return next

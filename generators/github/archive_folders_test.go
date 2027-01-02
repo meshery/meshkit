@@ -224,10 +224,9 @@ func TestProcessContentFailsForAnArchive(t *testing.T) {
 		{name: "without manifests", files: []tarFile{{"repo/README.md", "# Widgets\n"}, {"repo/list.yaml", componentsList}}, want: "holds no CRD or OpenAPI document"},
 		{name: "with only a broken file in a folder", files: []tarFile{{"repo/broken.yaml", brokenTemplate}}, want: "yaml: "},
 		{name: "with only a broken document after a separator in a folder", files: []tarFile{{"repo/broken.yaml", bundle("", brokenTemplate)}}, want: "yaml: "},
-		{name: "with a broken file at the top level", files: []tarFile{{"broken.yaml", brokenTemplate}, {"widget.yaml", widgetCRD}}, want: "yaml: "},
-		{name: "with a broken chart at the top level", files: []tarFile{{"broken/Chart.yaml", brokenChart}, {"widget.yaml", widgetCRD}}, want: "Chart.yaml"},
-		{name: "with a broken file at the top level after a CRD in a folder", files: []tarFile{{"a/widget.yaml", widgetCRD}, {"z.yaml", brokenTemplate}}, want: "yaml: "},
-		{name: "with a broken file at the top level after a chart in a folder", files: []tarFile{{"a/Chart.yaml", widgetChart}, {"a/crds/widget.yaml", widgetCRD}, {"z.yaml", brokenTemplate}}, want: "yaml: "},
+		{name: "with only a broken file at the top level", files: []tarFile{{"broken.yaml", brokenTemplate}}, want: "yaml: "},
+		{name: "with only a broken chart at the top level", files: []tarFile{{"broken/Chart.yaml", brokenChart}}, want: "Chart.yaml"},
+		{name: "with only a README and a LICENSE at the top level", files: []tarFile{{"LICENSE", archiveLicense}, {"README.md", archiveReadme}}, want: "yaml: "},
 	}
 
 	for _, format := range archiveFormats {
@@ -253,7 +252,7 @@ func TestGetPackageErrorCodeForAnArchive(t *testing.T) {
 	}{
 		{name: "without entries", want: ErrNoComponentsInArchiveCode},
 		{name: "without manifests", files: []tarFile{{"repo/README.md", "# Widgets\n"}, {"repo/list.yaml", componentsList}}, want: ErrNoComponentsInArchiveCode},
-		{name: "with a broken file at the top level", files: []tarFile{{"broken.yaml", brokenTemplate}, {"widget.yaml", widgetCRD}}, want: ErrGenerateGitHubPackageCode},
+		{name: "with only a broken file at the top level", files: []tarFile{{"broken.yaml", brokenTemplate}}, want: ErrGenerateGitHubPackageCode},
 	}
 
 	for _, format := range archiveFormats {
