@@ -133,6 +133,8 @@ func GenerateFromOpenAPI(resource string, pkg models.Package) ([]component.Compo
 			}
 		}
 
+		modelName, modelDisplayName := GroupToModel(group, pkg.GetName())
+
 		c := component.ComponentDefinition{
 			SchemaVersion: v1beta3.ComponentSchemaVersion,
 			Format:        component.JSON,
@@ -150,8 +152,8 @@ func GenerateFromOpenAPI(resource string, pkg models.Package) ([]component.Compo
 				Model: model.Model{
 					Version: pkg.GetVersion(),
 				},
-				Name:        pkg.GetName(),
-				DisplayName: manifests.FormatToReadableString(pkg.GetName()),
+				Name:        modelName,
+				DisplayName: modelDisplayName,
 				Metadata: &model.ModelDefinition_Metadata{
 					AdditionalProperties: map[string]interface{}{
 						"source_uri": pkg.GetSourceURL(),

@@ -5,6 +5,49 @@ import (
 	"testing"
 )
 
+func TestGenerateComponents_MapsCRDGroupToModel(t *testing.T) {
+	const crd = `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: storageaccounts.monitor.azure.com
+spec:
+  group: monitor.azure.com
+  names:
+    kind: StorageAccount
+    plural: storageaccounts
+    singular: storageaccount
+  scope: Resource
+  versions:
+  - name: v1api20210401
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+`
+	gp := GitHubPackage{Name: "azure-service-operator", manifest: []byte(crd)}
+	comps, err := gp.GenerateComponents("")
+	if err != nil {
+		t.Fatalf("GenerateComponents: %v", err)
+	}
+	if len(comps) != 1 {
+		t.Fatalf("got %d components, want 1", len(comps))
+	}
+	comp := comps[0]
+	if comp.Model == nil {
+		t.Fatal("generated component has no model")
+	}
+	if got, want := comp.Model.Name, "monitor.azure.com"; got != want {
+		t.Errorf("model name = %q, want %q", got, want)
+	}
+	if got, want := comp.Model.DisplayName, "Monitor Azure"; got != want {
+		t.Errorf("model display name = %q, want %q", got, want)
+	}
+}
+
 // GenerateComponents reads each manifest in the package and writes it back as
 // YAML before building a component from it; a description that starts with a
 // line break keeps it in the component's schema (meshery/meshkit issue 1320),
