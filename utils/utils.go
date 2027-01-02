@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	mathrand "math/rand"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +29,7 @@ import (
 	"github.com/meshery/meshkit/logger"
 	"github.com/meshery/meshkit/models/meshmodel/entity"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/net/publicsuffix"
 	"gopkg.in/yaml.v3"
 
 	kubeerror "k8s.io/apimachinery/pkg/api/errors"
@@ -497,7 +499,18 @@ func ExtractDomainFromURL(location string) string {
 	if err != nil {
 		return location
 	}
-	return regexp.MustCompile(`(([a-zA-Z0-9-]+\.)([a-zA-Z0-9-]+))$`).FindString(parsedURL.Hostname())
+	hostname := strings.ToLower(strings.TrimSuffix(parsedURL.Hostname(), "."))
+	if hostname == "" {
+		return location
+	}
+	if net.ParseIP(hostname) != nil || hostname == "localhost" || !strings.Contains(hostname, ".") {
+		return hostname
+	}
+	domain, err := publicsuffix.EffectiveTLDPlusOne(hostname)
+	if err != nil {
+		return hostname
+	}
+	return domain
 }
 
 func IsInterfaceNil(val interface{}) bool {
