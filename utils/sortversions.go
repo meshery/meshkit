@@ -76,9 +76,11 @@ func cleanup(s string) string {
 // This function ignores SemVer build metadata ("+...") and all letters except for:
 // - numeric digits
 // - alpha, beta, rc, stable
-// For the same version, stable is preferred over edge
+// For the same version, stable is preferred over edge.
+// Equal-precedence tags (for example, tags differing only in build metadata)
+// preserve their original input order via stable sorting.
 func SortDottedStringsByDigits(s []string) []string {
 	s1 := dottedStrings(s)
-	sort.Sort(s1)
+	sort.Stable(s1)
 	return s1
 }

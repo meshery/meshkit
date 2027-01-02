@@ -87,10 +87,38 @@ func TestSort(t *testing.T) {
 }
 
 func isEqual(s1 []string, s2 []string) bool {
+	if len(s1) != len(s2) {
+		return false
+	}
 	for i, s1 := range s1 {
 		if s1 != s2[i] {
 			return false
 		}
 	}
 	return true
+}
+
+func TestSort_EqualPrecedenceBuildMetadataIsStable(t *testing.T) {
+	// Use >12 equal-precedence entries so sorting exercises quicksort/pdqsort
+	// rather than only the small-slice insertion sort path.
+	input := []string{
+		"v1.2.4",
+		"v1.2.3+b00", "v1.2.3+b01", "v1.2.3+b02", "v1.2.3+b03",
+		"v1.2.3+b04", "v1.2.3+b05", "v1.2.3+b06", "v1.2.3+b07",
+		"v1.2.3+b08", "v1.2.3+b09", "v1.2.3+b10", "v1.2.3+b11",
+		"v1.2.3+b12", "v1.2.3+b13", "v1.2.3+b14", "v1.2.3+b15",
+		"v1.2.2",
+	}
+	want := []string{
+		"v1.2.2",
+		"v1.2.3+b00", "v1.2.3+b01", "v1.2.3+b02", "v1.2.3+b03",
+		"v1.2.3+b04", "v1.2.3+b05", "v1.2.3+b06", "v1.2.3+b07",
+		"v1.2.3+b08", "v1.2.3+b09", "v1.2.3+b10", "v1.2.3+b11",
+		"v1.2.3+b12", "v1.2.3+b13", "v1.2.3+b14", "v1.2.3+b15",
+		"v1.2.4",
+	}
+	got := SortDottedStringsByDigits(input)
+	if !isEqual(got, want) {
+		t.Fatalf("stable sort mismatch:\n got: %v\nwant: %v", got, want)
+	}
 }
