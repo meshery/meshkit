@@ -2,6 +2,7 @@ package registry
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -159,7 +160,10 @@ func (rm *RegistryManager) RegisterEntity(h connectionv1beta3.Connection, en ent
 	return false, false, nil
 }
 
-// UpdateEntityStatus updates the ignore status of an entity based on the provided parameters.
+// UpdateEntityStatus sets the status of the model, component or relationship with the given ID.
+// entityType is the plural name used in API routes: "models", "components" or "relationships".
+// An unsupported type, a status that the type doesn't define and an ID that matches nothing are
+// errors, so that callers don't report a change that didn't happen.
 // By default during models generation ignore is set to false
 func (rm *RegistryManager) UpdateEntityStatus(ID string, status string, entityType string) error {
 	// Convert string UUID to google UUID
@@ -167,17 +171,37 @@ func (rm *RegistryManager) UpdateEntityStatus(ID string, status string, entityTy
 	if err != nil {
 		return err
 	}
+
+	// The UpdateStatus methods of components and relationships do nothing, so update the row here.
+	var target entity.Entity
+	var allowed []string
 	switch entityType {
 	case "models":
-		model := model.ModelDefinition{ID: entityID}
-		err := model.UpdateStatus(rm.db, entity.EntityStatus(status))
-		if err != nil {
-			return err
-		}
-		return nil
+		target = &model.ModelDefinition{}
+		allowed = []string{string(model.Duplicate), string(model.Enabled), string(model.Ignored)}
+	case "components":
+		target = &component.ComponentDefinition{}
+		allowed = []string{string(component.Duplicate), string(component.Enabled), string(component.Ignored), string(component.Open), string(component.Resolved)}
+	case "relationships":
+		target = &relationship.RelationshipDefinition{}
+		allowed = []string{string(relationship.Approved), string(relationship.Deleted), string(relationship.Enabled), string(relationship.Ignored), string(relationship.Pending)}
 	default:
-		return nil
+		return entity.ErrUpdateEntityStatus(fmt.Errorf("updating the status of entity type %q is not supported", entityType), entityType, entity.EntityStatus(status))
 	}
+
+	if !slices.Contains(allowed, status) {
+		return entity.ErrUpdateEntityStatus(fmt.Errorf("status %q is not valid for %s, use one of: %s", status, entityType, strings.Join(allowed, ", ")), string(target.Type()), entity.EntityStatus(status))
+	}
+
+	result := rm.db.Model(target).Where("id = ?", entityID).Update("status", status)
+	err = result.Error
+	if err == nil && result.RowsAffected == 0 {
+		err = fmt.Errorf("no entry with ID %s in %s", entityID, entityType)
+	}
+	if err != nil {
+		return entity.ErrUpdateEntityStatus(err, string(target.Type()), entity.EntityStatus(status))
+	}
+	return nil
 }
 
 func (rm *RegistryManager) GetRegistrant(e entity.Entity) connectionv1beta3.Connection {
