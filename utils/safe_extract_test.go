@@ -63,6 +63,58 @@ func TestSafeJoin(t *testing.T) {
 	}
 }
 
+func TestIsSafePathComponent(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{name: "simple", in: "kubernetes", want: true},
+		{name: "semver", in: "v1.38.0", want: true},
+		{name: "spaced and parenthesized", in: "nginx (ingress)", want: true},
+		{name: "empty", in: "", want: false},
+		{name: "dot", in: ".", want: false},
+		{name: "dotdot", in: "..", want: false},
+		{name: "forward slash", in: "a/b", want: false},
+		{name: "backslash", in: `a\b`, want: false},
+		{name: "traversal", in: "../evil", want: false},
+		{name: "drive letter", in: "C:evil", want: false},
+		{name: "nul byte", in: "a\x00b", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsSafePathComponent(tt.in); got != tt.want {
+				t.Errorf("IsSafePathComponent(%q) = %v, want %v", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSafeJoinComponents(t *testing.T) {
+	base := t.TempDir()
+	got, err := SafeJoinComponents(base, "kubernetes", "v1.38.0", "components")
+	if err != nil {
+		t.Fatalf("SafeJoinComponents valid error = %v", err)
+	}
+	want := filepath.Join(base, "kubernetes", "v1.38.0", "components")
+	if got != want {
+		t.Fatalf("SafeJoinComponents = %q, want %q", got, want)
+	}
+
+	for _, bad := range [][]string{
+		{},
+		{"../evil"},
+		{"kubernetes", ".."},
+		{"kubernetes", "v1/../../evil"},
+		{"kubernetes", `v1\evil`},
+		{""},
+	} {
+		if target, err := SafeJoinComponents(base, bad...); err == nil {
+			t.Errorf("SafeJoinComponents(%v) = %q, want error", bad, target)
+		}
+	}
+}
+
 type tarSpec struct {
 	name     string
 	body     string

@@ -109,6 +109,50 @@ func isASCIILetter(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
+// IsSafePathComponent reports whether name is a non-empty single path
+// component without separators, traversal segments, NUL bytes, or Windows
+// drive-letter prefixes.
+func IsSafePathComponent(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsRune(name, 0) || strings.ContainsAny(name, "/\\") {
+		return false
+	}
+	if len(name) >= 2 && isASCIILetter(name[0]) && name[1] == ':' {
+		return false
+	}
+	return true
+}
+
+// SafeJoinComponents validates each path component as a single safe path
+// segment, joins them onto baseDir, and verifies the resolved target remains
+// strictly beneath filepath.Clean(baseDir).
+func SafeJoinComponents(baseDir string, components ...string) (string, error) {
+	if len(components) == 0 {
+		return "", ErrUnsafeArchivePath("", "no path components provided")
+	}
+	for _, c := range components {
+		if !IsSafePathComponent(c) {
+			return "", ErrUnsafeArchivePath(c, "unsafe path component")
+		}
+	}
+	base := filepath.Clean(baseDir)
+	parts := make([]string, 0, len(components)+1)
+	parts = append(parts, base)
+	parts = append(parts, components...)
+	target := filepath.Join(parts...)
+
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return "", ErrUnsafeArchivePath(target, fmt.Sprintf("cannot relate path to base directory: %v", err))
+	}
+	if rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", ErrUnsafeArchivePath(target, "path resolves outside the base directory")
+	}
+	return target, nil
+}
+
 // archiveExtractor writes archive entries beneath one destination directory.
 type archiveExtractor struct {
 	dest      string

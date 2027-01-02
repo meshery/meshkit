@@ -5,85 +5,81 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/meshery/meshkit/utils"
 )
 
 var UISVGPaths = make([]string, 1)
 
 func WriteAndReplaceSVGWithFileSystemPath(svgColor, svgWhite, svgComplete string, baseDir, dirname, filename string, isModel bool) (svgColorPath, svgWhitePath, svgCompletePath string) {
 	filename = strings.ToLower(filename)
+	if !utils.IsSafePathComponent(dirname) || !utils.IsSafePathComponent(filename) {
+		fmt.Printf("unsafe SVG path component: dirname=%q filename=%q\n", dirname, filename)
+		return
+	}
+	modelDir, err := utils.SafeJoinComponents(baseDir, dirname)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
 	successCreatingDirectory := false
 	defer func() {
 		if successCreatingDirectory {
-			UISVGPaths = append(UISVGPaths, filepath.Join(baseDir, dirname))
+			UISVGPaths = append(UISVGPaths, modelDir)
 		}
 	}()
+
 	if svgColor != "" {
-		path := filepath.Join(baseDir, dirname, "color")
-		err := os.MkdirAll(path, 0777)
+		svgColorPath, err = writeSVGVariant(baseDir, dirname, filename, "color", svgColor)
 		if err != nil {
 			fmt.Println(err)
 			return
 		}
 		successCreatingDirectory = true
-
-		f, err := os.Create(filepath.Join(path, filename+"-color.svg"))
-		if err != nil {
-			fmt.Println(err)
-			return
-		}
-		_, err = f.WriteString(svgColor)
-		if err != nil {
-			fmt.Println(err)
-			return
-		}
-		svgColorPath = getRelativePathForAPI(baseDir, filepath.Join(dirname, "color", filename+"-color.svg")) //Replace the actual SVG with path to SVG
-
 	}
 	if svgWhite != "" {
-		path := filepath.Join(baseDir, dirname, "white")
-		err := os.MkdirAll(path, 0777)
+		svgWhitePath, err = writeSVGVariant(baseDir, dirname, filename, "white", svgWhite)
 		if err != nil {
 			fmt.Println(err)
 			return
 		}
 		successCreatingDirectory = true
-
-		f, err := os.Create(filepath.Join(path, filename+"-white.svg"))
-		if err != nil {
-			fmt.Println(err)
-			return
-		}
-		_, err = f.WriteString(svgWhite)
-		if err != nil {
-			fmt.Println(err)
-			return
-		}
-		svgWhitePath = getRelativePathForAPI(baseDir, filepath.Join(dirname, "white", filename+"-white.svg")) //Replace the actual SVG with path to SVG
-
 	}
 	if svgComplete != "" {
-		path := filepath.Join(baseDir, dirname, "complete")
-		err := os.MkdirAll(path, 0777)
+		svgCompletePath, err = writeSVGVariant(baseDir, dirname, filename, "complete", svgComplete)
 		if err != nil {
 			fmt.Println(err)
 			return
 		}
 		successCreatingDirectory = true
-
-		f, err := os.Create(filepath.Join(path, filename+"-complete.svg"))
-		if err != nil {
-			fmt.Println(err)
-			return
-		}
-		_, err = f.WriteString(svgComplete)
-		if err != nil {
-			fmt.Println(err)
-			return
-		}
-		svgCompletePath = getRelativePathForAPI(baseDir, filepath.Join(dirname, "complete", filename+"-complete.svg")) //Replace the actual SVG with path to SVG
-
 	}
 	return
+}
+
+func writeSVGVariant(baseDir, dirname, filename, variant, svgContent string) (string, error) {
+	dirPath, err := utils.SafeJoinComponents(baseDir, dirname, variant)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dirPath, 0777); err != nil {
+		return "", err
+	}
+
+	filePath, err := utils.SafeJoinComponents(dirPath, filename+"-"+variant+".svg")
+	if err != nil {
+		return "", err
+	}
+	f, err := os.Create(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+
+	if _, err := f.WriteString(svgContent); err != nil {
+		return "", err
+	}
+	return getRelativePathForAPI(baseDir, filepath.Join(dirname, variant, filename+"-"+variant+".svg")), nil
 }
 
 func getRelativePathForAPI(baseDir, path string) string {
