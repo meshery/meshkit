@@ -3,8 +3,10 @@ package logger
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -326,5 +328,46 @@ func TestSetDefaultCallerSkippedPaths(t *testing.T) {
 
 	if buf.Len() == 0 {
 		t.Error("Expected log output")
+	}
+}
+
+func TestSetDefaultCallerSkippedPaths_ConcurrentWithNew(t *testing.T) {
+	defaultCallerSkippedPathsMu.RLock()
+	originalDefaults := defaultCallerSkippedPaths
+	defaultCallerSkippedPathsMu.RUnlock()
+	t.Cleanup(func() { SetDefaultCallerSkippedPaths(originalDefaults) })
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			SetDefaultCallerSkippedPaths([]string{"github.com/meshery/meshkit/logger"})
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := New("race", Options{Output: io.Discard, EnableCallerInfo: true}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestSetDefaultCallerSkippedPaths_CopiesInput(t *testing.T) {
+	defaultCallerSkippedPathsMu.RLock()
+	originalDefaults := defaultCallerSkippedPaths
+	defaultCallerSkippedPathsMu.RUnlock()
+	t.Cleanup(func() { SetDefaultCallerSkippedPaths(originalDefaults) })
+
+	paths := []string{"custom/path"}
+	SetDefaultCallerSkippedPaths(paths)
+	paths[0] = "changed/by/caller"
+
+	defaultCallerSkippedPathsMu.RLock()
+	got := defaultCallerSkippedPaths[0]
+	defaultCallerSkippedPathsMu.RUnlock()
+	if got != "custom/path" {
+		t.Errorf("defaults changed with the caller's slice: got %q, want %q", got, "custom/path")
 	}
 }
