@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -143,7 +144,10 @@ func GetIndexForRegisterCol(cols []string, shouldRegister string) int {
 func SetupLogger(name string, debugLevel bool, output io.Writer) logger.Handler {
 	logLevel := int(log.InfoLevel)
 	if viper.IsSet("LOG_LEVEL") {
-		logLevel = viper.GetInt("LOG_LEVEL")
+		if parsed, err := strconv.Atoi(strings.TrimSpace(viper.GetString("LOG_LEVEL"))); err == nil &&
+			parsed >= int(log.PanicLevel) && parsed <= int(log.TraceLevel) {
+			logLevel = parsed
+		}
 	}
 	if debugLevel {
 		logLevel = int(log.DebugLevel)
