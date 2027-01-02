@@ -275,31 +275,52 @@ func ConvertToK8sManifest(path, kubeVersion string, w io.Writer) error {
 }
 
 // writes in form of yaml files
+//
+// A file can hold several documents separated by "---". Each of them is
+// written after a separator, so that its first document never continues the
+// last one of whatever was written to w before it, such as a chart, whose
+// output ends without a separator; an empty document is left out. The whole
+// file is read before anything is written: if one of its documents cannot be
+// parsed as a mapping, nothing is written and the error is returned, so a
+// caller that logs the error and carries on never passes on part of a file.
 func writeToFile(w io.Writer, path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return utils.ErrReadFile(err, path)
 	}
 
-	var manifest map[string]any
-	err = yaml.Unmarshal(data, &manifest)
-	if err != nil {
-		return utils.ErrWriteFile(err, path)
-	}
-	byt, err := yamlwrite.Marshal(manifest, 2)
+	var out bytes.Buffer
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var manifest map[string]any
+		err = decoder.Decode(&manifest)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return utils.ErrWriteFile(err, path)
+		}
+		if manifest == nil {
+			continue
+		}
 
-	if err != nil {
-		return utils.ErrWriteFile(err, path)
-	}
-	_, err = w.Write(byt)
-	if err != nil {
-		return utils.ErrWriteFile(err, path)
-	}
-	_, err = w.Write([]byte("\n---\n"))
-	if err != nil {
-		return utils.ErrWriteFile(err, path)
+		byt, err := yamlwrite.Marshal(manifest, 2)
+		if err != nil {
+			return utils.ErrWriteFile(err, path)
+		}
+		out.WriteString("---\n")
+		out.Write(byt)
+		if !bytes.HasSuffix(byt, []byte("\n")) {
+			out.WriteString("\n")
+		}
 	}
 
+	if out.Len() == 0 {
+		return nil
+	}
+	if _, err := w.Write(out.Bytes()); err != nil {
+		return utils.ErrWriteFile(err, path)
+	}
 	return nil
 }
 
