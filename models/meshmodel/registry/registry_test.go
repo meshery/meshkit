@@ -480,6 +480,18 @@ func TestRegisterEntityConcurrentCalls(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	var registrantCount int64
+	require.NoError(t, db.Model(&connectionv1beta1.Connection{}).Count(&registrantCount).Error)
+	assert.Equal(t, int64(workers), registrantCount)
+
+	var modelCount int64
+	require.NoError(t, db.Model(&model.ModelDefinition{}).Count(&modelCount).Error)
+	assert.Equal(t, int64(workers), modelCount)
+
+	var categoryCount int64
+	require.NoError(t, db.Model(&category.CategoryDefinition{}).Count(&categoryCount).Error)
+	assert.Equal(t, int64(workers), categoryCount)
+
 	var registryCount int64
 	require.NoError(t, db.Model(&Registry{}).Count(&registryCount).Error)
 	assert.Equal(t, int64(workers), registryCount)

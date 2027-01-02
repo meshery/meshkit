@@ -118,6 +118,10 @@ func removeDuplicateRegistryEntries(db *gorm.DB) error {
 
 // RegistryManager instance will expose methods for registry operations & sits between the database level operations and user facing API handlers.
 type RegistryManager struct {
+	// registerMu serializes RegisterEntity calls made through this manager.
+	// It does not coordinate separate RegistryManager instances or other processes;
+	// cross-manager/process check-then-insert safety in the schemas Create helpers
+	// remains a separate concern for the meshery/schemas package.
 	registerMu sync.Mutex
 	db         *database.Handler //This database handler will be used to perform queries inside the database
 }
