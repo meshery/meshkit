@@ -222,8 +222,8 @@ own API route is deliberately quieter about this - with no interceptor it has no
 downloading, so it fetches nothing and moves on. The clone route still reads eligible files and
 handles read errors as usual, but skips the callback when no file interceptor is registered. A
 directory interceptor can therefore be used on its own. With no interceptor registered at all, the
-walk succeeds and delivers nothing; it does not return an error, so check that you registered one
-if a walk appears to do nothing.
+walk delivers nothing, but the absence of interceptors does not itself cause an error. Other errors,
+such as clone failures, missing roots, or read errors, are still returned.
 
 Ranking is **path based**, because it runs before any content exists. The classifier assigns:
 
