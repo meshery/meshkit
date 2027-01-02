@@ -5,44 +5,37 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/meshery/meshkit/utils"
 	"github.com/meshery/schemas/models/v1beta3/component"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // resolveSourceURI extracts source_uri from component metadata first, falling back
-// to model metadata if component metadata is missing or does not contain source_uri.
-// Returns an empty string and nil error if neither contains source_uri.
+// to model metadata if the component source_uri is missing, nil, empty or blank.
+// Returns an empty string and nil error if neither has a usable source_uri.
 func resolveSourceURI(comp component.ComponentDefinition) (string, error) {
-	// 1. Check Component Metadata
-	if comp.Metadata.AdditionalProperties != nil {
-		if raw, ok := comp.Metadata.AdditionalProperties["source_uri"]; ok && raw != nil {
-			str, err := utils.Cast[string](raw)
-			if err != nil {
-				return "", fmt.Errorf("invalid component source_uri type: %w", err)
-			}
-			trimmed := strings.TrimSpace(str)
-			if trimmed != "" {
-				return trimmed, nil
-			}
-		}
+	uri, err := sourceURIFrom(comp.Metadata.AdditionalProperties, "component")
+	if err != nil || uri != "" {
+		return uri, err
 	}
-
-	// 2. Fall back to Model Metadata
-	if comp.Model != nil && comp.Model.Metadata != nil && comp.Model.Metadata.AdditionalProperties != nil {
-		if raw, ok := comp.Model.Metadata.AdditionalProperties["source_uri"]; ok && raw != nil {
-			str, err := utils.Cast[string](raw)
-			if err != nil {
-				return "", fmt.Errorf("invalid model source_uri type: %w", err)
-			}
-			trimmed := strings.TrimSpace(str)
-			if trimmed != "" {
-				return trimmed, nil
-			}
-		}
+	if comp.Model != nil && comp.Model.Metadata != nil {
+		return sourceURIFrom(comp.Model.Metadata.AdditionalProperties, "model")
 	}
-
 	return "", nil
+}
+
+// sourceURIFrom returns the trimmed source_uri in props, or "" when it is
+// missing, nil, empty or blank. A non-string value is an error naming label.
+// It uses a plain type assertion because utils.Cast rejects "" as nil.
+func sourceURIFrom(props map[string]interface{}, label string) (string, error) {
+	raw, ok := props["source_uri"]
+	if !ok || raw == nil {
+		return "", nil
+	}
+	str, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("invalid %s source_uri type: %T", label, raw)
+	}
+	return strings.TrimSpace(str), nil
 }
 
 // isValidDNS1123Label checks whether a string conforms to Kubernetes DNS-1123 label requirements.
