@@ -504,7 +504,13 @@ func IsInterfaceNil(val interface{}) bool {
 	if val == nil {
 		return true
 	}
-	return reflect.ValueOf(val).IsZero()
+	value := reflect.ValueOf(val)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice, reflect.UnsafePointer:
+		return value.IsNil()
+	default:
+		return false
+	}
 }
 
 func IsSchemaEmpty(schema string) (valid bool) {
