@@ -1,9 +1,9 @@
 package events
 
 import (
-	"runtime"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -37,9 +37,9 @@ func TestEventStreamer_SubscribePublishReceive(t *testing.T) {
 
 func TestEventStreamer_Unsubscribe(t *testing.T) {
 	tests := []struct {
-		name            string
-		unsubscribeOps  int  // how many times to call Unsubscribe on the channel
-		wantDelivery    bool // whether Publish should reach the channel afterward
+		name           string
+		unsubscribeOps int  // how many times to call Unsubscribe on the channel
+		wantDelivery   bool // whether Publish should reach the channel afterward
 	}{
 		{
 			name:           "unsubscribe stops delivery",
@@ -157,23 +157,16 @@ func TestEventStreamer_UnsubscribeConcurrent(t *testing.T) {
 }
 
 func TestEventStreamer_UnsubscribeReleasesPendingSends(t *testing.T) {
-	s := NewEventStreamer()
-	stalled := make(chan interface{})
-	s.Subscribe(stalled)
-	s.Subscribe(stalled)
-	before := runtime.NumGoroutine()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewEventStreamer()
+		stalled := make(chan interface{})
+		s.Subscribe(stalled)
+		s.Subscribe(stalled)
 
-	for i := 0; i < 100; i++ {
-		s.Publish(i)
-	}
-	s.Unsubscribe(stalled)
-
-	// Poll: released goroutines need a moment to exit.
-	deadline := time.Now().Add(2 * time.Second)
-	for runtime.NumGoroutine() > before {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d sends still blocked after Unsubscribe", runtime.NumGoroutine()-before)
+		for i := 0; i < 100; i++ {
+			s.Publish(i)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		synctest.Wait()
+		s.Unsubscribe(stalled)
+	})
 }

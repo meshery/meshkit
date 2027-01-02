@@ -330,10 +330,9 @@ func (e *EventStreamer) Unsubscribe(ch chan interface{})
 ```
 
 `EventStreamer` is a thin, lock-protected fan-out. `Subscribe` appends a
-caller-owned channel to a slice. `Publish` snapshots the slice under a
-mutex and spawns one short-lived goroutine per subscriber that performs
-a blocking send (`ch <- i`). `Unsubscribe` removes every occurrence of
-the channel from the slice.
+caller-owned channel to a slice. `Publish` holds a mutex while spawning one goroutine per subscriber to
+send the event. `Unsubscribe` removes every occurrence of the channel
+from the slice and cancels its pending sends.
 
 The semantics that matter for callers:
 
@@ -343,26 +342,25 @@ The semantics that matter for callers:
   themselves.
 - **Subscribe must complete before Publish to be guaranteed delivery.**
   The fan-out is best-effort — if a publish runs while you are still
-  inside `go Subscribe(ch)`, your channel is not in the snapshot and
+  inside `go Subscribe(ch)`, your channel is not yet registered and
   loses the message. Subscribe synchronously to close the race; this is
   why `listenForCoreEvents` no longer wraps the call in a goroutine.
 - **Publish does not block the caller.** It returns as soon as it has
   spawned the per-subscriber sender goroutines. Those goroutines may
   still be mid-send when `Publish` returns; that is what makes
-  `Unsubscribe` insufficient on its own to release a channel — see
+  `Unsubscribe` cancels sends still waiting on the channel — see
   [Lifecycle and invariants](#lifecycle-and-invariants).
 - **Subscribers must drain.** Each subscriber channel is buffered to
   whatever the subscriber chose at allocation. If the buffer fills, the
-  per-publish sender goroutines block until the buffer drains. A
-  subscriber that stops reading without unsubscribing pins those
-  goroutines indefinitely.
+  per-publish sender goroutines block until the buffer drains or the
+  subscriber unsubscribes. A subscriber that stops reading without
+  unsubscribing pins those goroutines indefinitely.
 - **Unsubscribe is safe to call multiple times.** A channel that is not
   subscribed is a no-op.
 - **Closing a subscriber channel after Unsubscribe is unsafe today.** A
-  per-publish sender goroutine spawned just before `Unsubscribe` ran is
-  already committed to `ch <- i`; if you close `ch` it panics. Drain
-  with a timeout instead, or wait for the upcoming
-  hardening (`recover()` / non-blocking send) in `Publish` itself.
+  per-publish sender goroutine spawned just before `Unsubscribe` ran
+  may still be running; closing `ch` can make it panic. Unsubscribe
+  does not wait for sender goroutines to exit.
 
 ### `utils/broadcast.Broadcaster` — typed multi-listener channel
 
@@ -533,13 +531,10 @@ defer func() {
 }()
 ```
 
-The drain phase exists because `Publish` snapshots the subscriber slice
-under a mutex and *then* fans out sends in fresh goroutines: any
-goroutine that won the scheduler race before `Unsubscribe` ran will
-still try to `ch <- i`. Draining with a bounded timeout absorbs that
-in-flight traffic without waiting on an idle publisher. Once the
-upcoming `Publish` hardening (`recover()` / non-blocking send) lands in
-MeshKit, the drain becomes redundant.
+The server currently drains after unsubscribing. MeshKit now cancels
+pending sends on unsubscribe, so draining is not required to release them.
+Unsubscribe does not wait for sender goroutines to exit, and closing the
+channel remains unsafe.
 
 `subscribe` is injected as a `subscribeFunc` parameter rather than a
 package-level var so tests can swap it without racing under
@@ -588,15 +583,14 @@ A correctly behaved subscriber/producer pair satisfies:
    is buffered (10 for `listenForCoreEvents`, 1 for
    `Broadcast.Subscribe`). A blocking unbuffered channel will pin
    per-publish sender goroutines.
-3. **Drain or unsubscribe before the subscriber goroutine returns.**
-   For `EventStreamer`: call `Unsubscribe(ch)` then briefly drain to
-   absorb any in-flight `Publish` senders. For `Broadcast`: call the
+3. **Unsubscribe before the subscriber goroutine returns.**
+   For `EventStreamer`: call `Unsubscribe(ch)` to release pending sends.
+   For `Broadcast`: call the
    `unsubscribe()` closure returned by `Subscribe`; it both removes the
    listener and closes the channel.
 4. **Persist before publishing.** Live streams are not durable.
-5. **Never close a channel you handed to `EventStreamer`** until the
-   `Publish`-hardening change lands; today an in-flight send will
-   panic. For `Broadcast`, follow step 3. An
+5. **Never close a channel you handed to `EventStreamer`** while an
+   in-flight sender may still run; closing it can cause a panic. For `Broadcast`, follow step 3. An
    [`IsClosed`](../utils/utils.go) check cannot prevent a channel
    from closing between the check and a send.
 6. **Treat `Publish` as fire-and-forget.** Both broadcasters deliver
@@ -614,8 +608,8 @@ A correctly behaved subscriber/producer pair satisfies:
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | First publish missed by a subscriber | Subscribe ran in a goroutine, lost the race against Publish | Subscribe synchronously |
-| Goroutines leaking on every reconnect | Subscriber returned without unsubscribing (or before MeshKit had `Unsubscribe`) | Defer `Unsubscribe(ch)` and drain |
-| Panic: send on closed channel | Channel closed while a `Publish` sender goroutine was mid-flight | Don't close subscriber channels handed to `EventStreamer`; wait for the upcoming `Publish` `recover()` hardening |
+| Goroutines leaking on every reconnect | Subscriber returned without unsubscribing (or before MeshKit had `Unsubscribe`) | Defer `Unsubscribe(ch)` |
+| Panic: send on closed channel | Channel closed while a `Publish` sender goroutine was mid-flight | Don't close subscriber channels handed to `EventStreamer` while senders may still run |
 | SSE clients hung after `Ctrl-C` on the publisher | A subscriber buffer filled and pinned the per-publish goroutines | Increase buffer or actively drain inside the subscriber loop |
 | GraphQL subscription stops delivering after one event | `eventsChan` send blocked because the consumer stopped reading; surrounding goroutine wedged on the unbuffered output | Make the GraphQL output channel buffered or read promptly |
 | `EventsBuffer.Publish` blocking the producer | Should not happen — `Publish` is non-blocking. If it does, you're calling `Subscribe` on an unbuffered channel | Always buffer the channel passed to `Subscribe` |
@@ -675,8 +669,8 @@ are worth replicating in any new event-touching test:
    `EventsBuffer`; `EventBroadcaster.Subscribe` buffers internally).
 3. Subscribe synchronously.
 4. Defer cleanup:
-   - For `EventsBuffer`: `defer eb.Unsubscribe(ch)` and drain on a
-     bounded timer, as `listenForCoreEvents` does.
+   - For `EventsBuffer`: `defer eb.Unsubscribe(ch)` to release pending
+     sends. Do not close the channel while senders may still run.
    - For `EventBroadcaster`: defer the `unsubscribe()` closure returned
      by `Subscribe`; it both removes the listener and closes the
      channel.
