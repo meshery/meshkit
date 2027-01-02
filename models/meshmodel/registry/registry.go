@@ -140,6 +140,12 @@ func (rm *RegistryManager) RegisterEntity(h connectionv1beta3.Connection, en ent
 	if err != nil {
 		return false, true, err
 	}
+	// When the model is already registered, Create returns the stored row's ID but
+	// leaves the ID on the model it was given. Set it, because callers link the
+	// model's relationships through that field.
+	if m, ok := en.(*model.ModelDefinition); ok {
+		m.ID = entityID
+	}
 	id, err := uuid.NewV4()
 	if err != nil {
 		return false, false, err

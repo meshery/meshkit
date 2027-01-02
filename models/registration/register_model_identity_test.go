@@ -5,7 +5,9 @@ import (
 
 	"github.com/meshery/meshkit/database"
 	meshmodel "github.com/meshery/meshkit/models/meshmodel/registry"
+	regv1alpha3 "github.com/meshery/meshkit/models/meshmodel/registry/v1alpha3"
 	regv1beta1 "github.com/meshery/meshkit/models/meshmodel/registry/v1beta1"
+	"github.com/meshery/schemas/models/v1alpha3/relationship"
 	"github.com/meshery/schemas/models/v1beta1"
 	"github.com/meshery/schemas/models/v1beta1/category"
 	"github.com/meshery/schemas/models/v1beta1/connection"
@@ -93,4 +95,46 @@ func TestRegisterStoresOneModelRowForModelAndComponents(t *testing.T) {
 	assert.Equal(t, "identity-test", cd.Model.Name)
 	assert.Equal(t, v1beta3.ModelSchemaVersion, string(cd.Model.SchemaVersion))
 	assert.Equal(t, "github", cd.Model.Registrant.Kind)
+}
+
+// Registering a package whose model is already in the registry reuses the stored
+// model, so the package's relationships must be linked to that model. The
+// relationship filter joins on the link and drops a relationship without one.
+func TestRegisterLinksRelationshipsToAlreadyRegisteredModel(t *testing.T) {
+	db, err := database.New(database.Options{Engine: database.SQLITE, Filename: ":memory:"})
+	require.NoError(t, err)
+	rm, err := meshmodel.NewRegistryManager(&db)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		rm.Cleanup()
+		assert.NoError(t, db.DBClose())
+	})
+
+	errStore := &recordingErrStore{}
+	rh := NewRegistrationHelper(t.TempDir(), rm, errStore)
+	rh.register(identityTestPackage())
+
+	pkg := identityTestPackage()
+	pkg.Relationships = []relationship.RelationshipDefinition{{
+		Kind:             relationship.Edge,
+		RelationshipType: "non-binding",
+		SubType:          "network",
+	}}
+	rh.register(pkg)
+	require.Empty(t, errStore.errs)
+
+	var models []model.ModelDefinition
+	require.NoError(t, db.Find(&models).Error)
+	require.Len(t, models, 1)
+
+	got, _, _, err := (&regv1alpha3.RelationshipFilter{ModelName: "identity-test"}).Get(&db)
+	require.NoError(t, err)
+	require.Len(t, got, 1, "the relationship must be found through its model")
+	rel, ok := got[0].(*relationship.RelationshipDefinition)
+	require.True(t, ok)
+	require.NotNil(t, rel.ModelId)
+	assert.Equal(t, models[0].ID, *rel.ModelId)
+
+	require.Len(t, rh.PkgUnits, 2)
+	assert.Equal(t, models[0].ID, rh.PkgUnits[1].Model.ID)
 }

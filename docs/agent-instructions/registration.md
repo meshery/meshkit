@@ -42,6 +42,13 @@ embedded model, from inserting a second model row.
 `TestRegisterStoresOneModelRowForModelAndComponents` in `models/registration`
 holds that invariant; it fails against any schemas release without #1455.
 
+When the model is already registered, `RegistryManager.RegisterEntity` sets the
+stored row's ID on the v1beta1 model passed to it. Relationships take their
+`ModelId` from that field, and `RelationshipFilter` joins `model_dbs` on it, so
+register the model before its relationships and read the ID afterwards.
+`TestRegisterLinksRelationshipsToAlreadyRegisteredModel` in `models/registration`
+covers this.
+
 ## Permissive-input behaviors (intentional, preserve them)
 
 Registration code is intentionally permissive on input shape:
