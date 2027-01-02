@@ -3,6 +3,7 @@ package csv
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	meshkiterrors "github.com/meshery/meshkit/errors"
@@ -190,6 +191,37 @@ func TestCloseReleasesFileAndIsIdempotent(t *testing.T) {
 	}
 	if err := parser.Close(); err != nil {
 		t.Fatalf("second Close() returned error: %v", err)
+	}
+}
+
+func TestCloseIsSafeToCallConcurrently(t *testing.T) {
+	path := writeCSVFixture(t, "Name,Age\nAlice,30\n")
+	parser, err := NewCSVParser[mappedRow](path, 0, nil, nil)
+	if err != nil {
+		t.Fatalf("NewCSVParser() returned error: %v", err)
+	}
+	file := parser.file
+
+	const callers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- parser.Close()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("Close() returned error: %v", err)
+		}
+	}
+	if _, err := file.Stat(); err == nil {
+		t.Fatal("expected the underlying file to be closed")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/meshery/meshkit/utils"
 )
@@ -14,7 +15,9 @@ type CSV[E any] struct {
 	Context      context.Context
 	cancel       context.CancelFunc
 	reader       *csv.Reader
+	fileMu       sync.Mutex
 	file         *os.File
+	closeErr     error
 	filePath     string
 	lineForColNo int
 	// Stores the mapping for column name to golang equivalent attribute name.
@@ -44,14 +47,17 @@ func NewCSVParser[E any](filePath string, lineForColNo int, colToNameMapping map
 }
 
 // Close releases the file opened by NewCSVParser. It is safe to call more
-// than once, and Parse calls it before returning.
+// than once and concurrently; every call returns the result of the first
+// close. Parse calls it before returning.
 func (c *CSV[E]) Close() error {
+	c.fileMu.Lock()
+	defer c.fileMu.Unlock()
 	if c.file == nil {
-		return nil
+		return c.closeErr
 	}
-	err := c.file.Close()
+	c.closeErr = c.file.Close()
 	c.file = nil
-	return err
+	return c.closeErr
 }
 
 // "lineForColNo" line number where the columns are defined in the csv
