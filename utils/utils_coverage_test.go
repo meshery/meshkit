@@ -645,6 +645,42 @@ func TestGetReleaseTagsSortedContext(t *testing.T) {
 		}
 	})
 
+	t.Run("decodes percent-encoded build metadata and keeps newest last", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(
+				`<a href="/o/r/releases/tag/v1.37.4%2Bk3s2">a</a>` +
+					`<a href="/o/r/releases/tag/v1.37.4%2Bk3s1">b</a>` +
+					`<a href="/o/r/releases/tag/v1.2.4">c</a>` +
+					`<a href="/o/r/releases/tag/v1.2.3%2Bbuild45">d</a>`,
+			))
+		}))
+		defer server.Close()
+
+		tags, err := getReleaseTagsSorted(context.Background(), server.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		expected := []string{"v1.2.3+build45", "v1.2.4", "v1.37.4+k3s1", "v1.37.4+k3s2"}
+		if !reflect.DeepEqual(tags, expected) {
+			t.Fatalf("expected %v, got %v", expected, tags)
+		}
+	})
+
+	t.Run("returns error for malformed percent-encoding in release tag", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`<a href="/o/r/releases/tag/v1.0.0%ZZ">bad</a>`))
+		}))
+		defer server.Close()
+
+		_, err := getReleaseTagsSorted(context.Background(), server.URL)
+		if err == nil {
+			t.Fatal("expected an error for malformed percent-encoding")
+		}
+		if got := meshkiterrors.GetCode(err); got != ErrGettingLatestReleaseTagCode {
+			t.Fatalf("expected error code %q, got %q", ErrGettingLatestReleaseTagCode, got)
+		}
+	})
+
 	t.Run("stops at the context deadline", func(t *testing.T) {
 		release := make(chan struct{})
 		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))

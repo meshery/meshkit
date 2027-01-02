@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -263,13 +264,13 @@ func GetLatestReleaseTagsSortedContext(ctx context.Context, org string, repo str
 	return getReleaseTagsSorted(ctx, "https://github.com/"+org+"/"+repo+"/releases")
 }
 
-func getReleaseTagsSorted(ctx context.Context, url string) ([]string, error) {
+func getReleaseTagsSorted(ctx context.Context, rawURL string) ([]string, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, releaseTagLookupTimeout)
 		defer cancel()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, ErrGettingLatestReleaseTag(err)
 	}
@@ -296,8 +297,15 @@ func getReleaseTagsSorted(ctx context.Context, url string) ([]string, error) {
 	for _, rel := range releases {
 		latest := strings.ReplaceAll(rel, "/releases/tag/", "")
 		latest = strings.ReplaceAll(latest, "\"", "")
-		versions = append(versions, latest)
+		decoded, err := url.PathUnescape(latest)
+		if err != nil {
+			return nil, ErrGettingLatestReleaseTag(err)
+		}
+		versions = append(versions, decoded)
 	}
+	// GitHub releases are listed newest-first; reverse before stable sorting
+	// so equal-precedence tags differing only in build metadata leave the newest last.
+	slices.Reverse(versions)
 	versions = SortDottedStringsByDigits(versions)
 	return versions, nil
 }
