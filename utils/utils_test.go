@@ -78,3 +78,27 @@ func TestTransformMapKeys(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractDomainFromURLPublicSuffixes(t *testing.T) {
+	tests := []struct {
+		location string
+		want     string
+	}{
+		{"https://www.example.com/path", "example.com"},
+		{
+			"https://www.example.co.uk/path",
+			"example.co.uk",
+		},
+		{"https://WWW.Example.COM./path", "example.com"},
+		{"https://192.168.1.1:8080/path", "192.168.1.1"},
+		{"https://[::1]:8080/path", "::1"},
+		{"http://localhost:8080/path", "localhost"},
+		{"http://intranet/path", "intranet"},
+		{"not a url", "not a url"},
+	}
+	for _, tt := range tests {
+		if got := ExtractDomainFromURL(tt.location); got != tt.want {
+			t.Errorf("ExtractDomainFromURL(%q) = %q, want %q", tt.location, got, tt.want)
+		}
+	}
+}
