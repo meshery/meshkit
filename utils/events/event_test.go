@@ -3,6 +3,7 @@ package events
 import (
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -36,9 +37,9 @@ func TestEventStreamer_SubscribePublishReceive(t *testing.T) {
 
 func TestEventStreamer_Unsubscribe(t *testing.T) {
 	tests := []struct {
-		name            string
-		unsubscribeOps  int  // how many times to call Unsubscribe on the channel
-		wantDelivery    bool // whether Publish should reach the channel afterward
+		name           string
+		unsubscribeOps int  // how many times to call Unsubscribe on the channel
+		wantDelivery   bool // whether Publish should reach the channel afterward
 	}{
 		{
 			name:           "unsubscribe stops delivery",
@@ -153,4 +154,19 @@ func TestEventStreamer_UnsubscribeConcurrent(t *testing.T) {
 	if got, ok := awaitDelivery(t, final, 200*time.Millisecond); !ok || got != "final" {
 		t.Fatalf("final subscriber did not receive: got=%v ok=%v", got, ok)
 	}
+}
+
+func TestEventStreamer_UnsubscribeReleasesPendingSends(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewEventStreamer()
+		stalled := make(chan interface{})
+		s.Subscribe(stalled)
+		s.Subscribe(stalled)
+
+		for i := 0; i < 100; i++ {
+			s.Publish(i)
+		}
+		synctest.Wait()
+		s.Unsubscribe(stalled)
+	})
 }

@@ -109,6 +109,97 @@ func isASCIILetter(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
+// IsSafePathComponent reports whether name is a non-empty single path
+// component without separators, traversal segments, NUL bytes, or Windows
+// drive-letter prefixes.
+func IsSafePathComponent(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsRune(name, 0) || strings.ContainsAny(name, "/\\") {
+		return false
+	}
+	if len(name) >= 2 && isASCIILetter(name[0]) && name[1] == ':' {
+		return false
+	}
+	return true
+}
+
+// SafeJoinComponents validates each path component as a single safe path
+// segment, joins them onto baseDir, and verifies the resolved target remains
+// strictly beneath filepath.Clean(baseDir).
+func SafeJoinComponents(baseDir string, components ...string) (string, error) {
+	if len(components) == 0 {
+		return "", ErrUnsafeArchivePath("", "no path components provided")
+	}
+	for _, c := range components {
+		if !IsSafePathComponent(c) {
+			return "", ErrUnsafeArchivePath(c, "unsafe path component")
+		}
+	}
+	base := filepath.Clean(baseDir)
+	parts := make([]string, 0, len(components)+1)
+	parts = append(parts, base)
+	parts = append(parts, components...)
+	target := filepath.Join(parts...)
+
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return "", ErrUnsafeArchivePath(target, fmt.Sprintf("cannot relate path to base directory: %v", err))
+	}
+	if !isContainedRel(rel) {
+		return "", ErrUnsafeArchivePath(target, "path resolves outside the base directory")
+	}
+
+	resolvedBase, err := resolveDeepestExisting(base)
+	if err != nil {
+		return "", ErrUnsafeArchivePath(base, fmt.Sprintf("cannot resolve base directory: %v", err))
+	}
+	resolvedTarget, err := resolveDeepestExisting(target)
+	if err != nil {
+		return "", ErrUnsafeArchivePath(target, fmt.Sprintf("cannot resolve target path: %v", err))
+	}
+	resolvedRel, err := filepath.Rel(resolvedBase, resolvedTarget)
+	if err != nil {
+		return "", ErrUnsafeArchivePath(target, fmt.Sprintf("cannot relate resolved path to base directory: %v", err))
+	}
+	if !isContainedRel(resolvedRel) {
+		return "", ErrUnsafeArchivePath(target, "path resolves via symlink outside the base directory")
+	}
+	return target, nil
+}
+
+func isContainedRel(rel string) bool {
+	return rel != "" && rel != "." && rel != ".." &&
+		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) &&
+		!filepath.IsAbs(rel)
+}
+
+// resolveDeepestExisting resolves symlinks on the deepest existing ancestor of p
+// and re-attaches any non-existent trailing path segments.
+func resolveDeepestExisting(p string) (string, error) {
+	cur := filepath.Clean(p)
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p), nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
 // archiveExtractor writes archive entries beneath one destination directory.
 type archiveExtractor struct {
 	dest      string

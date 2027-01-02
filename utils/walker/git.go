@@ -678,6 +678,9 @@ func (g *Git) readFile(f fs.FileInfo, clonePath, filePath string) error {
 	if err != nil {
 		return err
 	}
+	if g.fileInterceptor == nil {
+		return nil
+	}
 	err = g.fileInterceptor(File{
 		Name:    f.Name(),
 		Path:    g.interceptedPath(clonePath, filePath),

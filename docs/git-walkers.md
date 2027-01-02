@@ -219,7 +219,12 @@ again), at whichever of the three points above catches it - which for a selectio
 (`ErrNoFileInterceptor`): it downloads one file per candidate and would have nowhere to hand them,
 so an import of nothing is reported as the mistake it is rather than as success. `WalkContext`'s
 own API route is deliberately quieter about this - with no interceptor it has nothing worth
-downloading, so it fetches nothing and moves on.
+downloading, so it fetches nothing and moves on. The clone route still reads eligible files but
+skips the callback when no file interceptor is registered. A read error at the root is returned;
+individual file read errors below a directory root are logged and skipped. A directory interceptor
+can therefore be used on its own. Having no interceptor registered at all is not by itself an
+error: a walk without other errors succeeds and delivers nothing, so check that you registered one
+if a walk appears to do nothing.
 
 Ranking is **path based**, because it runs before any content exists. The classifier assigns:
 
