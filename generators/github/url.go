@@ -74,10 +74,8 @@ func (u URL) GetContent() (models.Package, error) {
 }
 
 func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error {
-	extract := utils.ExtractTarGz
-	if utils.IsZip(downloadfilePath) || isEmptyZip(downloadfilePath) {
-		extract = utils.ExtractZip
-	} else if !utils.IsTarGz(downloadfilePath) {
+	emptyZip := isEmptyZip(downloadfilePath)
+	if !emptyZip && !utils.IsZip(downloadfilePath) && !utils.IsTarGz(downloadfilePath) {
 		// If it is not an archive/zip, then the file itself is to be processed.
 		return utils.ProcessContent(downloadfilePath, func(path string) error {
 			return helm.ConvertToK8sManifest(path, "", w)
@@ -91,14 +89,21 @@ func ProcessContent(w io.Writer, downloadDirPath, downloadfilePath string) error
 	if err != nil {
 		return utils.ErrCreateDir(err, downloadDirPath)
 	}
-	if err := extract(unpackDirPath, downloadfilePath); err != nil {
+	if emptyZip {
+		// ExtractFile does not recognize a zip that starts like an empty one.
+		err = utils.ExtractZip(unpackDirPath, downloadfilePath)
+	} else {
+		err = utils.ExtractFile(downloadfilePath, unpackDirPath)
+	}
+	if err != nil {
 		return err
 	}
 	return convertArchive(w, unpackDirPath)
 }
 
-// isEmptyZip reports whether the file is a zip without entries. Such a zip has
-// only the end of central directory record, which utils.IsZip does not recognize.
+// isEmptyZip reports whether the file starts like a zip without entries. Such a zip
+// has only the end of central directory record, which utils.IsZip does not recognize.
+// Another zip can follow it, so the file still has to be extracted.
 func isEmptyZip(path string) bool {
 	file, err := os.Open(path)
 	if err != nil {

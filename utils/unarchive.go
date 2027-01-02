@@ -82,6 +82,10 @@ func ExtractZip(path, artifactPath string) error {
 // destination context and keeps the specific code (ErrUnsafeArchivePathCode,
 // ErrUnsafeArchiveEntryCode or ErrArchiveLimitExceededCode).
 func ExtractZipWithLimits(path, artifactPath string, limits ExtractLimits) error {
+	return extractZipFile(path, artifactPath, limits, false)
+}
+
+func extractZipFile(path, artifactPath string, limits ExtractLimits, skipLinks bool) error {
 	zipReader, err := zip.OpenReader(artifactPath)
 	if err != nil {
 		return ErrExtractZip(err, path)
@@ -89,7 +93,7 @@ func ExtractZipWithLimits(path, artifactPath string, limits ExtractLimits) error
 	defer func() {
 		_ = zipReader.Close()
 	}()
-	if err := ExtractZipReader(path, &zipReader.Reader, limits); err != nil {
+	if err := extractZipReader(path, &zipReader.Reader, limits, skipLinks); err != nil {
 		return ErrExtractZip(err, path)
 	}
 	return nil
@@ -98,7 +102,11 @@ func ExtractZipWithLimits(path, artifactPath string, limits ExtractLimits) error
 // ExtractZipReader extracts an already opened zip archive into path with the
 // same protections as ExtractZipWithLimits.
 func ExtractZipReader(path string, zipReader *zip.Reader, limits ExtractLimits) error {
-	ex, err := newArchiveExtractor(path, limits, false)
+	return extractZipReader(path, zipReader, limits, false)
+}
+
+func extractZipReader(path string, zipReader *zip.Reader, limits ExtractLimits, skipLinks bool) error {
+	ex, err := newArchiveExtractor(path, limits, skipLinks)
 	if err != nil {
 		return err
 	}
@@ -125,6 +133,9 @@ func extractZipEntry(ex *archiveExtractor, file *zip.File, buffer []byte) error 
 	case mode.IsDir():
 		return ex.writeDir(file.Name, mode)
 	case mode&os.ModeSymlink != 0:
+		if ex.skipLinks {
+			return ex.skipLink(file.Name, zipLinkTarget(file))
+		}
 		return ErrUnsafeArchiveEntry(file.Name, "symbolic link entries are not extracted")
 	case !mode.IsRegular():
 		return ErrUnsafeArchiveEntry(file.Name, fmt.Sprintf("unsupported zip entry type %s", mode.Type()))
@@ -146,6 +157,21 @@ func extractZipEntry(ex *archiveExtractor, file *zip.File, buffer []byte) error 
 	})
 }
 
+// zipLinkTarget returns the target of a symbolic link entry, which a zip stores
+// as the content of the entry. It is only logged, so a target that cannot be
+// read is left empty and a long one is cut.
+func zipLinkTarget(file *zip.File) string {
+	fd, err := openZipEntry(file)
+	if err != nil {
+		return ""
+	}
+	defer func() {
+		_ = fd.Close()
+	}()
+	target, _ := io.ReadAll(io.LimitReader(fd, 1024))
+	return string(target)
+}
+
 // ExtractTarGz extracts the gzip-compressed tar archive at downloadfilePath
 // into path using the default extraction limits. See ExtractTarGzWithLimits.
 func ExtractTarGz(path, downloadfilePath string) error {
@@ -156,6 +182,10 @@ func ExtractTarGz(path, downloadfilePath string) error {
 // downloadfilePath into path with the same protections and error codes as
 // ExtractZipWithLimits.
 func ExtractTarGzWithLimits(path, downloadfilePath string, limits ExtractLimits) error {
+	return extractTarGzFile(path, downloadfilePath, limits, false)
+}
+
+func extractTarGzFile(path, downloadfilePath string, limits ExtractLimits, skipLinks bool) error {
 	gzipStream, err := os.Open(downloadfilePath)
 	if err != nil {
 		return ErrReadFile(err, downloadfilePath)
@@ -163,7 +193,7 @@ func ExtractTarGzWithLimits(path, downloadfilePath string, limits ExtractLimits)
 	defer func() {
 		_ = gzipStream.Close()
 	}()
-	if err := ExtractTarStream(path, gzipStream, true, limits); err != nil {
+	if err := extractTarStream(path, gzipStream, true, limits, skipLinks); err != nil {
 		return ErrExtractTarXZ(err, path)
 	}
 	return nil
@@ -177,8 +207,9 @@ func ExtractTarStream(path string, reader io.Reader, gzipped bool, limits Extrac
 }
 
 // ExtractTarStreamSkipLinks is ExtractTarStream, except that symbolic link
-// entries are skipped instead of rejected. Hard links are still rejected.
-// It exists for callers that previously skipped symbolic links.
+// entries are skipped instead of rejected. Each skipped link is logged, and
+// one with an unsafe name is refused like any other entry. Hard links are
+// still rejected. It exists for callers that previously skipped symbolic links.
 func ExtractTarStreamSkipLinks(path string, reader io.Reader, gzipped bool, limits ExtractLimits) error {
 	return extractTarStream(path, reader, gzipped, limits, true)
 }
@@ -236,7 +267,7 @@ func extractTarEntry(ex *archiveExtractor, header *tar.Header, tarReader *tar.Re
 		})
 	case tar.TypeSymlink:
 		if ex.skipLinks {
-			return nil
+			return ex.skipLink(header.Name, header.Linkname)
 		}
 		return ErrUnsafeArchiveEntry(header.Name, "symbolic link entries are not extracted")
 	case tar.TypeLink:

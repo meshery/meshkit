@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	mesherrors "github.com/meshery/meshkit/errors"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 )
 
 func TestSafeJoin(t *testing.T) {
@@ -663,5 +664,102 @@ func TestExtractPathDepthLimit(t *testing.T) {
 			zipDest, _ := outsideFixture(t)
 			check(zipDest, func() error { return ExtractZip(zipDest, buildZip(t, []zipSpec{zipEntry})) })
 		})
+	}
+}
+
+// ExtractFile skips links, and nothing is written through a skipped one.
+func TestExtractFileSkipsLinks(t *testing.T) {
+	const body = "ok"
+	for name, build := range map[string]func(outside string) string{
+		"tar.gz": func(outside string) string {
+			return buildTarGz(t, []tarSpec{
+				{name: "link", typeflag: tar.TypeSymlink, linkname: outside},
+				{name: "link/file.txt", body: body},
+				{name: "ok.txt", body: body},
+			})
+		},
+		"zip": func(outside string) string {
+			return buildZip(t, []zipSpec{
+				{name: "link", body: outside, mode: os.ModeSymlink | 0o777},
+				{name: "link/file.txt", body: body},
+				{name: "ok.txt", body: body},
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dest, outside := outsideFixture(t)
+			if err := ExtractFile(build(outside), dest); err != nil {
+				t.Fatalf("ExtractFile() error = %v", err)
+			}
+			if info, err := os.Lstat(filepath.Join(dest, "link")); err != nil || !info.IsDir() {
+				t.Errorf("link: info = %v, err = %v, want a plain folder", info, err)
+			}
+			for _, file := range []string{"ok.txt", filepath.Join("link", "file.txt")} {
+				if got, err := os.ReadFile(filepath.Join(dest, file)); err != nil || string(got) != body {
+					t.Errorf("%s = %q, %v, want %q", file, got, err, body)
+				}
+			}
+			assertOutsideEmpty(t, outside)
+		})
+	}
+}
+
+// A skipped link is logged, so that a missing file has a visible cause. A link
+// with an unsafe name is refused, as any other entry is.
+func TestExtractFileReportsSkippedLinks(t *testing.T) {
+	const target = "../shared/crd.yaml"
+	for name, build := range map[string]func(link string) string{
+		"tar.gz": func(link string) string {
+			return buildTarGz(t, []tarSpec{{name: link, typeflag: tar.TypeSymlink, linkname: target}})
+		},
+		"zip": func(link string) string {
+			return buildZip(t, []zipSpec{{name: link, body: target, mode: os.ModeSymlink | 0o777}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := logtest.NewGlobal()
+			if err := ExtractFile(build("repo/link.yaml"), t.TempDir()); err != nil {
+				t.Fatalf("ExtractFile() error = %v", err)
+			}
+			entry := logs.LastEntry()
+			if entry == nil || !strings.Contains(entry.Message, "repo/link.yaml") || !strings.Contains(entry.Message, target) {
+				t.Errorf("log entry = %v, want the path and target of the link", entry)
+			}
+
+			for _, unsafe := range []string{"../../evil", "/abs/evil"} {
+				if err := ExtractFile(build(unsafe), t.TempDir()); err == nil {
+					t.Errorf("ExtractFile() accepted a link named %q", unsafe)
+				}
+			}
+		})
+	}
+}
+
+func TestExtractFileReadsCompressOutputWithSymlinks(t *testing.T) {
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "model.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("model.json", filepath.Join(src, "link.json")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	var buf bytes.Buffer
+	if err := Compress(src, &buf); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "model.tar.gz")
+	if err := os.WriteFile(archive, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := t.TempDir()
+	if err := ExtractFile(archive, dest); err != nil {
+		t.Fatalf("ExtractFile() error = %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "model.json")); err != nil || string(got) != "{}" {
+		t.Errorf("model.json = %q, %v", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "link.json")); !os.IsNotExist(err) {
+		t.Errorf("link.json: err = %v, want it skipped", err)
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	log "github.com/sirupsen/logrus"
 )
 
 // ExtractLimits bounds the work an archive extraction may do, so that a small
@@ -210,6 +212,16 @@ func (e *archiveExtractor) relPath(name string) (string, error) {
 		return "", ErrArchiveLimitExceeded(name, fmt.Sprintf("entry path has more than %d components", maxEntryDepth))
 	}
 	return rel, nil
+}
+
+// skipLink logs a symbolic link entry that is not extracted, so that a missing
+// file has a visible cause. An unsafe name is refused, as for any other entry.
+func (e *archiveExtractor) skipLink(name, target string) error {
+	if _, err := e.relPath(name); err != nil {
+		return err
+	}
+	log.Infof("skipped symbolic link %q to %q in archive", name, target)
+	return nil
 }
 
 // mkdirAll creates rel and its parents, refusing to descend through symlinks.
