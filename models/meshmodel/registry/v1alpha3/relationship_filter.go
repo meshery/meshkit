@@ -32,6 +32,7 @@ func (rf *RelationshipFilter) Create(m map[string]interface{}) {
 	if m == nil {
 		return
 	}
+	rf.Kind = ""
 	kind, ok := m["kind"].(string)
 	if !ok {
 		return
