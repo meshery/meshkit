@@ -3,6 +3,7 @@ package csv
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	meshkiterrors "github.com/meshery/meshkit/errors"
@@ -36,6 +37,7 @@ func TestExtractCols(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewCSVParser() returned error: %v", err)
 		}
+		defer parser.Close()
 
 		cols, err := parser.ExtractCols(0)
 		if err != nil {
@@ -56,6 +58,7 @@ func TestExtractCols(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewCSVParser() returned error: %v", err)
 		}
+		defer parser.Close()
 
 		_, err = parser.ExtractCols(1)
 		if err == nil {
@@ -168,6 +171,95 @@ func TestParseWrapsCSVReadErrors(t *testing.T) {
 	if got := meshkiterrors.GetCode(err); got != utils.ErrReadFileCode {
 		t.Fatalf("expected error code %q, got %q", utils.ErrReadFileCode, got)
 	}
+}
+
+func TestCloseReleasesFileAndIsIdempotent(t *testing.T) {
+	path := writeCSVFixture(t, "Name,Age\nAlice,30\n")
+	parser, err := NewCSVParser[mappedRow](path, 0, nil, nil)
+	if err != nil {
+		t.Fatalf("NewCSVParser() returned error: %v", err)
+	}
+
+	file := parser.file
+	if file == nil {
+		t.Fatal("expected the parser to retain the opened file")
+	}
+
+	if err := parser.Close(); err != nil {
+		t.Fatalf("first Close() returned error: %v", err)
+	}
+	if _, err := file.Stat(); err == nil {
+		t.Fatal("expected the underlying file to be closed")
+	}
+	if err := parser.Close(); err != nil {
+		t.Fatalf("second Close() returned error: %v", err)
+	}
+}
+
+func TestCloseIsSafeToCallConcurrently(t *testing.T) {
+	path := writeCSVFixture(t, "Name,Age\nAlice,30\n")
+	parser, err := NewCSVParser[mappedRow](path, 0, nil, nil)
+	if err != nil {
+		t.Fatalf("NewCSVParser() returned error: %v", err)
+	}
+	file := parser.file
+
+	const callers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- parser.Close()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("Close() returned error: %v", err)
+		}
+	}
+	if _, err := file.Stat(); err == nil {
+		t.Fatal("expected the underlying file to be closed")
+	}
+}
+
+func TestParseClosesFileOnSuccessAndOnError(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		path := writeCSVFixture(t, "Name,Age\nAlice,30\n")
+		parser, err := NewCSVParser[mappedRow](path, 0, nil, nil)
+		if err != nil {
+			t.Fatalf("NewCSVParser() returned error: %v", err)
+		}
+		file := parser.file
+
+		if err := parser.Parse(make(chan mappedRow, 1), make(chan error, 1)); err != nil {
+			t.Fatalf("Parse() returned error: %v", err)
+		}
+		if _, err := file.Stat(); err == nil {
+			t.Fatal("expected Parse to close the file on success")
+		}
+	})
+
+	t.Run("error", func(t *testing.T) {
+		path := writeCSVFixture(t, "Name,Age\n")
+		parser, err := NewCSVParser[mappedRow](path, 1, nil, nil)
+		if err != nil {
+			t.Fatalf("NewCSVParser() returned error: %v", err)
+		}
+		file := parser.file
+
+		err = parser.Parse(make(chan mappedRow, 1), make(chan error, 1))
+		if err == nil {
+			t.Fatal("expected Parse to return an error for a missing header row")
+		}
+		if _, err := file.Stat(); err == nil {
+			t.Fatal("expected Parse to close the file on error")
+		}
+	})
 }
 
 func writeCSVFixture(t *testing.T, content string) string {
