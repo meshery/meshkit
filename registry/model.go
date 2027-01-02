@@ -540,6 +540,10 @@ func (m ModelCSVHelper) Cleanup() error {
 	return nil
 }
 func AssignDefaultsForCompDefs(componentDef *component.ComponentDefinition, modelDef *_model.ModelDefinition) {
+	if componentDef == nil || modelDef == nil {
+		return
+	}
+
 	// Assign the status from the model to the component
 	compStatus := component.ComponentDefinitionStatus(modelDef.Status)
 	componentDef.Status = &compStatus
@@ -550,6 +554,10 @@ func AssignDefaultsForCompDefs(componentDef *component.ComponentDefinition, mode
 	}
 	if componentDef.Styles == nil {
 		componentDef.Styles = &component.Styles{}
+	}
+
+	if modelDef.Metadata == nil {
+		return
 	}
 
 	// Use reflection to map model metadata to component styles
@@ -600,24 +608,41 @@ func AssignDefaultsForCompDefs(componentDef *component.ComponentDefinition, mode
 					val := reflect.New(ptrType).Elem()
 
 					if val.Kind() == reflect.String {
-						val.SetString(v.(string))
+						s, ok := v.(string)
+                        if ok {
+                            val.SetString(s)
+                        }
 					} else if val.Kind() == reflect.Float32 {
-						val.SetFloat(v.(float64))
+						if f, ok := v.(float64); ok {
+                            val.SetFloat(f)
+                        }
 					} else if val.Kind() == reflect.Int {
-						val.SetInt(int64(v.(int)))
+						if i, ok := v.(int); ok {
+                            val.SetInt(int64(i))
+                        }
 					} else {
-						val.Set(reflect.ValueOf(v))
+						if rv := reflect.ValueOf(v); rv.IsValid() && rv.Type().AssignableTo(ptrType) {
+                            val.Set(rv)
+                        }
 					}
 
 					field.Set(val.Addr())
 				case reflect.String:
-					field.SetString(v.(string))
+					if s, ok := v.(string); ok {
+                        field.SetString(s)
+                    }
 				case reflect.Float32:
-					field.SetFloat(v.(float64))
+					if f, ok := v.(float64); ok {
+                        field.SetFloat(f)
+                    }
 				case reflect.Int:
-					field.SetInt(int64(v.(int)))
+					if i, ok := v.(int); ok {
+                        field.SetInt(int64(i))
+                    }
 				default:
-					field.Set(reflect.ValueOf(v))
+					if rv := reflect.ValueOf(v); rv.IsValid() && rv.Type().AssignableTo(field.Type()) {
+                        field.Set(rv)
+                    }
 				}
 			} else {
 				componentDef.Metadata.AdditionalProperties[k] = v

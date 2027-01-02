@@ -17,12 +17,33 @@ import (
 	"time"
 
 	"github.com/meshery/meshkit/generators/models"
+    _model "github.com/meshery/schemas/models/v1beta1/model"
+    "github.com/meshery/schemas/models/v1beta3/component"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/api/option"
 	"google.golang.org/api/sheets/v4"
 )
+
+func TestAssignDefaultsForCompDefsNilAndMismatched(t *testing.T) {
+    AssignDefaultsForCompDefs(nil, nil)
+    AssignDefaultsForCompDefs(nil, &_model.ModelDefinition{})
+    AssignDefaultsForCompDefs(&component.ComponentDefinition{}, nil)
+    AssignDefaultsForCompDefs(&component.ComponentDefinition{}, &_model.ModelDefinition{})
+
+    modelDef := &_model.ModelDefinition{
+        Metadata: &_model.ModelDefinition_Metadata{
+            AdditionalProperties: map[string]interface{}{
+                "styleOverrides": 123,
+                "PrimaryColor":   123,
+                "SecondaryColor": true,
+                "SvgColor":       123,
+            },
+        },
+    }
+    AssignDefaultsForCompDefs(&component.ComponentDefinition{}, modelDef)
+}
 
 func TestInvokeGenerationFromLocalCSVs(t *testing.T) {
 	const missingCSV = "missing-relationships.csv"
