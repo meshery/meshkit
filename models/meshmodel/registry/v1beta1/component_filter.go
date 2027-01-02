@@ -103,7 +103,7 @@ func (componentFilter *ComponentFilter) Get(db *database.Handler) ([]entity.Enti
 
 	if componentFilter.Greedy {
 		if componentFilter.Name != "" && componentFilter.DisplayName != "" {
-			finder = finder.Where("component_definition_dbs.component->>'kind' LIKE ? OR display_name LIKE ?", "%"+componentFilter.Name+"%", componentFilter.DisplayName+"%")
+			finder = finder.Where("component_definition_dbs.component->>'kind' LIKE ? OR component_definition_dbs.display_name LIKE ?", "%"+componentFilter.Name+"%", componentFilter.DisplayName+"%")
 		} else if componentFilter.Name != "" {
 			finder = finder.Where("component_definition_dbs.component->>'kind' LIKE ?", "%"+componentFilter.Name+"%")
 		} else if componentFilter.DisplayName != "" {
