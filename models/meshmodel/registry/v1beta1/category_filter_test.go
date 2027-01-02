@@ -88,3 +88,34 @@ func TestCategoryFilter_Get_PropagatesCountError(t *testing.T) {
 		})
 	}
 }
+
+func TestCategoryFilter_Create_MissingOrNonStringName(t *testing.T) {
+	cf := &CategoryFilter{}
+	cf.Create(map[string]interface{}{})
+	assert.Equal(t, "", string(cf.Name))
+	cf.Create(map[string]interface{}{"name": 42})
+	assert.Equal(t, "", string(cf.Name))
+	cf.Create(map[string]interface{}{"name": "Observability"})
+	assert.Equal(t, "Observability", cf.Name)
+}
+
+func TestCategoryFilter_Create_ClearsStaleName(t *testing.T) {
+	tests := []struct {
+		name  string
+		input map[string]interface{}
+		want  string
+	}{
+		{name: "missing name clears stale name", input: map[string]interface{}{}, want: ""},
+		{name: "non-string name clears stale name", input: map[string]interface{}{"name": 42}, want: ""},
+		{name: "nil map clears stale name", input: nil, want: ""},
+		{name: "valid name replaces stale name", input: map[string]interface{}{"name": "Observability"}, want: "Observability"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cf := &CategoryFilter{Name: "Stale"}
+			cf.Create(tt.input)
+			assert.Equal(t, tt.want, string(cf.Name))
+		})
+	}
+}
