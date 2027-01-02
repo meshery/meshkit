@@ -50,7 +50,11 @@ func ErrApplyManifest(err error) error {
 	remedy := []string{"Make sure manifest yaml is valid"}
 
 	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
-		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		var parsedShort []string
+		parsedShort, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		if len(parsedShort) > 0 {
+			short = parsedShort
+		}
 	}
 
 	return errors.New(ErrApplyManifestCode, errors.Alert,
@@ -70,7 +74,11 @@ func ErrServiceDiscovery(err error) error {
 
 	// If this is a Kubernetes status error, get more specific error details
 	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
-		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		var parsedShort []string
+		parsedShort, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		if len(parsedShort) > 0 {
+			short = parsedShort
+		}
 	}
 
 	return errors.New(ErrServiceDiscoveryCode, errors.Alert,
@@ -88,7 +96,11 @@ func ErrApplyHelmChart(err error) error {
 	remedy := []string{"Make sure to apply valid chart"}
 
 	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
-		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		var parsedShort []string
+		parsedShort, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		if len(parsedShort) > 0 {
+			short = parsedShort
+		}
 	}
 
 	return errors.New(ErrApplyHelmChartCode, errors.Alert,
@@ -106,7 +118,11 @@ func ErrNewKubeClient(err error) error {
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
 	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
-		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		var parsedShort []string
+		parsedShort, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		if len(parsedShort) > 0 {
+			short = parsedShort
+		}
 	}
 
 	return errors.New(ErrNewKubeClientCode, errors.Alert,
@@ -124,7 +140,11 @@ func ErrNewDynClient(err error) error {
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
 	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
-		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		var parsedShort []string
+		parsedShort, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		if len(parsedShort) > 0 {
+			short = parsedShort
+		}
 	}
 
 	return errors.New(ErrNewDynClientCode, errors.Alert,
@@ -142,7 +162,11 @@ func ErrNewDiscovery(err error) error {
 	remedy := []string{"Makes sure the you input valid resource for discovery"}
 
 	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
-		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		var parsedShort []string
+		parsedShort, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		if len(parsedShort) > 0 {
+			short = parsedShort
+		}
 	}
 
 	return errors.New(ErrNewDiscoveryCode, errors.Alert,
@@ -160,7 +184,11 @@ func ErrNewInformer(err error) error {
 	remedy := []string{"Makes sure the you input valid resource for the informer"}
 
 	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
-		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		var parsedShort []string
+		parsedShort, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		if len(parsedShort) > 0 {
+			short = parsedShort
+		}
 	}
 
 	return errors.New(ErrNewInformerCode, errors.Alert,
@@ -178,7 +206,11 @@ func ErrLoadConfig(err error) error {
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
 	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
-		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		var parsedShort []string
+		parsedShort, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		if len(parsedShort) > 0 {
+			short = parsedShort
+		}
 	}
 
 	return errors.New(ErrLoadConfigCode, errors.Alert,
@@ -196,7 +228,11 @@ func ErrValidateConfig(err error) error {
 	remedy := []string{"Upload your kubernetes config via the settings dashboard. If uploaded, wait for a minute for it to get initialized"}
 
 	if statusErr, ok := utils.AsKubeStatusErr(err); ok {
-		short, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		var parsedShort []string
+		parsedShort, long, probable, remedy = utils.ParseKubeStatusErr(statusErr)
+		if len(parsedShort) > 0 {
+			short = parsedShort
+		}
 	}
 
 	return errors.New(ErrValidateConfigCode, errors.Alert,
