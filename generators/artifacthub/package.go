@@ -127,13 +127,13 @@ func (pkg *AhPackage) UpdatePackageData() error {
 	if pkgEntry == nil || !ok {
 		return ErrGetChartUrl(fmt.Errorf("Cannot extract chartUrl from repository helm index"))
 	}
-	urls, ok := pkgEntry.([]interface{})[0].(map[interface{}]interface{})["urls"]
-	if urls == nil || !ok {
+	chartVersions, ok := pkgEntry.([]interface{})
+	if !ok {
 		return ErrGetChartUrl(fmt.Errorf("Cannot extract chartUrl from repository helm index"))
 	}
-	chartUrl, ok := urls.([]interface{})[0].(string)
-	if !ok || chartUrl == "" {
-		return ErrGetChartUrl(fmt.Errorf("Cannot extract chartUrl from repository helm index"))
+	chartUrl, err := selectChartUrl(chartVersions, pkg.Version)
+	if err != nil {
+		return ErrGetChartUrl(err)
 	}
 
 	if strings.HasPrefix(chartUrl, "http") || strings.HasPrefix(chartUrl, "oci://") {
@@ -148,6 +148,108 @@ func (pkg *AhPackage) UpdatePackageData() error {
 	}
 	pkg.ChartUrl = chartUrl
 	return nil
+}
+
+func selectChartUrl(chartVersions []interface{}, version string) (string, error) {
+	if len(chartVersions) == 0 {
+		return "", fmt.Errorf("Cannot extract chartUrl from repository helm index: no chart versions listed")
+	}
+	var entry map[interface{}]interface{}
+	if version == "" {
+		first, ok := chartVersions[0].(map[interface{}]interface{})
+		if !ok {
+			return "", fmt.Errorf("Cannot extract chartUrl from repository helm index")
+		}
+		entry = first
+	} else {
+		want := strings.TrimPrefix(utils.NormalizeVersion(version), "v")
+		entry = findChartVersion(chartVersions, func(got string) bool {
+			return got == want
+		})
+		if entry == nil {
+			entry = findChartVersion(chartVersions, func(got string) bool {
+				return versionSegmentsEqual(got, want)
+			})
+		}
+		if entry == nil {
+			return "", fmt.Errorf("Cannot find chart version %s in repository helm index", version)
+		}
+	}
+	urls, ok := entry["urls"].([]interface{})
+	if !ok || len(urls) == 0 {
+		return "", fmt.Errorf("Cannot extract chartUrl from repository helm index")
+	}
+	chartUrl, ok := urls[0].(string)
+	if !ok || chartUrl == "" {
+		return "", fmt.Errorf("Cannot extract chartUrl from repository helm index")
+	}
+	return chartUrl, nil
+}
+
+func findChartVersion(chartVersions []interface{}, matches func(string) bool) map[interface{}]interface{} {
+	for _, cv := range chartVersions {
+		candidate, ok := cv.(map[interface{}]interface{})
+		if !ok {
+			continue
+		}
+		got, _ := candidate["version"].(string)
+		if got != "" && matches(strings.TrimPrefix(got, "v")) {
+			return candidate
+		}
+	}
+	return nil
+}
+
+func versionSegmentsEqual(a, b string) bool {
+	aRelease, aSuffix := splitVersionSuffix(a)
+	bRelease, bSuffix := splitVersionSuffix(b)
+	if aSuffix != bSuffix {
+		return false
+	}
+	aParts := strings.Split(aRelease, ".")
+	bParts := strings.Split(bRelease, ".")
+	if len(aParts) != len(bParts) {
+		return false
+	}
+	for i := range aParts {
+		if isDigits(aParts[i]) && isDigits(bParts[i]) {
+			if trimLeadingZeros(aParts[i]) != trimLeadingZeros(bParts[i]) {
+				return false
+			}
+			continue
+		}
+		if aParts[i] != bParts[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func splitVersionSuffix(version string) (string, string) {
+	if i := strings.IndexAny(version, "-+"); i >= 0 {
+		return version[:i], version[i:]
+	}
+	return version, ""
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func trimLeadingZeros(s string) string {
+	trimmed := strings.TrimLeft(s, "0")
+	if trimmed == "" {
+		return "0"
+	}
+	return trimmed
 }
 
 func (pkg *AhPackage) Validator() {

@@ -21,9 +21,9 @@ func (ahpm ArtifactHubPackageManager) GetPackage() (models.Package, error) {
 		return nil, ErrNoPackageFound(ahpm.PackageName, "Artifacthub")
 	}
 	// update package information
-	for i, ap := range pkgs {
-		_ = ap.UpdatePackageData()
-		pkgs[i] = ap
+	pkgs, err = resolvePackages(pkgs)
+	if err != nil {
+		return nil, err
 	}
 
 	// Add filtering/sort based on preferred_models.yaml as well.
@@ -32,4 +32,20 @@ func (ahpm ArtifactHubPackageManager) GetPackage() (models.Package, error) {
 		return nil, fmt.Errorf("could not find any appropriate artifacthub package")
 	}
 	return pkgs[0], nil
+}
+
+func resolvePackages(pkgs []AhPackage) ([]AhPackage, error) {
+	resolved := make([]AhPackage, 0, len(pkgs))
+	var lastErr error
+	for _, ap := range pkgs {
+		if err := ap.UpdatePackageData(); err != nil {
+			lastErr = err
+			continue
+		}
+		resolved = append(resolved, ap)
+	}
+	if len(resolved) == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+	return resolved, nil
 }
