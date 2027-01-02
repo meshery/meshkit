@@ -40,10 +40,7 @@ type ApplyOptions struct {
 }
 
 // ApplyManifest applies, updates or deletes resources as specified in ApplyOptions.
-// The namespace specified in ApplyOptions is used, if no namespace is specified then
-// the namespace from manifest is used.
-// If the namespace does not exist, it is created when the credentials allow it,
-// unless ApplyOptions.Delete is set.
+// See docs/apply-manifest.md for namespace selection and creation rules.
 // Credentials that cannot create namespaces are still allowed through, and the
 // resource operation reports whether they can act inside the namespace.
 // An update that changes an immutable field returns the API server's error,
@@ -126,10 +123,10 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 			return err
 		}
 
-		// Default to namespace from the UI. If no namespace is passed, use the namespace used in the manifest.
-		val, err := meta.NewAccessor().Namespace(object)
-		if err == nil && len(val) > 1 {
-			if len(options.Namespace) > 1 {
+		// An explicit namespace takes precedence over the manifest namespace.
+		manifestNS, err := meta.NewAccessor().Namespace(object)
+		if helper.NamespaceScoped && err == nil && manifestNS != "" {
+			if options.Namespace != "" {
 				er := meta.NewAccessor().SetNamespace(object, options.Namespace)
 				if er != nil {
 					if recvOptions.IgnoreErrors {
@@ -139,7 +136,7 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 					return er
 				}
 			} else {
-				options.Namespace = val
+				options.Namespace = manifestNS
 			}
 		}
 
@@ -152,7 +149,7 @@ func (client *Client) ApplyManifestContext(ctx context.Context, contents []byte,
 			}
 		}
 		// Create namespace if it doesnt already exist (at most once per namespace in this ApplyManifest call)
-		if options.Namespace != "" && !options.Delete {
+		if helper.NamespaceScoped && options.Namespace != "" && !options.Delete {
 			if _, ok := ensuredNamespaces[options.Namespace]; !ok {
 				ensureNamespace := createNamespaceIfNotExist
 				if options.DryRun {

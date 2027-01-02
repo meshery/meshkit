@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -80,36 +81,57 @@ func TestApplyManifestDeletesTheDependentsOfAnObject(t *testing.T) {
 // namespace was removed would leave an empty namespace behind. Applying one
 // still has to, because the API server refuses resources in a missing namespace.
 func TestApplyManifestCreatesTheNamespaceOnlyWhenApplying(t *testing.T) {
-	const configMap = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: team-a\n"
+	const configMap = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: %s\n"
 
 	tests := map[string]struct {
-		namespaces    []string // in the cluster beforehand
-		options       ApplyOptions
-		wantCreated   []string
-		wantConfigMap string // the ConfigMap request that must be made
+		manifest    string
+		namespaces  []string // in the cluster beforehand
+		options     ApplyOptions
+		wantCreated []string
+		wantRequest string
 	}{
 		"delete from a missing namespace": {
-			options:       ApplyOptions{Delete: true},
-			wantConfigMap: "DELETE /api/v1/namespaces/team-a/configmaps/settings",
+			manifest:    fmt.Sprintf(configMap, "team-a"),
+			options:     ApplyOptions{Delete: true},
+			wantRequest: "DELETE /api/v1/namespaces/team-a/configmaps/settings",
 		},
 		"delete from a missing namespace set in the options": {
-			options:       ApplyOptions{Delete: true, Namespace: "team-b"},
-			wantConfigMap: "DELETE /api/v1/namespaces/team-b/configmaps/settings",
+			manifest:    fmt.Sprintf(configMap, "team-a"),
+			options:     ApplyOptions{Delete: true, Namespace: "team-b"},
+			wantRequest: "DELETE /api/v1/namespaces/team-b/configmaps/settings",
+		},
+		"delete with a single-character namespace override": {
+			manifest:    fmt.Sprintf(configMap, "default"),
+			namespaces:  []string{"default", "a"},
+			options:     ApplyOptions{Delete: true, Namespace: "a"},
+			wantRequest: "DELETE /api/v1/namespaces/a/configmaps/settings",
+		},
+		"delete using a single-character manifest namespace": {
+			manifest:    fmt.Sprintf(configMap, "a"),
+			namespaces:  []string{"a"},
+			options:     ApplyOptions{Delete: true},
+			wantRequest: "DELETE /api/v1/namespaces/a/configmaps/settings",
 		},
 		"delete from an existing namespace": {
-			namespaces:    []string{"team-a"},
-			options:       ApplyOptions{Delete: true},
-			wantConfigMap: "DELETE /api/v1/namespaces/team-a/configmaps/settings",
+			manifest:    fmt.Sprintf(configMap, "team-a"),
+			namespaces:  []string{"team-a"},
+			options:     ApplyOptions{Delete: true},
+			wantRequest: "DELETE /api/v1/namespaces/team-a/configmaps/settings",
+		},
+		"cluster-scoped node with a manifest namespace": {
+			manifest:    "apiVersion: v1\nkind: Node\nmetadata:\n  name: worker\n  namespace: a\n",
+			wantRequest: "POST /api/v1/nodes",
 		},
 		"apply to a missing namespace": {
-			wantCreated:   []string{"team-a"},
-			wantConfigMap: "POST /api/v1/namespaces/team-a/configmaps",
+			manifest:    fmt.Sprintf(configMap, "team-a"),
+			wantCreated: []string{"team-a"},
+			wantRequest: "POST /api/v1/namespaces/team-a/configmaps",
 		},
 	}
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			var created, configMapRequests []string
+			var created, requests []string
 
 			mux := http.NewServeMux()
 			reply := func(w http.ResponseWriter, code int, body interface{}) {
@@ -133,7 +155,10 @@ func TestApplyManifestCreatesTheNamespaceOnlyWhenApplying(t *testing.T) {
 				reply(w, http.StatusOK, metav1.APIResourceList{
 					TypeMeta:     metav1.TypeMeta{Kind: "APIResourceList"},
 					GroupVersion: "v1",
-					APIResources: []metav1.APIResource{{Name: "configmaps", Kind: "ConfigMap", Namespaced: true, Verbs: metav1.Verbs{"create", "delete"}}},
+					APIResources: []metav1.APIResource{
+						{Name: "configmaps", Kind: "ConfigMap", Namespaced: true, Verbs: metav1.Verbs{"create", "delete"}},
+						{Name: "nodes", Kind: "Node", Namespaced: false, Verbs: metav1.Verbs{"create"}},
+					},
 				})
 			})
 			mux.HandleFunc("POST /api/v1/namespaces", func(w http.ResponseWriter, r *http.Request) {
@@ -151,8 +176,12 @@ func TestApplyManifestCreatesTheNamespaceOnlyWhenApplying(t *testing.T) {
 				created = append(created, namespace.Name)
 				reply(w, http.StatusCreated, namespace)
 			})
+			mux.HandleFunc("POST /api/v1/nodes", func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				reply(w, http.StatusCreated, corev1.Node{TypeMeta: metav1.TypeMeta{Kind: "Node", APIVersion: "v1"}})
+			})
 			configMaps := func(w http.ResponseWriter, r *http.Request) {
-				configMapRequests = append(configMapRequests, r.Method+" "+r.URL.Path)
+				requests = append(requests, r.Method+" "+r.URL.Path)
 				namespace := r.PathValue("namespace")
 				if !slices.Contains(tt.namespaces, namespace) && !slices.Contains(created, namespace) {
 					reply(w, http.StatusNotFound, notFound)
@@ -173,15 +202,15 @@ func TestApplyManifestCreatesTheNamespaceOnlyWhenApplying(t *testing.T) {
 			}
 
 			client := &Client{RestConfig: config, KubeClient: clientset}
-			if err := client.ApplyManifest([]byte(configMap), tt.options); err != nil {
+			if err := client.ApplyManifest([]byte(tt.manifest), tt.options); err != nil {
 				t.Errorf("ApplyManifest() = %v, want nil", err)
 			}
 
 			if !slices.Equal(created, tt.wantCreated) {
 				t.Errorf("created namespaces %q, want %q", created, tt.wantCreated)
 			}
-			if want := []string{tt.wantConfigMap}; !slices.Equal(configMapRequests, want) {
-				t.Errorf("got ConfigMap requests %q, want %q", configMapRequests, want)
+			if want := []string{tt.wantRequest}; !slices.Equal(requests, want) {
+				t.Errorf("got resource requests %q, want %q", requests, want)
 			}
 		})
 	}
