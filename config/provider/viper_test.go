@@ -3,7 +3,11 @@ package provider
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/meshery/meshkit/config"
+	"github.com/meshery/meshkit/errors"
 )
 
 // newTestViper builds a Viper provider over a YAML file with the given content.
@@ -66,5 +70,33 @@ func TestViper_GetKey_NonStringValue(t *testing.T) {
 	}
 	if got := v.GetKey("debug"); got != "true" {
 		t.Errorf("expected true for a boolean value, got %q", got)
+	}
+}
+
+// When the config file is missing and creating it fails (for example because
+// the parent directory does not exist), NewViper must surface the write error
+// rather than the ignored ConfigFileNotFoundError.
+func TestViper_NewViper_WriteConfigError(t *testing.T) {
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	h, err := NewViper(Options{
+		FilePath: missingDir,
+		FileName: "config",
+		FileType: "yaml",
+	})
+	if err == nil {
+		t.Fatalf("expected error creating config in missing directory, got handler %v", h)
+	}
+	if h != nil {
+		t.Errorf("expected nil handler on error, got %v", h)
+	}
+	if got := errors.GetCode(err); got != config.ErrViperCode {
+		t.Errorf("expected error code %q, got %q", config.ErrViperCode, got)
+	}
+	desc := errors.GetLDescription(err)
+	if strings.Contains(desc, "Not Found") {
+		t.Errorf("expected WriteConfigAs error, got ConfigFileNotFoundError: %q", desc)
+	}
+	if !strings.Contains(desc, "does-not-exist") {
+		t.Errorf("expected WriteConfigAs error to reference target path, got %q", desc)
 	}
 }
